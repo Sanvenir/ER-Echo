@@ -43,6 +43,7 @@ import socket
 import subprocess
 import sys
 import time
+import tomllib
 from dataclasses import dataclass, field
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -597,26 +598,29 @@ def pick_save(kind: str, override: str | None = None) -> tuple[pathlib.Path | No
         return None, tr("没有找到存档（%APPDATA%\\EldenRing）",
                         "no save found (%APPDATA%\\EldenRing)")
     if kind == KIND_ME3:
-        cnv = [p for p in saves if ".cnv" in p.name.lower()]
+        cnv = [p for p in saves if p.suffix.lower() == ".cnv"]
         if cnv:
             return cnv[0], tr("Convergence 存档（*.cnv）",
                           "Convergence save (*.cnv)")
-        return saves[0], tr(
+        vanilla = next((p for p in saves if p.name.lower() == "er0000.sl2"), None)
+        if vanilla is None:
+            return None, tr("没有法魂版或原版存档", "No Convergence or vanilla save")
+        return vanilla, tr(
             "没找到 *.cnv 存档，暂用最新的原版存档（装备 id 可能与 Convergence 不同）",
             "no *.cnv save found; using the newest vanilla save "
             "(item ids may differ from Convergence)")
-    plain = [p for p in saves if ".cnv" not in p.name.lower()]
-    return ((plain[0] if plain else saves[0]),
-            tr("原版存档", "vanilla save"))
+    vanilla = next((p for p in saves if p.name.lower() == "er0000.sl2"), None)
+    if vanilla is None:
+        return None, tr("没有原版存档", "No vanilla save")
+    return vanilla, tr("原版存档", "vanilla save")
 
 
 # ---------------------------------------------------------------- 文件操作
 
-def _copy_tree(src: pathlib.Path, dst: pathlib.Path, log) -> list[str]:
-    """递归复制；单个文件被占用（比如游戏正开着、DLL 被映射）只警告不中断。"""
-    skipped: list[str] = []
+def _copy_tree(src: pathlib.Path, dst: pathlib.Path, log) -> None:
+    """A locked DLL or missing asset makes an upgrade incomplete."""
     if not src.is_dir():
-        return skipped
+        raise FileNotFoundError(src)
     dst.mkdir(parents=True, exist_ok=True)
     for item in src.rglob("*"):
         rel = item.relative_to(src)
@@ -628,12 +632,8 @@ def _copy_tree(src: pathlib.Path, dst: pathlib.Path, log) -> list[str]:
         try:
             shutil.copy2(item, target)
         except OSError as exc:
-            skipped.append(str(target))
-            log(tr(f"[!] 跳过 {target.name}（{exc.__class__.__name__}: {exc}）——"
-                   f"游戏正在运行的话，退出后重跑一次安装即可",
-                   f"[!] skipped {target.name} ({exc.__class__.__name__}: {exc}) - "
-                   f"close the game and run the install again"))
-    return skipped
+            raise OSError(tr(f"无法写入 {target}，请关闭游戏后重试。{exc}",
+                             f"Could not write {target}. Close the game and retry. {exc}")) from exc
 
 
 def _write_text(path: pathlib.Path, text: str) -> None:
@@ -690,6 +690,21 @@ friendly_fire=false
 ; 友伤倍率：0.2 = 只有 20% 伤害（菜单打开友伤后生效）
 friendly_fire_rate=0.2
 
+[gift]
+; 丢装备给队友：置物包里「放置」（或丢弃）武器/防具/护符 → 离玩家最近的在场队友换上它，
+; 并写回该队友的 profile JSON。每次放置只触发一次；地上的东西不动，随时可以捡回来。
+; 判定依据是「背包里少了这件装备」：存仓库、铁匠强化、箭矢消耗都已排除；
+; 但「丢弃」和「出售给商人」同样会让背包变少，也会触发。
+gift=true
+; 队友离玩家超过这个距离就不给（米）
+gift_max_distance=40
+; false = 只改内存里的档案，不写回 profile 文件
+gift_write_profile=true
+; 严格模式：true = 只有地面真的生成了这件物品的实体才算（丢弃/出售不触发，默认）；
+; false = 背包里少了就算（丢弃/出售也会给队友）
+gift_ground_check=true
+gift_animation=60071
+
 [summon]
 buddy_rows=23200000,23200001,23200002
 buddy_npc=100000010
@@ -719,6 +734,9 @@ npc_row=0
 ; 「队友 AI」给 1/2/3 号位各借一行 NpcThinkParam（拟态泪滴家族；
 ; 运行时先从 think_row 整行复制，再只改该号位的 aggression/guard/target_switch）
 teammate_think_rows=100000020,100000030,100000040
+menu_stop=true
+reduce_avoidance=true
+gesture_sync=true
 
 [debug]
 safe_mode=false
@@ -904,41 +922,39 @@ path = "./mods/ER-Echo/er_echo.dll"
 def _patch_config_eldenring(text: str) -> tuple[str, list[str]]:
     """在 ME2 主配置里追加 er_echo.dll + mod_loader 条目。"""
     changes: list[str] = []
-    if "er_echo.dll" not in text:
-        m = re.search(r"(?ms)^\s*external_dlls\s*=\s*\[(.*?)\]", text)
-        if m:
-            body = m.group(1).strip()
-            body = (body + ", " if body else "") + '"mods/ER-Echo/er_echo.dll"'
-            text = text[:m.start()] + "external_dlls = [ " + body + " ]" + text[m.end():]
-            changes.append("external_dlls += mods/ER-Echo/er_echo.dll")
-        else:
-            text = text.rstrip() + '\n\n[modengine]\nexternal_dlls = ["mods/ER-Echo/er_echo.dll"]\n'
-            changes.append(tr("新加 [modengine] external_dlls",
-                                  "added [modengine] external_dlls"))
+    config = tomllib.loads(text.lstrip("\ufeff"))
+    dll = "mods/ER-Echo/er_echo.dll"
+    assets = "mods/ER-Echo/mod"
+    natives = config.get("modengine", {}).get("external_dlls", [])
+    packages = config.get("extension", {}).get("mod_loader", {}).get("mods", [])
+    entries = []
+    if not any(pathlib.Path(p) == pathlib.Path(dll) for p in natives):
+        entries.append(("modengine", "external_dlls", f'"{dll}"'))
+    if not any(pathlib.Path(p.get("path", "")) == pathlib.Path(assets) for p in packages):
+        entry = f'{{ enabled = true, name = "er-echo", path = "{assets}" }}'
+        entries.append(("extension.mod_loader", "mods", entry))
 
-    if 'name = "er-echo"' not in text and "name='er-echo'" not in text:
-        entry = '{ enabled = true, name = "er-echo", path = "mods/ER-Echo/mod" }'
-        m = re.search(r"(?ms)^\s*mods\s*=\s*\[", text)
-        if m:
-            # 找到这个数组的收尾 ]（条目里只有 { }，不会有 ]）
-            close = text.find("]", m.end())
-            if close > 0:
-                head = text[:close].rstrip()
-                sep = ", " if head.rstrip().endswith("}") else ""
-                text = head + sep + entry + " ]" + text[close + 1:]
-                changes.append("mod_loader.mods += er-echo")
+    for section, key, value in entries:
+        header = re.search(r"(?m)^\s*\[" + re.escape(section) + r"\][^\S\n]*(?:#.*)?$", text)
+        if header is None:
+            text = text.rstrip() + f"\n\n[{section}]\n"
+            if section == "extension.mod_loader":
+                text += "enabled = true\nloose_params = false\n"
+            text += f"{key} = [{value}]\n"
         else:
-            if re.search(r"(?m)^\s*\[extension\.mod_loader\]\s*$", text):
-                text = re.sub(r"(?m)^(\s*\[extension\.mod_loader\]\s*)$",
-                              r"\1\n" + entry.replace('{ enabled = true, ', 'mods = [ { enabled = true, ') + " ]",
-                              text, count=1)
-                changes.append("mod_loader.mods = er-echo")
+            end = re.search(r"(?m)^[ \t]*\[", text[header.end():])
+            body_end = header.end() + end.start() if end else len(text)
+            array = re.search(r"(?m)^[ \t]*" + key + r"\s*=\s*\[",
+                              text[header.end():body_end])
+            if array:
+                # Prepend inside the opening bracket, preserving comments and trailing commas.
+                pos = header.end() + array.end()
+                text = text[:pos] + value + ", " + text[pos:]
             else:
-                text = text.rstrip() + (
-                    "\n\n[extension.mod_loader]\nenabled = true\nloose_params = false\n"
-                    "mods = [ " + entry + " ]\n")
-                changes.append(tr("新加 [extension.mod_loader] mods",
-                                  "added [extension.mod_loader] mods"))
+                pos = header.end()
+                text = text[:pos] + f"\n{key} = [{value}]" + text[pos:]
+        changes.append(f"{section}.{key} += ER Echo")
+    tomllib.loads(text.lstrip("\ufeff"))
     return text, changes
 
 
@@ -970,7 +986,7 @@ def install_me2(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
 
     main = game / "config_eldenring.toml"
     if main.is_file():
-        text = main.read_text(encoding="utf-8", errors="replace")
+        text = main.read_text(encoding="utf-8-sig")
         new, changes = _patch_config_eldenring(text)
         if changes:
             _backup(main, log)
@@ -1041,8 +1057,25 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
 
 # ---------------------------------------------------------------- ME3 / Convergence
 
-def _me3_block(dll_rel: str) -> str:
-    return "\n# --- ER Echo (added by installer) ---\n[[natives]]\npath = '" + dll_rel + "'\n"
+_ME3_MARKER = "# --- ER Echo (added by installer) ---\n"
+_CONV_NATIVE = "[[natives]]\npath = './../er-echo/er_echo.dll'\n"
+_CONV_AI = "[[package]]\nid = \"er-echo-command-ai\"\npath = './../er-echo/command-ai'\n"
+
+
+def _conv_profile_additions(profile: pathlib.Path, text: str, plugin: pathlib.Path) -> str:
+    config = tomllib.loads(text)
+    additions = []
+    for section, target, block in (("package", plugin / "command-ai", _CONV_AI),
+                                   ("natives", plugin / "er_echo.dll", _CONV_NATIVE)):
+        entries = config.get(section, [])
+        if any((profile.parent / entry["path"]).resolve() == target.resolve()
+               and entry.get("enabled", True) for entry in entries if "path" in entry):
+            continue
+        if section == "package" and any(e.get("id") == "er-echo-command-ai" for e in entries):
+            raise ValueError(tr(f"{profile} 中 er-echo-command-ai 包定义冲突",
+                                f"Conflicting er-echo-command-ai package in {profile}"))
+        additions.append("\n" + _ME3_MARKER + block)
+    return "".join(additions)
 
 
 def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log,
@@ -1051,6 +1084,13 @@ def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
     plugin = conv / ME3_PLUGIN_DIR
     result: dict = {"kind": KIND_ME3, "loader": "me3", "root": str(conv),
                     "plugin": str(plugin), "changes": []}
+    edits = []
+    for prof in me3_profiles(conv):
+        text = prof.read_text(encoding="utf-8-sig")
+        block = _conv_profile_additions(prof, text, plugin)
+        edits.append((prof, text, block))
+    if not edits:
+        raise ValueError(tr("me3 目录缺少 Convergence 配置", "Missing Convergence me3 profile"))
 
     log(tr(f"[..] 安装到 {plugin}（加载器：Convergence 自带的 me3）",
                f"[..] installing to {plugin} (loader: me3 bundled with Convergence)"))
@@ -1059,40 +1099,22 @@ def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
     result["changes"].append(tr(f"拷贝 payload -> {plugin}",
                                         f"copied payload -> {plugin}"))
 
-    # 赐福菜单：默认不覆盖 Convergence 的 talk ESD（它会覆盖 m00_00_00_00），
-    # 只有 payload/me3/mod 存在时才挂载我们自己的包。
-    esd_src = payload / "me3" / "mod"
-    esd_pkg = None
-    if esd_src.is_dir():
-        _copy_tree(esd_src, plugin / "mod", log)
-        esd_pkg = plugin / "mod"
-        result["changes"].append(tr("挂载自带 ESD 包",
-                                        "mounted bundled ESD package"))
+    # Convergence provides the grace ESD. This package contains our AI binder.
+    _copy_tree(payload / "me3" / "mod", plugin / "command-ai", log)
+    result["changes"].append(tr("挂载随行 AI 脚本包", "mounted companion AI scripts"))
 
     dll = plugin / "er_echo.dll"
     if not dll.is_file():
         raise SystemExit(tr(f"payload 不完整：缺少 {dll}",
                         f"incomplete payload: missing {dll}"))
 
-    dll_rel = "./../er-echo/er_echo.dll"
-    for prof in me3_profiles(conv):
-        text = prof.read_text(encoding="utf-8", errors="replace")
-        if "er_echo.dll" in text:
-            log(tr(f"[i] {prof.name} 已经有 er_echo.dll，跳过",
-               f"[i] {prof.name} already references er_echo.dll; skipped"))
+    for prof, text, block in edits:
+        if not block:
             continue
         _backup(prof, log)
-        block = _me3_block(dll_rel)
-        if esd_pkg is not None:
-            block = ("\n# --- ER Echo (added by installer) ---\n[[package]]\n"
-                     "id = \"er-echo\"\npath = './../er-echo/mod'\n") + block
         prof.write_text(text.rstrip() + "\n" + block, encoding="utf-8", newline="\r\n")
-        result["changes"].append(f"{prof.name}: + [[natives]] er_echo.dll")
+        result["changes"].append(f"{prof.name}: ER Echo")
         log(tr(f"[ok] 已改 {prof}", f"[ok] patched {prof}"))
-
-    if not me3_profiles(conv):
-        log(tr("[!] me3\\ 下没有 *.me3 配置，Convergence 装得不对？",
-               "[!] no *.me3 profile under me3\\ - is Convergence installed correctly?"))
 
     profiles = _install_profiles(plugin / "profiles", save, log, relative_to=None,
                                  table_dir=payload / "tables" / "convergence",
@@ -1187,21 +1209,8 @@ def _export_via_core_import(save: pathlib.Path, outdir: pathlib.Path, log,
 
     # 装备/法术 id 表决定「完整」判定：优先用随包发布的对应版本（Convergence 的 id
     # 和原版不同，所以按目标分开），没有再退回自动查找 / 弱校验。
-    loaded = False
-    if table_dir is not None:
-        eq = table_dir / "er_echo_equip.json"
-        mg = table_dir / "er_echo_magic.json"
-        if eq.is_file() and core.load_equip_tables(eq):
-            loaded = True
-            log(tr(f"[i] 装备表：{eq.name}", f"[i] equipment table: {eq.name}"))
-        if mg.is_file() and core.load_magic_table(mg):
-            log(tr(f"[i] 法术表：{mg.name}", f"[i] magic table: {mg.name}"))
-    if not loaded:
-        tables = gui.lookup_tables()   # 退回到「游戏根目录 / tools 旁边」找
-        log(tr(f"[i] 装备表：{tables.get('equip') or '缺失（弱校验，部分角色会判不完整）'}",
-               f"[i] equipment table: {tables.get('equip') or 'missing (weak check; some characters may look incomplete)'}"))
-        log(tr(f"[i] 法术表：{tables.get('magic') or '缺失（区间校验）'}",
-               f"[i] magic table: {tables.get('magic') or 'missing (range check only)'}"))
+    tables = gui.lookup_tables(table_dir if table_dir and table_dir.is_dir() else None)
+    log(tr(f"[i] 参数表：{table_dir} {tables}", f"[i] ID tables: {table_dir} {tables}"))
 
     rows = gui.scan_save(save, on_slot=lambda slot, ch: log(
         f"  slot {slot}: {ch.get('name')} lv{ch.get('level')}"
@@ -1410,12 +1419,12 @@ def game_running() -> bool:
     try:
         out = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq eldenring.exe", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True, timeout=5,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    return "eldenring.exe" in (out or "").lower()
+    return b"eldenring.exe" in out.lower()
 
 
 def pick_me3_profile(conv: pathlib.Path) -> tuple[pathlib.Path | None, bool, list[str]]:
@@ -1711,7 +1720,10 @@ def install(path: str, save_override: str | None = None, log=print,
             me3_path: str | pathlib.Path | None = None,
             language: str = DEFAULT_MENU_LANGUAGE) -> dict:
     payload = payload_dir()
-    for need in ("shared/er_echo.dll", "me2/config-er-echo.toml"):
+    for need in ("shared/er_echo.dll", "me2/config-er-echo.toml",
+                 "me2/plugin/mod/script/096720_logic.luabnd.dcx",
+                 "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx",
+                 "me3/mod/script/096720_logic.luabnd.dcx"):
         if not (payload / need).is_file():
             raise SystemExit(tr(f"payload 不完整，缺少 {payload / need}",
                         f"incomplete payload: missing {payload / need}"))
@@ -1796,10 +1808,15 @@ def uninstall(path: str, log=print) -> dict:
                 res["removed"].append(str(profile))
     else:
         for prof in me3_profiles(t.root):
-            bak = _latest_backup(prof)
-            if bak is not None:
-                shutil.copy2(bak, prof)
-                res["restored"].append(f"{prof} <- {bak.name}")
+            # A 0.2 upgrade backup already contains the 0.1 DLL reference.
+            # Remove the installer-owned entries from the current profile so later edits survive.
+            text = prof.read_text(encoding="utf-8-sig")
+            cleaned = text
+            for block in (_CONV_AI, _CONV_NATIVE):
+                cleaned = cleaned.replace(_ME3_MARKER + block, "")
+            if cleaned != text:
+                _write_text(prof, cleaned.rstrip() + "\n")
+                res["restored"].append(str(prof))
 
     plugin = t.plugin_dir
     if plugin.is_dir() and plugin.parent in (t.root, t.root / "mods"):
@@ -1818,8 +1835,16 @@ def selftest(out_path: str) -> int:
         info["payload"] = str(p)
         files = sorted(str(x.relative_to(p)).replace("\\", "/") for x in p.rglob("*") if x.is_file())
         info["payload_files"] = files
+        for edition in ("vanilla", "convergence"):
+            for table in ("er_echo_equip.json", "er_echo_magic.json"):
+                if f"tables/{edition}/{table}" not in files:
+                    info["errors"].append(f"payload missing {edition}/{table}")
+        if any(name.startswith("me3/mod/script/talk/") for name in files):
+            info["errors"].append("Convergence AI package contains a talk ESD")
         for need in ("shared/er_echo.dll", "shared/profiles/profile.example.json",
                      "me2/config-er-echo.toml", "me2/plugin/launch-er-echo.bat",
+                     "me2/plugin/mod/script/096720_logic.luabnd.dcx",
+                     "me3/mod/script/096720_logic.luabnd.dcx",
                      "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx"):
             if need not in files:
                 info["errors"].append(f"payload 缺少 {need}")

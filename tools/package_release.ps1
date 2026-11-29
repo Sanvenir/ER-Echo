@@ -13,7 +13,7 @@
   输出目录，默认 er-echo\dist。
 
 .PARAMETER Version
-  版本号/目录名后缀，默认当天日期 yyyyMMdd。
+  版本号/目录名后缀，默认 0.2.0。
 
 .PARAMETER SkipBuild
   跳过 cargo 构建，直接用 mod\target\release\er_echo.dll。
@@ -30,7 +30,7 @@
 [CmdletBinding()]
 param(
     [string]$OutDir,
-    [string]$Version,
+    [string]$Version = '0.2.0',
     [switch]$SkipBuild,
     [switch]$NoZip,
     [switch]$SkipCheck
@@ -41,7 +41,6 @@ $repo = Split-Path -Parent $PSScriptRoot          # er-echo/
 . (Join-Path $PSScriptRoot 'gamedir.ps1')
 $game = Get-ErEchoGameDir   # 源码已搬出游戏目录，统一走探测（见 gamedir.ps1）
 if (-not $OutDir) { $OutDir = Join-Path $repo 'dist' }
-if (-not $Version) { $Version = Get-Date -Format 'yyyyMMdd' }
 
 $stage = Join-Path $OutDir ("ER-Echo-" + $Version)
 $zip = $stage + '.zip'
@@ -108,6 +107,7 @@ Copy-Item -LiteralPath $batAdmin -Destination (Join-Path $stage 'launchmod_elden
 $esdSrc = Join-Path $game 'mod\script\talk\m00_00_00_00.talkesdbnd.dcx'
 if (-not (Test-Path -LiteralPath $esdSrc)) { $esdSrc = Join-Path $repo 'ui\out_vanilla\m00_00_00_00.talkesdbnd.dcx' }
 Copy-One $esdSrc (Join-Path $stage 'mod\script\talk')
+Copy-One (Join-Path $repo 'ai\096720_logic.luabnd.dcx') (Join-Path $stage 'mod\script')
 
 # 发布版 config：关掉 ME2 的 debug 日志（作者本机排障时才开）
 $tomlPath = Join-Path $stage 'config_eldenring.toml'

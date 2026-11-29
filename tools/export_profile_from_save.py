@@ -253,7 +253,9 @@ def load_magic_table(path: pathlib.Path) -> bool:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    MAGIC_TABLE.update(int(r["id"]) for r in (data.get("rows") or []))
+    ids = {int(r["id"]) for r in (data.get("rows") or [])}
+    MAGIC_TABLE.clear()
+    MAGIC_TABLE.update(ids)
     print(f"[magic] loaded {len(MAGIC_TABLE)} Magic row ids from {path}")
     return bool(MAGIC_TABLE)
 

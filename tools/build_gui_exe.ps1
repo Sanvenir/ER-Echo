@@ -23,7 +23,7 @@ param(
     [switch]$SkipIcon,
     [switch]$SkipPayload,
     [switch]$Onefile,
-    [string]$Version = '0.1.0'
+    [string]$Version = '0.2.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +81,20 @@ if (-not $SkipIcon) {
 }
 
 $verFile = Join-Path $repo 'build\version_info.txt'
+$v = [version]$Version
+$tuple = "($($v.Major), $($v.Minor), $($v.Build), 0)"
+$resource = @"
+VSVersionInfo(
+  ffi=FixedFileInfo(filevers=$tuple, prodvers=$tuple, mask=0x3f, flags=0,
+                    OS=0x40004, fileType=1, subtype=0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable('040904b0', [
+    StringStruct('ProductName', 'ER Echo'),
+    StringStruct('FileDescription', 'ER Echo Setup'),
+    StringStruct('FileVersion', '$Version'),
+    StringStruct('ProductVersion', '$Version')])]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])])
+"@
+[IO.File]::WriteAllText($verFile, $resource)
 $script = Join-Path $tools 'profile_export_gui.py'
 $name = 'ER-Echo-Setup'
 
@@ -159,27 +173,30 @@ The same program exports your characters ("Profiles" tab).
 onedir build: copy the whole folder, not just the exe.
 "@
 [IO.File]::WriteAllText($readme, $text, [Text.UTF8Encoding]::new($false))
+Copy-Item -LiteralPath $readme -Destination $onedir -Force
+Copy-Item -LiteralPath (Join-Path $repo "docs\RELEASE-NOTES-$Version.md") -Destination $onedir -Force
 
 $onedirZip = Join-Path $dist ($name + '-' + $Version + '.zip')
 if (Test-Path $onedirZip) { Remove-Item $onedirZip -Force }
-Compress-Archive -Path @($onedir, $readme) -DestinationPath $onedirZip -CompressionLevel Optimal
+Compress-Archive -Path $onedir -DestinationPath $onedirZip -CompressionLevel Optimal
 Write-Host ("[ok] {0} ({1} MB)" -f $onedirZip, [math]::Round((Get-Item $onedirZip).Length / 1MB, 2)) -ForegroundColor Green
 
 # ---------------------------------------------------------------- frozen selftest
 Write-Host '[..] frozen selftest (--selftest-setup) ...' -ForegroundColor Cyan
 $probe = Join-Path $repo ('build\selftest-setup-' + [guid]::NewGuid().ToString('N').Substring(0, 6) + '.json')
-$p = $null
 & $exe --selftest-setup $probe | Out-Null
 $rc = $LASTEXITCODE
 Write-Host ("[i] selftest exit={0}" -f $rc)
 if (Test-Path $probe) {
     $info = Get-Content $probe -Raw -Encoding utf8 | ConvertFrom-Json
     Write-Host ("[i] payload={0} files={1} errors={2}" -f $info.payload, @($info.payload_files).Count, @($info.errors).Count)
-    foreach ($e in $info.errors) { Write-Warning $e }
+    if ($rc -ne 0 -or @($info.errors).Count -gt 0) {
+        throw ("Setup self-test failed: " + ($info.errors -join ', '))
+    }
     foreach ($t in $info.targets) { Write-Host ("[i] target: {0} {1}" -f $t.kind, $t.path) }
     Remove-Item $probe -Force
 } else {
-    Write-Warning 'no selftest output'
+    throw 'Setup self-test produced no report'
 }
 
 # ---------------------------------------------------------------- onefile (optional)

@@ -24,6 +24,22 @@ friendly_fire=false
 ; 友伤倍率：0.2 = 只有 20% 伤害（菜单打开友伤后生效）
 friendly_fire_rate=0.2
 
+[gift]
+; 丢装备给队友：置物包里「放置」（或丢弃）武器/防具/护符 → 离玩家最近的在场队友换上它，
+; 并写回该队友的 profile JSON。每次放置只触发一次；地上的东西不动，随时可以捡回来。
+; 判定依据是「背包里少了这件装备」：存仓库、铁匠强化、箭矢消耗都已排除；
+; 但「丢弃」和「出售给商人」同样会让背包变少，也会触发。
+gift=true
+; 队友离玩家超过这个距离就不给（米）
+gift_max_distance=40
+; false = 只改内存里的档案，不写回 profile 文件
+gift_write_profile=true
+; 严格模式：true = 只有地面真的生成了这件物品的实体才算（丢弃/出售不触发，默认）；
+; false = 背包里少了就算（丢弃/出售也会给队友）
+gift_ground_check=true
+; 交付并换装成功后播放原生捡拾动作 60071；0 = 不播放
+gift_animation=60071
+
 [summon]
 buddy_rows=23200000,23200001,23200002
 buddy_npc=100000010
@@ -60,6 +76,12 @@ npc_row=0
 ; 「队友 AI」给 1/2/3 号位各借一行 NpcThinkParam（拟态泪滴家族；
 ; 运行时先从 think_row 整行复制，再只改该号位的 aggression/guard/target_switch）
 teammate_think_rows=100000020,100000030,100000040
+; Start 菜单（含置物包等子菜单）打开时立即停止同伴移动；关闭后恢复（不影响动画、物理和其它骨灰）
+menu_stop=true
+; 关闭同伴的局部避让，减少在玩家身边绕行；保留正常导航、跟随和战斗
+reduce_avoidance=true
+; 队友各自延迟 1–2 秒跟做；持续姿势随玩家收势，挨打的队友会单独中断
+gesture_sync=true
 
 [debug]
 safe_mode=false

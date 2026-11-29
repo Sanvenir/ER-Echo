@@ -7,9 +7,9 @@
 ## 阶段 0：发布前（本地）
 
 - [ ] `powershell -File tools\doctor.ps1` → 0 阻断
-- [ ] `dist/nexus/ER-Echo-Setup-0.1.0.zip` 已生成（顺序：`tools\package_payload.ps1` →
+- [ ] `dist/nexus/ER-Echo-Setup-0.2.0.zip` 已生成（顺序：`tools\package_payload.ps1` →
       `tools\build_gui_exe.ps1` → `tools\package_nexus.ps1`）
-- [ ] `dist/nexus/ER-Echo-0.1.0.zip` + `ER-Echo-0.1.0-ESD-fallback.zip` 已生成
+- [ ] `dist/nexus/ER-Echo-0.2.0.zip` + `ER-Echo-0.2.0-ESD-fallback.zip` 已生成
 - [ ] 安装器 payload 里**没有** `config_eldenring.toml` / 作者 profile；`mod\script\talk` 的 ESD 作为 payload 一部分是**必需**的
 - [ ] 安装器 `_internal\payload` 里**有** `er_echo.dll`、`er_echo_i18n.example.ini`、
       `profiles\profile.example.json`、`profiles\builtin_sanvenir.json`（内置彩蛋；安装后 `profiles=`
@@ -24,7 +24,7 @@
       `PSF-Python-3.11.txt`、`Apache-2.0.txt`（OpenSSL）、`libffi-LICENSE.txt`、
       `PyInstaller-COPYING.txt`、`Qt-PySide6-NOTICE.txt`
 - [ ] bat 都带 `-p ".\eldenring.exe"`；admin 版能自提权
-- [ ] 版本号统一为 `0.1.0`（DLL / 页面 / 文件名）
+- [ ] 版本号统一为 `0.2.0`（DLL / 页面 / 文件名）
 - [ ] 三个 zip 的大小 / SHA256 与 `nexus\release-checksums.txt` 一致
 - [ ] 图片按 `shotlist.md` 重拍并处理完（无 FPS 叠加层、16:9、1920×1080 / 1400×400）
 - [ ] `description.bbcode` 的 AI 段是 `AI-Generated Content`（已定档）
@@ -36,7 +36,7 @@
 - [ ] 安装器「加载器安装步骤…」里的三个官方链接可达；未装 ME2 时弹窗跳转、以及
       「仍然安装文件」两条路都正常；包里**没有** ME2 / me3 / Convergence 的文件
 - [ ] 确认 README.txt 里有「约 10 秒闪退 → admin 版 / 关覆盖层」和「先确认无 mod 能进标题」
-- [ ] 上传前把 `ER-Echo-Setup-0.1.0.zip` + `ER-Echo-0.1.0.zip` 丢 VirusTotal：
+- [ ] 上传前把 `ER-Echo-Setup-0.2.0.zip` + `ER-Echo-0.2.0.zip` 丢 VirusTotal：
       确认只有个别引擎（典型是 Elastic / 未签名的 PyInstaller 误报），把链接和 hash 记进
       `nexus\false-positive-report.md`；如果多个引擎命中，先别上传，按该文件里的入口申诉
 
@@ -52,11 +52,11 @@
 ## 阶段 2：传文件
 
 1. Files → Upload file。
-2. 主文件：`ER-Echo-Setup-0.1.0.zip`，version `0.1.0`，category `Main files`，
+2. 主文件：`ER-Echo-Setup-0.2.0.zip`，version `0.2.0`，category `Main files`，
    勾 `This is the latest version`，描述用 `file-description.md`（安装器版）。
-3. 可选文件 1：`ER-Echo-0.1.0.zip`（手动安装），category `Optional files`，
+3. 可选文件 1：`ER-Echo-0.2.0.zip`（手动安装），category `Optional files`，
    描述里写清「解压到 Game 目录 + 按 README.txt 改 config」。
-4. 可选文件 2：`ER-Echo-0.1.0-ESD-fallback.zip`，category `Optional files`，
+4. 可选文件 2：`ER-Echo-0.2.0-ESD-fallback.zip`，category `Optional files`，
    描述里写清「会替换 `mod/script/talk`，和其它改该文件的 mod 冲突」。
 5. 等病毒扫描通过（zip 一般几秒；`.rar` 容易被误判，我们用的是 zip）。
    若被 **quarantined**：按 `nexus\nexus-quarantine-appeal.md` 给 `support@nexusmods.com` 发信

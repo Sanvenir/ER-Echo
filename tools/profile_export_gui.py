@@ -513,13 +513,15 @@ def export_profiles(save: pathlib.Path, rows: list[dict], outdir: pathlib.Path) 
     return written
 
 
-def lookup_tables() -> dict:
+def lookup_tables(table_dir: pathlib.Path | None = None) -> dict:
     """返回 {'equip': name|None, 'magic': name|None}；文案由界面本地化。"""
     out = {"equip": None, "magic": None}
-    eq = core.find_equip_tables()
+    core.EQUIP_TABLES.clear()
+    core.MAGIC_TABLE.clear()
+    eq = table_dir / "er_echo_equip.json" if table_dir else core.find_equip_tables()
     if eq is not None and core.load_equip_tables(eq):
         out["equip"] = eq.name
-    mg = core.find_magic_table_path()
+    mg = table_dir / "er_echo_magic.json" if table_dir else core.find_magic_table_path()
     if mg is not None and core.load_magic_table(mg):
         out["magic"] = mg.name
     return out
@@ -956,11 +958,6 @@ def run_gui(start_lang: str | None = None) -> int:
             self._connect_persistence()
             self._restore_window_state()
 
-            tables = lookup_tables()
-            self.log(self.t("log_equip_table").format(n=tables["equip"]) if tables["equip"]
-                     else self.t("log_no_equip"))
-            self.log(self.t("log_magic_table").format(n=tables["magic"]) if tables["magic"]
-                     else self.t("log_no_magic"))
             self._restore_settings()
 
         # ---------------- 持久化（QSettings / 注册表）
@@ -1310,7 +1307,10 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.update_launch_state()
                 self.update_loader_state()
                 return
+            previous_kind = self.current_target.kind if self.current_target else None
             self.current_target = target
+            if target.kind != setup_core.KIND_UNKNOWN and target.kind != previous_kind:
+                self._auto_save_for(target.kind)
             if target.kind == setup_core.KIND_UNKNOWN:
                 self.kind_label.setText(target.describe() + "\n" + self.t("kind_unknown_hint"))
                 self.btn_install.setEnabled(False)
@@ -1598,7 +1598,6 @@ def run_gui(start_lang: str | None = None) -> int:
             kind, path = cands[0]
             self.path_edit.setText(str(path))
             self.update_kind()
-            self._auto_save_for(kind)
 
         def _auto_save_for(self, kind: str):
             save, why = setup_core.pick_save(kind, None)
@@ -1606,6 +1605,7 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.save2_edit.setText(str(save))
                 self.setup_log(self.t("log_save").format(p=save, why=why))
             else:
+                self.save2_edit.clear()
                 self.setup_log(self.t("log_no_save2"))
 
         def setup_browse(self):
@@ -1804,6 +1804,16 @@ def run_gui(start_lang: str | None = None) -> int:
             self.log(self.t("log_scan_start").format(p=save))
 
             def fn(log):
+                edition = "convergence" if save.suffix.lower() == ".cnv" else "vanilla"
+                try:
+                    tables_dir = setup_core.payload_dir() / "tables" / edition
+                except SystemExit:
+                    tables_dir = pathlib.Path(__file__).resolve().parents[1] / "install" / "tables" / edition
+                tables = lookup_tables(tables_dir if tables_dir.is_dir() else None)
+                log(self.t("log_equip_table").format(n=tables["equip"]) if tables["equip"]
+                    else self.t("log_no_equip"))
+                log(self.t("log_magic_table").format(n=tables["magic"]) if tables["magic"]
+                    else self.t("log_no_magic"))
                 rows = scan_save(
                     save, on_slot=lambda slot, ch: log(
                         self.t("log_slot").format(s=slot, n=ch["name"], l=ch["level"])

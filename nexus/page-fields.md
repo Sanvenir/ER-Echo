@@ -11,7 +11,7 @@
 |---|---|
 | Mod name | `ER Echo - Companions From Your Own Saves` |
 | Summary（一句话） | `Summon characters from your own save files as Spirit Ash companions - real face, gear, level and spells, driven by the game's native AI. Offline only.` |
-| Version | `0.1.0`（Beta；Cargo.toml 里也是 0.1.0） |
+| Version | `0.2.0`（Beta；Cargo.toml 里也是 0.2.0） |
 | Language | English, Chinese (Simplified)（正文末尾有简体中文段；繁中/日文不在页面上列） |
 | Category | `Gameplay`（备选：`Utilities`） |
 | Adult content | No |
@@ -88,20 +88,20 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 | 字段 | 值 |
 |---|---|
 | File name | `ER Echo - Installer` |
-| File version | `0.1.0` |
+| File version | `0.2.0` |
 | Category | `Main files` |
 | 勾选 | `This is the latest version` |
 | Description | 用 `file-description.md` 的内容（安装器版） |
-| 上传文件 | `dist/nexus/ER-Echo-Setup-0.1.0.zip` |
+| 上传文件 | `dist/nexus/ER-Echo-Setup-0.2.0.zip` |
 
 可选文件 1（手动安装）：
 
 | 字段 | 值 |
 |---|---|
 | File name | `ER Echo - Manual Install (optional)` |
-| Version | `0.1.0` |
+| Version | `0.2.0` |
 | Category | `Optional files` |
-| 文件 | `dist/nexus/ER-Echo-0.1.0.zip` |
+| 文件 | `dist/nexus/ER-Echo-0.2.0.zip` |
 | 说明 | 不想跑安装器时用；解压到 Game 目录，按包内 `README.txt` 手动加 `external_dlls` + `mod_loader` |
 
 可选文件 2（ESD fallback）：
@@ -109,9 +109,9 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 | 字段 | 值 |
 |---|---|
 | File name | `ER Echo - Root Menu ESD Fallback (optional)` |
-| Version | `0.1.0` |
+| Version | `0.2.0` |
 | Category | `Optional files` |
-| 文件 | `dist/nexus/ER-Echo-0.1.0-ESD-fallback.zip` |
+| 文件 | `dist/nexus/ER-Echo-0.2.0-ESD-fallback.zip` |
 | 说明 | 只在「运行时菜单注入失败」时用；会替换 `mod/script/talk/*.dcx`，和其它改该文件的 mod 冲突 |
 
 ## 媒体（Images）
@@ -133,16 +133,16 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 
 ## 发布前检查
 
-- [ ] 版本号与 DLL 一致（`0.1.0`）
+- [ ] 版本号与 DLL 一致（`0.2.0`）
 - [ ] `description.bbcode` 的 AI 段是 `AI-Generated Content`（已定，见上）
 - [ ] 图片全部是游戏内截图、无 FPS 叠加层、无 debug 文本，且都是 1920×1080 / 1400×400
-- [ ] 主文件（`ER-Echo-Setup-0.1.0.zip`）里**不含** `config_eldenring.toml`、ME2 / me3 / Convergence 的
+- [ ] 主文件（`ER-Echo-Setup-0.2.0.zip`）里**不含** `config_eldenring.toml`、ME2 / me3 / Convergence 的
       可执行文件、作者存档导出的 profile（`_internal\payload\tables\convergence\*.json` 只是参数 ID 表，
       用来校验装备 id，页面上已说明）
 - [ ] 主文件 payload 里**含** `mod\script\talk\m00_00_00_00.talkesdbnd.dcx`（赐福菜单必需）、
       `tools\doctor.ps1` + `bridge\`（CLI 工具，和插件包一致）、
       `profiles\builtin_sanvenir.json`、`THIRD-PARTY-LICENSES.txt`、`LICENSES\`
-- [ ] 手动包（`ER-Echo-0.1.0.zip`）里**含** `launchmod_eldenring.bat` + `launchmod_eldenring_admin.bat`
+- [ ] 手动包（`ER-Echo-0.2.0.zip`）里**含** `launchmod_eldenring.bat` + `launchmod_eldenring_admin.bat`
       （CRLF、都带 `-p`）
 - [ ] 三个 zip 的 SHA256 与 `nexus/release-checksums.txt` 一致
 - [ ] Requirements 里 ME2 / me3 链接可用

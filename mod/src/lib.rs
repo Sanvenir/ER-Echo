@@ -18,9 +18,14 @@ mod balance;
 mod bench;
 mod dump;
 mod ezstate;
+mod companion_command;
+mod gesture;
+mod gift;
 mod i18n;
 mod ipc;
 mod kit;
+mod mapitem;
+mod movement;
 mod params;
 mod profile;
 mod roster;
@@ -352,7 +357,7 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
     std::thread::spawn(move || {
         init_logger();
         report_previous_session();
-        log::info!("er_echo thread spawned; waiting for CSTaskImp (target exe 2.7.2.0)");
+        log::info!("er_echo thread spawned; waiting for CSTaskImp (target exe 2.7.2.0, mod {})", env!("CARGO_PKG_VERSION"));
         let cfg = Config::load(&data_file(CONFIG));
         set_follow_dist(cfg.follow_distance);
         AUTO_RECALL.store(cfg.auto_recall, Ordering::Release);
@@ -1041,6 +1046,10 @@ fn tick(_task: &FD4TaskData) {
 
     // ---- 配置驱动的自动准备（只跑一次，等 param 仓库/玩家就绪）----
     apply_config_once();
+    // Start 菜单打开时只停同伴的移动输入，不冻结 AI、动画或物理。
+    movement::tick();
+    gesture::tick();
+    gift::tick_animation_observer();
     // ---- 原生赐福菜单（队伍人数 / 名单）----
     poll_roster_flags();
     // ---- 人数上限：踢掉引擎多召出来的组 ----
@@ -1169,6 +1178,8 @@ fn tick(_task: &FD4TaskData) {
     // ---- 召唤后注入：把档案写进克隆体（不改玩家）----
     if frame % 15 == 0 {
         auto_apply_clones();
+        // 丢装备给队友：背包 diff 检测，命中时改最近队友的档案并写回 profile。
+        gift::tick_frame();
         // 木桩（bench）：钉住队伍号/血量上限。必须在 auto_apply 之后 ——
         // 后者会按档案重写 HP 上限（apply_stats）。
         if !world_busy() {
@@ -2940,6 +2951,72 @@ fn combat_probe() -> Result<String, String> {
 fn run_command(cmd: &ipc::Command) -> Result<(), String> {
     match cmd.name.as_str() {
         "set_equipment" => set_clone_equipment(&cmd.args),
+        "gift_status" => {
+            log::info!("gift: {}", gift::status());
+            Ok(())
+        }
+        "gift_simulate" => {
+            let id = cmd
+                .args
+                .get("item_id")
+                .and_then(|v| v.as_u64())
+                .ok_or("item_id required")? as u32;
+            let category = cmd
+                .args
+                .get("category")
+                .and_then(|v| v.as_str())
+                .and_then(|s| match s.to_ascii_lowercase().as_str() {
+                    "weapon" => Some(ItemCategory::Weapon),
+                    "protector" | "armor" => Some(ItemCategory::Protector),
+                    "accessory" | "talisman" => Some(ItemCategory::Accessory),
+                    _ => None,
+                });
+            let msg = gift::simulate(id, category)?;
+            log::info!("{msg}");
+            Ok(())
+        }
+        "gift_reset" => {
+            gift::reset();
+            log::info!("gift: inventory baseline reset");
+            Ok(())
+        }
+        "movement_status" => {
+            log::info!("movement: {}", movement::status());
+            Ok(())
+        }
+        "mapitem_probe" => mapitem::probe(&cmd.args),
+        "gift_enable" => {
+            let on = cmd.args.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            gift::set_enabled(on);
+            Ok(())
+        }
+        "gift_ground" => {
+            let on = cmd.args.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            gift::set_ground_check(on);
+            Ok(())
+        }
+        "gift_animation_test" => {
+            let clone = cmd.args.get("clone").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let animation = cmd.args.get("id").and_then(|v| v.as_i64()).unwrap_or(60071) as i32;
+            let msg = gift::test_animation(clone, animation)?;
+            log::info!("{msg}");
+            Ok(())
+        }
+        "gift_animation_observe" => {
+            let on = cmd.args.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+            gift::observe_player_animation(on);
+            Ok(())
+        }
+        "gesture_test" => {
+            let id = cmd.args.get("id").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+            let msg = gesture::test(id)?;
+            log::info!("{msg}");
+            Ok(())
+        }
+        "gesture_status" => {
+            log::info!("gesture: {}", gesture::status());
+            Ok(())
+        }
         "set_stats" => set_clone_stats(&cmd.args),
         "rollback_equipment" => rollback_equipment(),
         "set_weights" => {
@@ -4291,6 +4368,9 @@ fn apply_config_once() {
     params::rows::set(cfg.behavior_row, cfg.think_row, cfg.npc_row);
     // 每号位自己的 think 行（先设好，下面的初次 apply_weights / sync 才会用到）。
     params::set_teammate_think_rows(&cfg.teammate_think_rows);
+    params::set_reduce_avoidance(cfg.reduce_avoidance);
+    movement::configure(cfg.menu_stop);
+    gesture::configure(cfg.gesture_sync);
     log::info!(
         "config: weight rows behavior={} think={} npc={} (0 = 不写); teammate AI rows={:?}",
         cfg.behavior_row,
@@ -4325,6 +4405,13 @@ fn apply_config_once() {
     LOST_DIST_BITS.store(cfg.lost_distance.to_bits(), Ordering::Release);
     LOST_SECONDS.store(cfg.lost_seconds, Ordering::Release);
     AUTO_STATUS.store(cfg.auto_status, Ordering::Release);
+    gift::configure(
+        cfg.gift_enabled,
+        cfg.gift_max_distance,
+        cfg.gift_write_profile,
+        cfg.gift_ground_check,
+        cfg.gift_animation,
+    );
     log::info!(
         "config: lost_resummon={} lost_distance={:.0}m lost_seconds={}s auto_status={}",
         cfg.lost_resummon,
@@ -4481,6 +4568,10 @@ struct Config {
     /// 每号位队友 AI 用的 `NpcThinkParam` 行（顺序 = 1/2/3 号位；0 / 行不存在 = 该号位跟随 `think_row`）。
     /// 默认取拟态泪滴家族里行为相同的几行（运行时会把基准行整行复制过去，所以只借 id 不借语义）。
     teammate_think_rows: Vec<u32>,
+    /// 置物包选择物品/法术时停止同伴移动（默认开）
+    menu_stop: bool,
+    /// 关闭同伴 AI 的局部避让，减少在玩家身边绕开/乱跑（默认开）
+    reduce_avoidance: bool,
     /// 安全模式：关掉事件召唤 / 灵体摘除 / 木桩 / 调试生成（闪退排查用）
     safe_mode: bool,
     /// 掉队保底：全体克隆体都掉到 `lost_distance` 之外 `lost_seconds` 秒 → 解散重召
@@ -4504,6 +4595,18 @@ struct Config {
     /// 菜单文案语言：auto（跟 Windows 显示语言）/ zh-CN / zh-TW / en / ja /
     /// 自定义代码（配合 er_echo_i18n.ini）
     language: String,
+    /// 丢装备给队友：置物包「放置/丢弃」的装备交给最近的在场队友（默认开）
+    gift_enabled: bool,
+    /// 只在该距离内才算「走过来捡」（默认 40 m）
+    gift_max_distance: f32,
+    /// 换装后写回该队友的 profile 文件（默认开；关了就只改内存）
+    gift_write_profile: bool,
+    /// 严格模式：只有地面真的生成了这件物品的实体才算放置（默认开）
+    gift_ground_check: bool,
+    /// 换装成功后播放的 c0000 动画 ID（默认 60071 = 原生捡拾；0 = 不播放）
+    gift_animation: i32,
+    /// 队友延迟跟做玩家表情，持续姿势随玩家收势，受击单独中断（默认开）
+    gesture_sync: bool,
 }
 
 fn parse_bool(v: &str) -> bool {
@@ -4540,6 +4643,8 @@ impl Config {
             think_row: 100000010,
             npc_row: 0,
             teammate_think_rows: vec![100000020, 100000030, 100000040],
+            menu_stop: true,
+            reduce_avoidance: true,
             safe_mode: false,
             lost_resummon: false,
             lost_distance: 150.0,
@@ -4554,6 +4659,12 @@ impl Config {
             // `INI_TEMPLATE` 一致，见 docs/i18n.md。配置**没读到**时也是这个值 ——
             // 日志会打印 config 路径、loaded / not read 和语言来源。
             language: "game".into(),
+            gift_enabled: true,
+            gift_max_distance: 40.0,
+            gift_write_profile: true,
+            gift_ground_check: true,
+            gift_animation: 60071,
+            gesture_sync: true,
         };
         // TODO: 用 ini 解析（或直接读环境变量），MVP 先支持 env：
         if let Ok(v) = std::env::var("ER_ECHO_ADDR") {
@@ -4644,6 +4755,10 @@ impl Config {
                             .filter_map(|s| s.trim().parse::<u32>().ok())
                             .collect();
                     }
+                    "menu_stop" => cfg.menu_stop = parse_bool(value),
+                    "reduce_avoidance" | "disable_local_steering" => {
+                        cfg.reduce_avoidance = parse_bool(value);
+                    }
                     "safe_mode" => cfg.safe_mode = parse_bool(value),
                     "lost_resummon" => cfg.lost_resummon = parse_bool(value),
                     "lost_distance" => {
@@ -4659,6 +4774,20 @@ impl Config {
                     "auto_status" => cfg.auto_status = parse_bool(value),
                     "nested_menu" => cfg.nested_menu = parse_bool(value),
                     "language" => cfg.language = value.to_string(),
+                    "gift" | "gift_enabled" => cfg.gift_enabled = parse_bool(value),
+                    "gift_max_distance" => {
+                        if let Ok(v) = value.parse::<f32>() {
+                            cfg.gift_max_distance = v.clamp(1.0, 500.0);
+                        }
+                    }
+                    "gift_write_profile" => cfg.gift_write_profile = parse_bool(value),
+                    "gift_ground_check" => cfg.gift_ground_check = parse_bool(value),
+                    "gift_animation" => {
+                        if let Ok(v) = value.parse::<i32>() {
+                            cfg.gift_animation = v.clamp(0, 10_000_000);
+                        }
+                    }
+                    "gesture_sync" => cfg.gesture_sync = parse_bool(value),
                     "glow_speffects" => {
                         let ids: Vec<i32> = value
                             .split(',')

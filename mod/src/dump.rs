@@ -362,10 +362,17 @@ pub unsafe fn dump_chrs(world: &mut eldenring::cs::WorldChrMan) -> Result<String
             if d > 120.0 && chr.team_type != 47 {
                 continue;
             }
+            let modules = chr.modules.as_ref();
+            let health = modules.data.as_ptr().as_ref().map(|d| [d.hp, d.max_hp]);
+            let animation = modules.time_act.as_ptr().as_ref().map(|t| {
+                t.anim_queue[t.read_idx as usize % t.anim_queue.len()].anim_id
+            });
             rows.push(json!({
                 "npc_param_id": chr.npc_param_id,
                 "npc_id": chr.npc_id,
                 "team_type": chr.team_type,
+                "hp": health,
+                "animation": animation,
                 "dist": if d.is_finite() { json!((d * 10.0).round() / 10.0) } else { json!(null) },
                 "pos": [pos.0, pos.1, pos.2],
                 "world_pos": crate::world_pos(chr).map(|(x, y, z)| json!([x, y, z])),

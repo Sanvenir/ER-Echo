@@ -24,10 +24,14 @@ D:\Games\Convergence3\ConvergenceER\
 ├─ er-echo\                      ← 新增，删掉即卸载
 │  ├─ er_echo.dll
 │  ├─ er_echo.ini                ← DLL 优先读同目录这一份
-│  └─ profiles\slot1_May.json ...（自动从存档导出，写绝对路径）
-└─ me3\convergence.me3           ← 追加一条（原文件已备份 *.bak-er-echo-<时间>）
+│  ├─ profiles\slot1_May.json ...（自动从存档导出，写绝对路径）
+│  └─ command-ai\script\096720_logic.luabnd.dcx
+└─ me3\convergence.me3           ← 安装器备份配置后补齐以下两项
    [[natives]]
    path = './../er-echo/er_echo.dll'
+   [[package]]
+   id = "er-echo-command-ai"
+   path = './../er-echo/command-ai'
 ```
 
 `convergence.me3` 和 `convergence - seamless.me3` 两份都会被改，所以
@@ -63,7 +67,13 @@ D:\Games\Convergence3\ConvergenceER\
 > 本仓库 / 安装器**不打包、也不分发** ME2 / me3 / Convergence 的任何文件，只写配置引用。
 > 安装器里的「获取 me3」「加载器安装步骤…」按钮就是这些官方页面的入口。
 
-## 2. 特意没做的事：不覆盖 Convergence 的 talk ESD
+## 2. 0.2.0 的 AI 和赐福菜单
+
+原版的资源目录同时提供指挥 AI 和赐福菜单 ESD。法魂版把队友专用 AI 单独挂到
+`er-echo\command-ai`，赐福和普通随从 AI 继续从 Convergence 的包加载。
+从 0.1.0 升级时，选原来的 ConvergenceER 目录，再点一次「一键安装」即可。
+本机 3.0.4.0 的普通和 Seamless 配置均适用。队友使用的四条 NpcThinkParam
+和五条指令、表情特效参数均已与原版 1.17.2 逐行核对。
 
 ME2 安装里那份 `mod\script\talk\m00_00_00_00.talkesdbnd.dcx` 是**赐福菜单的挂载锚点**
 （不挂载时日志报 `cannot find grace root list start state`，菜单不出现）。
@@ -78,9 +88,8 @@ DLL 的运行时 EzState 注入只需要「ESD 已被挂载」这个条件，菜
 
 > 如果你在 Convergence 下发现赐福里没有「战友」：先看 `er_echo.log` 里
 > `ezstate: patched grace group x31 ...` 有没有打印。没有的话把 `er-echo\er_echo.ini`
-> 的 `[ui] nested_menu` 改成 `false`，再把 ESD 手动放进 `er-echo\mod\script\talk\`
-> 并在 `.me3` 里加 `[[package]] id="er-echo" path='./../er-echo/mod'`（会覆盖 Convergence 的
-> `m00_00_00_00`，只在排查时用）。
+> 的 `[ui] nested_menu` 设为 `true`，并检查当前配置挂载的 Convergence 包内是否有
+> `mod\script\talk\m00_00_00_00.talkesdbnd.dcx`。发布包里的 ESD fallback 供原版使用。
 
 ## 3. 存档：Convergence 用的是 `ER0000.cnv`
 
@@ -244,7 +253,7 @@ natives: [ ... , Native { path: ModFile("...\er-echo\er_echo.dll"), optional: fa
 
 安装器「安装 / 配置」页选同一路径 → 卸载：
 
-* 恢复 `me3\convergence*.me3` 的最近一次备份；
+* 从当前 `me3\convergence*.me3` 清除安装器添加的 ER Echo 条目，保留之后加入的其他模组；
 * 删除 `<Conv>\er-echo\`。
 
 Convergence 自己的文件（`mod\`、`me3\Windows\`、`SeamlessCoop\`）一个都不动。

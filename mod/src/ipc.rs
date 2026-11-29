@@ -267,7 +267,8 @@ pub fn is_connected() -> bool {
 
 fn hello(token: &str) -> String {
     format!(
-        "{{\"v\":1,\"type\":\"hello\",\"token\":\"{token}\",\"client\":\"er_echo.dll\",\"version\":\"0.1.0\"}}\n"
+        "{{\"v\":1,\"type\":\"hello\",\"token\":\"{token}\",\"client\":\"er_echo.dll\",\"version\":\"{}\"}}\n",
+        env!("CARGO_PKG_VERSION")
     )
 }
 

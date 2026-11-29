@@ -14,7 +14,7 @@
   前置工具链见 README「从源码构建」。
 
 .PARAMETER Version
-  版本号（默认 0.1.0），透传给打包脚本，决定文件名和 release 标题。
+  版本号（默认 0.2.0），透传给打包脚本，决定文件名和 release 标题。
 
 .PARAMETER SkipDll
   跳过 Rust DLL（复用 mod\target\release\er_echo.dll）。
@@ -28,7 +28,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.0',
     [switch]$SkipDll,
     [switch]$SkipInstaller
 )
@@ -50,7 +50,7 @@ function Invoke-Step {
 # ---------------------------------------------------------------- 1) DLL
 if (-not $SkipDll) {
     Invoke-Step 'Rust DLL' {
-        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'mod\build.ps1')
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'mod\build.ps1') -BuildOnly
     }
 }
 $dll = Join-Path $repo 'mod\target\release\er_echo.dll'

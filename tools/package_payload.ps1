@@ -19,7 +19,7 @@
             launch-er-echo-admin.bat
             mod\script\talk\m00_00_00_00.talkesdbnd.dcx   （赐福菜单必需）
         me3\               原版之外，Convergence 目标才用
-          （默认留空：不覆盖 Convergence 自己的 talk ESD）
+          mod\script\096720_logic.luabnd.dcx  （随行 AI 指令）
 
   tools\build_gui_exe.ps1 会用 --add-data 把它塞进 exe（onedir 的 _internal\payload）。
 
@@ -30,7 +30,7 @@
 param(
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Version = '0.1.0'
+    [string]$Version = '0.2.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -113,7 +113,7 @@ $toolExclude = @(
     # 开发/自动化脚本：不随发布包分发（换 DLL、模拟按键、抓图、ESD 构建、打包脚本）。
     'auto_start.ps1', 'enter_game.ps1', 'focus_game.ps1', 'press_key.ps1', 'sit_grace.ps1',
     'shot.ps1', 'swap_dll_on_exit.ps1', 'watch_state.py', 'verify_after_restart.py',
-    'probe_face_memory.py', 'patch_grace_esd.py', 'pack_talk_esd.py', 'extract_game_file.py',
+    'probe_face_memory.py', 'patch_grace_esd.py', 'pack_talk_esd.py', 'pack_command_ai.py', 'extract_game_file.py',
     'make_gui_icon.py', 'install_plugin.ps1', 'ensure_bom.py', 'build_gui_exe.ps1'
 )
 Copy-Tree (Join-Path $repo 'tools') (Join-Path $shared 'tools') $toolExclude
@@ -160,7 +160,7 @@ if (Test-Path -LiteralPath $thirdParty) {
 Copy-One (Join-Path $repo 'nexus\THIRD-PARTY-LICENSES.txt') $shared
 
 $readme = @'
-ER Echo 0.1.0
+ER Echo 0.2.0
 =============
 
 安装（不用手动放文件、不用改 ini）
@@ -283,6 +283,8 @@ if not "%ME2RC%"=="0" (
 # 赐福菜单需要挂载这份 ESD（实测：不挂载 ezstate 注入会报
 # "cannot find grace root list start state"，菜单不出现）
 Copy-One (Join-Path $repo 'ui\out_vanilla\m00_00_00_00.talkesdbnd.dcx') (Join-Path $plugin 'mod\script\talk')
+Copy-One (Join-Path $repo 'ai\096720_logic.luabnd.dcx') (Join-Path $plugin 'mod\script')
+Copy-One (Join-Path $repo 'ai\096720_logic.luabnd.dcx') (Join-Path $me3 'mod\script')
 
 # ---------------------------------------------------------------- 4) 汇总
 $files = @(Get-ChildItem -LiteralPath $OutDir -Recurse -File)

@@ -149,6 +149,16 @@ friendly_fire=false
 ; 打普通敌人仍是 100%；POISE/削韧不缩放
 friendly_fire_rate=0.2
 
+[gift]
+; 丢装备给队友：置物包「放置」武器/防具/护符 → 最近的在场队友换上并写回 profile
+; 详见 3.2.1；丢弃/出售也会触发，存仓库/强化/箭矢消耗已排除
+gift=true
+gift_max_distance=40
+gift_write_profile=true
+gift_ground_check=true
+; 交付并换装成功后播放捡拾动作；0 = 不播放
+gift_animation=60071
+
 [balance]
 ; 战友模式：按当前出战的战友人数补正**敌人**的生命上限（默认开）
 ; 0 人 = 不补正；1 / 2 / 3 人 = 下列倍率；超过 3 人按 3 人算
@@ -198,6 +208,12 @@ npc_row=0
 ; 行不存在 / 填 0 = 该号位跟随全局 think_row（功能仍可用，只是交战半径不按人分开）。
 ; 注意：这几行只在**当前这局**被改，重启游戏会从 regulation 重新读回。
 teammate_think_rows=100000020,100000030,100000040
+; Start 菜单（含置物包等子菜单）打开时立即停止同伴移动；关闭后恢复
+menu_stop=true
+; 减少同伴在玩家身边的局部避让，保留正常导航、跟随和战斗
+reduce_avoidance=true
+; 队友延迟 1–2 秒跟做，循环姿势随玩家收势，挨打的队友单独中断
+gesture_sync=true
 
 [debug]
 ; 闪退排查：关掉事件召唤 / 灵体摘除 / 木桩 / 调试生成
@@ -243,6 +259,18 @@ language=game
   regulation 重新读回；填 0 或行不存在时该号位自动退回跟随全局。
   手改数字 / 清除设置：`set_teammate_ai --args '{"slot":0,"inherit":true}'`，或直接删掉
   profile JSON 里的 `ai` 段。
+- `menu_stop=true`：Start 根菜单或置物包等子菜单打开时，立即对本 mod 的克隆体设置原生
+  `disabled_movement`，停止移动输入；关闭菜单后恢复介入前的标志。不冻结 AI、动画或物理，
+  也不影响玩家、敌人和其它骨灰。检测使用实机确认的 UI 状态 31/32，不依赖物品选中字段；
+  `movement_status` 可看当前状态。
+- `reduce_avoidance=true`：在全局和每号位的 `NpcThinkParam` 行设置 `disable_local_steering=1`，
+  减少队友靠近玩家时的绕行，保留导航、跟随和战斗。该字段通常在下次召唤时生效。
+- `gesture_sync=true` 开启表情跟做。玩家实际开始普通表情后，每名落地的队友各自延迟 1–2 秒跟做。单次动作自然播完。玩家一直坐着，队友也会一直坐着。玩家起身时，已坐下的队友按原速起身，尚未坐下的取消跟做。队友在做表情时受击会立即中断自己的动作，其他队友继续保持。在收势期间收到的新表情会等该队友起身后再播放。已经交战的队友优先战斗。
+  玩家坐着时，游戏有时会将下一次表情输入用于起身。此时队友跟着收势，等玩家真正做出下一个表情才会跟做。
+  Points Forwards 会让队友朝玩家发令时面向的方向搜索，前方导航点最远 30 米。发现前方敌人后，队友会靠近，用当前武器攻击，再按自己的战斗 AI 继续交战。再次指向前方会更新搜索方向。
+  20 秒后恢复常规 AI。Beckon 可随时打断搜索和追击，全队跑回玩家身边，全部进入 3.5 米后恢复常规 AI。
+  玩家和队友都落地时，如果一名队友连续约 5 秒卡在原地，只向这一名队友请求原生归队传送。
+  Dejection 会映射为 Point Downwards 的下指动画。
 - `friendly_fire`：赐福菜单「战友 → 友伤」的初始默认值。打开后把 `AtkParam_Pc` 里
   `friendlyTarget` 全开——**玩家和同伴（都是 PlayerIns）的攻击可以命中对方**；
   同伴仍是 team 47、`isBuddyAI`、`team_attack_effectivity=0`，不会把玩家当敌人；
@@ -479,6 +507,86 @@ powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\switch_menu_mo
 不动等级/属性/外观。
 
 **热键总表**：F6 状态、F7 收回、F8 召唤、F9 重读档案、F10 调试、F11 注入开关、**F12 给队友选中项（没选中则恢复档案原样）**。
+
+### 3.2.1 丢装备给队友（置物包「放置」）
+
+模拟联机里「把装备丢给队友」：不用热键、不用选中，直接把东西放到地上。
+
+1. 召唤出战友后，打开置物包，对一件武器/防具/护符选 **「放置」**；
+2. **离玩家最近**的那名在场战友会换上它（武器 → 右手当前槽，防具 → 对应部位，护符 → 第 1 槽），
+   并写回这名战友的 **profile JSON**（下次读档案也是这件）。
+   **不是即时的**：地面的物品记录比背包慢几秒，所以放置后要先 `pending`，等地面确认（最长约 10 秒）
+   才换装，日志是 `gift[drop+ground]`；丢弃/出售等不到地面实体，约 10 秒后记 `ignored`，不会换装；
+   成功换装时该战友会播放一次 `60071` 原生捡拾动作（纯视觉，不会移动或删除地面实体）；
+3. 地上的光点**不动**，你可以随时再捡回来。捡回来不影响战友已经穿上的装备；
+4. **每次放置只触发一次**：同一件地上的装备不会反复触发，也不会让多名战友轮流过来换。
+   想再给另一名战友一件，就再放置一次（捡回来再丢也算一次新的）。
+
+配置（`er_echo.ini` 的 `[gift]` 段）：`gift=true` 总开关，`gift_max_distance=40` 队友离玩家多远之内才算，
+`gift_write_profile=true` 是否写回 profile 文件（`false` 就只改内存），
+`gift_ground_check=true` 严格模式（见下），`gift_animation=60071` 换装后的捡拾动作（`0` = 关闭）。
+
+实现与边界（重要）：
+
+* 检测是**背包快照 diff + 地面实体验证**双重判定：每 15 帧对比主玩家背包，发现装备变少后，
+  再读 `MapItemMan` 的「最新放置物品」对象（`+0x20` 指针；对象 `+0x64` = item id、`+0x40` = 坐标），
+  **只有地面上真的生成了这件物品的实体才算交付**（严格模式，默认开）。
+* 因此**「丢弃（销毁）」和「出售给商人」默认不会触发**——它们不产生地面实体。
+  想让它们也算，把 `gift_ground_check` 设为 `false`，或游戏里跑 `gift_ground --arg on=false`。
+* 已排除的误触发：**存仓库**（比对仓库这一拍新进了什么）、**铁匠强化**（同基底的新 id 出现）、
+  **箭/弩箭消耗**（被消耗的箭一定正装备在玩家的箭槽里，按槽位 id 排除）、**读档/换图**（世界加载时丢掉基线快照）。
+* 确认是放置后，按**玩家当前位置**选最近战友（装备就落在脚边；
+  不用落地坐标 —— 玩家放完会跑远，按落地算会把队友判到几十米外而拒绝交付）。
+* 强化等级跟随物品 id（丢 +25 的武器，队友穿上的就是 +25）；**战灰不跟随**（和 F12 一样只写 param id）。
+* 换上的装备会被 F12「恢复档案原样」保留：这次交付同时更新了档案快照，不会被一键还原冲掉。
+* 队友超过 `gift_max_distance`、没有战友在场、或该号位没配档案时，这次放置跳过（日志里能看到原因）。
+
+调试命令：
+
+```powershell
+python tools/ipc_send.py gift_status                 # 开关、跟踪的背包条目数、最近几次交付记录
+python tools/ipc_send.py gift_simulate --arg item_id=30080000   # 不真的丢装备，直接走一遍「给最近队友」
+python tools/ipc_send.py gift_reset                  # 重建背包基线（怀疑误判时用）
+python tools/ipc_send.py gift_enable --arg on=false  # 临时关闭 / 打开
+python tools/ipc_send.py gift_ground --arg on=false  # 切换严格模式（false = 丢弃/出售也算）
+python tools/ipc_send.py gift_animation_test        # 1 号队友播放一次 60071 原生捡拾动作
+python tools/ipc_send.py gift_animation_observe     # 记录玩家原生动画请求（拾取对照用）
+python tools/ipc_send.py gesture_test --arg id=92   # 测试持续坐姿，发 id=23 收队结束
+python tools/ipc_send.py gesture_status             # 待播、在播表情、已播帧数和受击监听
+python tools/ipc_send.py movement_status            # 菜单停移动 / 局部避让 / UI 状态
+```
+
+`gift_status` 里还能看到 `ground_latest`（地面上最近一次放置的物品 id 和坐标），
+排查「为什么没触发」时先看它对不对。
+
+### 3.2.2 地面实体验证：`MapItemMan` 布局（已实测）
+
+严格模式依赖的地面布局来自 2026-11-29 的实机 diff（详见 implementation-log §36.3/§37）：
+
+| 位置 | 含义 |
+|---|---|
+| `MapItemMan +0x08` | 地面实体总数（每次放置 +1） |
+| `MapItemMan +0x20` / `+0x28` | **最新放置物品**的对象指针（每次放置都更新） |
+| 对象 `+0x40` / `+0x44` / `+0x48` | 世界坐标 X/Y/Z（f32） |
+| 对象 `+0x64` | **item param id**（不含 category 高位） |
+| 对象 `+0x60` / `+0x68` | 数量等（实测均为 1） |
+
+原生 AI 没有「捡道具」行为（拾取属于玩家的 ActionButton 交互体系，不在 NPC 的 goal 里），
+所以「让 AI 去找地上的装备」没有现成 API；这里用的是直接读管理器布局。
+也**不建议**做成「战友真的走过去把东西捡起来」：拾取会让地面实体消失，
+和「地上保留、玩家能捡回」冲突。感知 + 直接换装即可。
+
+探针 `mapitem_probe`（`mod/src/mapitem.rs`，只读内存、逐页 `VirtualQuery` 校验）仍然可用，
+想继续研究完整链表/遍历时用：
+
+```powershell
+python tools/ipc_send.py mapitem_probe                       # 拍基线
+python tools/ipc_send.py mapitem_probe --arg item_id=18080000 # diff + item id 锚点 + 跟随新指针 dump 实体
+python tools/ipc_send.py mapitem_probe --arg addr=0x7ff3dc100110 --arg item_id=11010000  # 直读任意地址
+python tools/ipc_send.py mapitem_probe --arg bytes=16384      # 加大读取窗口（默认 4 KB）
+```
+
+结果在 `er_echo.log`，原始快照在 `er_echo_mapitem*.bin`。
 
 ### 3.3 战友模式：敌人生命值补正
 

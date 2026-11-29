@@ -455,6 +455,8 @@ pub unsafe fn probe_think(repo: &SoloParamRepository, row: u32) -> serde_json::V
         "max_backhome_dist": t.max_backhome_dist(),
         "is_guard_act": t.is_guard_act(),
         "team_attack_effectivity": t.team_attack_effectivity(),
+        "disable_local_steering": t.disable_local_steering(),
+        "disable_path_move": t.disable_path_move(),
         "search_target_lv1_forget_time": t.search_target_lv1_forget_time(),
         "search_target_lv2_forget_time": t.search_target_lv2_forget_time(),
     })
@@ -684,6 +686,16 @@ pub const AI_SLOT_COUNT: usize = 3;
 /// `teammate_think_rows[i]` 作为第 i 个队友的 think 行（`BuddyParam.npc_think_param_id`），
 /// 每行先整行复制基准行、再只改这个队友的 4 个字段。
 static AI_THINK_ROWS: Mutex<[u32; AI_SLOT_COUNT]> = Mutex::new([0; AI_SLOT_COUNT]);
+static REDUCE_AVOIDANCE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_reduce_avoidance(on: bool) {
+    REDUCE_AVOIDANCE.store(on, Ordering::Release);
+    log::info!("movement: reduce local avoidance={on}");
+}
+
+pub fn reduce_avoidance() -> bool {
+    REDUCE_AVOIDANCE.load(Ordering::Acquire)
+}
 
 /// 设置每号位的 think 行（来自 ini `[ai] teammate_think_rows=` 或 IPC）。
 pub fn set_teammate_think_rows(rows: &[u32]) {
@@ -747,6 +759,9 @@ pub unsafe fn write_think_weights(
         return false;
     }
     with_think(repo, row, |t| {
+        if crate::companion_command::installed() && t.logic_id() == 10000 {
+            t.set_logic_id(crate::companion_command::LOGIC_ID);
+        }
         // `backhome_dist` 只有在 keep_close 明确指定「绳长」时才改：
         // mimic 本体这一行原值是 9979（= 不受绳长约束），改成 30 多会让骨灰 AI
         // 频繁「回家」；不指定就保持原值，交给骨灰自己的掉队处理（§14.6）。
@@ -761,6 +776,10 @@ pub unsafe fn write_think_weights(
             t.set_max_backhome_dist(leash as u16);
         }
         t.set_is_guard_act((w.guard_rate > 0.5) as u8);
+        if reduce_avoidance() {
+            // 保留导航寻路，只关掉靠近其它角色时的局部绕行。
+            t.set_disable_local_steering(1);
+        }
         // 同伴**绝不能打队友**：这个字段是「对同队的攻击效果」，写死 0。
         // （实测把它拉到 100 会让召唤物误伤玩家。）
         t.set_team_attack_effectivity(0);

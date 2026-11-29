@@ -15,7 +15,7 @@
     * 另外打一个可选的 root 菜单 ESD fallback 包。
 
 .PARAMETER Version
-  版本号，默认 0.1.0（要和 Cargo.toml / Nexus 页面一致）。
+  版本号，默认 0.2.0（要和 Cargo.toml / Nexus 页面一致）。
 
 .PARAMETER SkipBuild
   不重新编译，直接用 mod\target\release\er_echo.dll。
@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.0',
     [switch]$SkipBuild,
     [string]$OutDir
 )
@@ -112,6 +112,7 @@ $dllHash = (Get-FileHash -LiteralPath $builtDll -Algorithm SHA256).Hash
 Say '[2/5] 主文件（不含游戏文件 / ME2 配置）...' 'Cyan'
 Reset-Dir $mainDir $OutDir
 Copy-One $builtDll $mainDir
+Copy-One (Join-Path $repo "docs\RELEASE-NOTES-$Version.md") $mainDir
 # 启动器：优先用仓库里的模板（发布包可复现，不依赖作者本机游戏目录的改动）
 $batMain = Join-Path $repo 'install\launchmod_eldenring.bat.template'
 if (-not (Test-Path -LiteralPath $batMain)) { $batMain = Join-Path $game 'launchmod_eldenring.bat' }
@@ -121,6 +122,7 @@ Copy-Item -LiteralPath $batMain -Destination (Join-Path $mainDir 'launchmod_elde
 Copy-Item -LiteralPath $batAdmin -Destination (Join-Path $mainDir 'launchmod_eldenring_admin.bat') -Force
 # 赐福菜单必需：ESD 要挂载到 mod/（实测不挂载时 EzState 注入失败）
 Copy-One (Join-Path $repo 'ui\out_vanilla\m00_00_00_00.talkesdbnd.dcx') (Join-Path $mainDir 'mod\script\talk')
+Copy-One (Join-Path $repo 'ai\096720_logic.luabnd.dcx') (Join-Path $mainDir 'mod\script')
 Copy-One (Join-Path $repo 'nexus\THIRD-PARTY-LICENSES.txt') $mainDir
 Copy-One (Join-Path $repo 'LICENSE') $mainDir
 Copy-One (Join-Path $repo 'LICENSE-MIT') $mainDir
@@ -173,7 +175,7 @@ $toolExclude = @(
     # 仓库里保留，docs 会注明「仅在仓库/开发环境」。
     'auto_start.ps1', 'enter_game.ps1', 'focus_game.ps1', 'press_key.ps1', 'sit_grace.ps1',
     'shot.ps1', 'swap_dll_on_exit.ps1', 'watch_state.py', 'verify_after_restart.py',
-    'probe_face_memory.py', 'patch_grace_esd.py', 'pack_talk_esd.py', 'extract_game_file.py',
+    'probe_face_memory.py', 'patch_grace_esd.py', 'pack_talk_esd.py', 'pack_command_ai.py', 'extract_game_file.py',
     'make_gui_icon.py', 'install_plugin.ps1', 'ensure_bom.py', 'build_gui_exe.ps1'
 )
 Copy-Tree (Join-Path $repo 'tools') (Join-Path $mainDir 'er-echo\tools') $toolExclude
@@ -187,7 +189,7 @@ foreach ($doc in @('INSTALL.md', 'INSTALL.en.md', 'i18n.md', 'usage.md')) {
 }
 
 $readme = @'
-ER Echo 0.1.0  (Nexus release)
+ER Echo 0.2.0  (Nexus release)
 ================================
 
 Summon characters from your own save files as Spirit Ash companions.
@@ -240,6 +242,7 @@ CONTENTS
   launchmod_eldenring.bat         launcher (carries the -p workaround)
   launchmod_eldenring_admin.bat   self-elevating launcher (10-second crash)
   mod\script\talk\...dcx          grace-menu ESD (must be mounted via mod_loader)
+  mod\script\096720_logic.luabnd.dcx   companion commands and gesture AI
   profiles\                       your exported characters
   profiles\builtin_sanvenir.json  built-in Sanvenir (Lv1 easter egg / spare; keep it in profiles=)
   er-echo\docs\                   install (incl. section 3 troubleshooting), usage, i18n
@@ -268,7 +271,7 @@ Copy-One (Join-Path $repo 'ui\out_rootmenu\m00_00_00_00.talkesdbnd.dcx') (Join-P
 Copy-One (Join-Path $repo 'tools\switch_menu_mode.ps1') (Join-Path $fallbackDir 'er-echo\tools')
 
 $fbReadme = @'
-ER Echo 0.1.0 - root menu ESD fallback (OPTIONAL)
+ER Echo 0.2.0 - root menu ESD fallback (OPTIONAL)
 =================================================
 
 You only need this if the runtime-injected "Comrades" entry does not appear in the
@@ -312,12 +315,18 @@ $fbReadme = $fbReadme -replace '(?m)^ER Echo \d+\.\d+\.\d+', ("ER Echo " + $Vers
 $setupDir = Join-Path $repo 'dist\tools\ER-Echo-Setup'
 $setupZip = Join-Path $OutDir ("ER-Echo-Setup-" + $Version + ".zip")
 if (Test-Path -LiteralPath $setupDir) {
+    $setupExe = Get-Item -LiteralPath (Join-Path $setupDir 'ER-Echo-Setup.exe')
+    $embeddedDll = Join-Path $setupDir '_internal\payload\shared\er_echo.dll'
+    if ($setupExe.VersionInfo.ProductVersion -ne $Version -or
+        (Get-FileHash -LiteralPath $embeddedDll).Hash -ne $dllHash) {
+        throw 'Setup version or embedded DLL mismatch. Rebuild the installer.'
+    }
     Say '[2.5/5] Setup 安装器（Nexus 主文件）...' 'Cyan'
     Compress-Dir $setupDir $setupZip
     $mb = [Math]::Round((Get-Item -LiteralPath $setupZip).Length / 1MB, 2)
     Say ("[ok] {0} ({1} MB)" -f $setupZip, $mb) 'Green'
 } else {
-    Say '[!] 没找到 dist\tools\ER-Echo-Setup（先跑 tools\build_gui_exe.ps1）；本次不含安装器' 'Yellow'
+    throw 'Missing Setup. Run tools\build_gui_exe.ps1 first.'
 }
 
 # ---------------------------------------------------------------- 3) 收尾：BOM + 脱敏

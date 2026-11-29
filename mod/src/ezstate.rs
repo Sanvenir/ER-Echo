@@ -289,7 +289,7 @@ const PAGE_GUARD: u32 = 0x100;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
 
 /// 一段内存是否可读（逐 region 用 VirtualQuery 验证，避免盲读坏指针崩游戏）。
-fn memory_readable(addr: usize, size: usize) -> bool {
+pub(crate) fn memory_readable(addr: usize, size: usize) -> bool {
     if addr == 0 || size == 0 {
         return false;
     }

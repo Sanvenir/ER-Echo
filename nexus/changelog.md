@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0 — 2026-11-29
+
+- Point Forwards sends companions to search up to 30 metres ahead and engage enemies. Beckon recalls the party and individually warps stalled companions home.
+- Companions mirror gestures with staggered timing, hold poses until the player stops, and break out when hit. Opening the Start menu pauses companion movement.
+- Leave a weapon, armour piece or talisman on the ground to equip the nearest companion. Successful hand-offs play a pickup animation and can update the companion profile.
+- Setup installs the new AI for vanilla ME2, standalone me3 and The Convergence. Upgrading the Convergence profiles adds a dedicated AI package alongside the existing DLL entry and keeps the overhaul's grace dialogue. The manual vanilla package includes the same AI.
+- Switching editions in Setup selects the matching save and uses the edition's bundled equipment and spell ID tables.
+
+**Verified on Windows.** The packaged 0.2.0 DLL and AI ran offline on ELDEN RING 1.17.2 with standalone me3 and with Convergence 3.0.4.0's bundled me3. In both sessions three companions acknowledged the search and recall commands and played the down-pointing gesture. The ME2 install and launch configuration, both Convergence profiles, and the DLL-only 0.1.0 upgrade were also checked.
+
 ## 0.1.0 — 2026-11-23 (first public release, beta)
 
 Initial public build for ELDEN RING 1.17.2 (exe 2.7.2.0 / 2.7.2.1).

@@ -2280,3 +2280,228 @@ Qt 只用在 GUI 一个文件，改动很小：
 `THIRD-PARTY-LICENSES.txt` 新增 §7「Installer runtime」，`credits-and-licenses.md` §5 加一行
 Qt/PySide6：LGPL 只要附全文 + 可替换 DLL，不用申请/付费。
 
+
+## 35. 丢装备给队友（置物包「放置」→ 最近队友换装并写回 profile，2026-11-28）
+
+需求：模拟联机「把装备丢给别的玩家」——玩家在置物包选「放置」，**离得最近的那个战友**换上这件装备
+并写回它自己的 profile；地上的光点保留、可以捡回来；**每次放置只触发一次**，不能所有战友轮流换。
+
+### 35.1 检测方案的取舍：背包 diff，不碰 MapItemMan
+
+最初设想是枚举地面光点（`MapItemMan`），但 vendor 的 crate 里它只有单例地址、没有字段布局
+（`cs/item.rs`），要实机逆向才能用。背包这边 `PlayerGameData.equipment.equip_inventory_data`
+是完整暴露的（`EquipInventoryDataListEntry { gaitem_handle, item_id, quantity, .. }`），
+所以改成**每 15 帧对主玩家背包 + 仓库各拍一张快照做 diff**，零逆向：
+
+* 某件武器/防具/护符的 gaitem handle 消失、或 quantity 减少 → 记一次「交出」事件，只触发一次；
+* 排除**存仓库**：看仓库自己这一拍的 diff（不是「仓库里有没有同款」，否则仓库已有同款时会误挡）；
+* 排除**铁匠强化**：同类别、同基底（id 末两位是强化等级）的新 id 出现；
+* 排除**箭/弩箭**：`EquipParamWeapon.max_arrow_quantity > 0`（射击消耗是常态，不能当交付）；
+* **读档/换图**：`world_busy()` 时丢掉基线，恢复后第一拍只重建不 diff；
+* 同一 (category, item_id) 90 帧冷却，防止引擎把一次放置拆成「减数量 → 删条目」两步时重复换装。
+
+已知边界（写进了 usage）：**「丢弃」和「出售给商人」也会触发**——它们同样让背包少一件装备，
+背包 diff 区分不了。想严格区分只能 hook 放置函数或逆向 MapItemMan，留作以后的增强。
+
+### 35.2 交付链路
+
+新增 `mod/src/gift.rs`（约 500 行，含 7 个单元测试）：
+
+1. `target_slot`：武器 → 右手 1，防具按 `protector_category` → 12..15，护符 → 17（与 F12 一致）；
+   三类都做 param 存在性检查；
+2. 选**离玩家最近**的在场队友（遍历 `summon_buddy_chr_set`，team 47 + `PlayerIns`，
+   计数口径与 `auto_apply_clones` 一致，坐标用 `world_pos`），超过 `gift_max_distance`（默认 40 m）就跳过；
+3. `roster::slot_for_clone` 映射回 profile 下标，改**档案**而不是 ChrAsm（auto_apply 每 15 帧会按档案回写）；
+4. `save_profile` 写回该队友的 profile JSON（`gift_write_profile=false` 可关），
+   同步 `ORIGINAL_PROFILES` 快照，避免 F12「恢复档案原样」把这次交付冲掉；
+5. `apply_to_clones(false)` 立即生效。
+
+配置 `[gift] gift / gift_max_distance / gift_write_profile`（ini 模板、安装器内嵌 `INI_TEMPLATE`、
+usage §2 三处同步）；IPC 新增 `gift_status` / `gift_simulate --arg item_id=N` /
+`gift_reset` / `gift_enable --arg on=bool`。`gift_simulate` 用来不丢装备就验证整条链路。
+
+验证：`cargo check` / `cargo build --release` 通过；`cargo test` 42 个测试全过
+（新增：普通放置、数量减少、存仓库、仓库已有同款、铁匠强化、无关新增不掩盖、强化基底规则）。
+**实机放置 → 换装尚未验证**（需要进游戏放一件装备看 `er_echo.log` 的 `gift[drop]` 行）。
+
+### 35.3 补充：地面道具扫描的可行性与 `mapitem_probe`（2026-11-28）
+
+用户问「能不能让 AI 去扫地面上的可拾取道具」。查证结论：
+
+* `CSActionButtonManImp`（crate `cs/action_button.rs`）只暴露 `present_action_button`，
+  **没有**「附近可交互物」列表；原生 NPC AI（Havok Script goal）没有拾取道具行为，
+  所以「让 AI 去找」没有现成 API，问题仍归结到 `MapItemMan` 的布局。
+* 社区没搜到可用的 ER `MapItemMan` 字段定义（thefifthmatt fork 提到 `item_award_queue`，
+  但 raw 抓取 404/超时，未拿到）。
+
+落地：新增 `mod/src/mapitem.rs` + IPC `mapitem_probe`，做**只读**的实机探测 ——
+快照（默认 4 KB，可 `--arg bytes=` 调到 64 KB）、与上一张快照逐 dword diff、
+按 item id（含 Protector/Accessory 的 category 高位）做锚点扫描；原始快照写 `er_echo_mapitem.bin`。
+内存读取复用 `ezstate::memory_readable`（逐 region VirtualQuery，已改为 `pub(crate)`），不盲读坏指针。
+操作步骤与「探到布局后能换什么」写进 usage §3.2.2。
+
+## 36. 实机验证（2026-11-29，原版 1.17.2 + ME2 管理员启动）
+
+### 36.1 核心链路通过
+
+* 环境：`mods\ER-Echo\launch-er-echo-admin.bat`（普通 bat 启动 ~7 秒闪退，Steam 覆盖层 × ME2）。
+  注意 **UIPI**：管理员游戏窗口不接受非管理员脚本的键鼠，`enter_game.ps1` 要以管理员跑才有用。
+* `config: gift=on max_distance=40m write_profile=true` 正常加载；`gift_status` 显示
+  `tracked=12 / storage_tracked=0`，未发生误触发。
+* **真实放置**：置物包放置胸甲 1100100 → 日志
+  `gift[drop]: item 1100100 -> slot 13 of 'Sv' (clone 0, 3.9m, was 660100, write_back=true)`；
+  `slot0_Sv.json` 的 `equipment_param_ids[13]` 变为 1100100；`clone_info` 的
+  `equip_body / entries[13]` 同步为 1100100。放置 → 最近队友换装 → profile 写回 → 场上实体一致。
+
+### 36.2 抓到并修掉两个 bug
+
+1. **`max_arrow_quantity` 不能用来识别箭矢**：实测普通武器 2000000 也是 1（日志
+   `gift: 2000000 treated as ammo (max_arrow_quantity=1)`），按它过滤会让**所有武器**都被跳过。
+   改为：被消耗的箭/弩箭一定正装备在玩家箭槽里，读取主玩家两处 ChrAsm 的 6..11 槽 id 做排除。
+2. **`gift_simulate` 的类别猜测会跨表误判**：param id 在不同表会重号（2000000 同时存在于
+   EquipParamWeapon 与 EquipParamProtector），Weapon 分支被 ammo 过滤挡掉后落到 Protector，
+   把 May 的头盔改成了 2000000（已用 `set_equipment who=2 slot=head item_id=630000` 恢复）。
+   `gift_simulate` 新增 `--arg category=weapon|protector|accessory`，弹药判别也移出了 `target_slot`。
+
+### 36.3 MapItemMan 实测布局（放置一件装备前后 diff）
+
+| 偏移 | 变化 | 推测 |
+|---|---|---|
+| `+0x08` | 1 → 2 | 地面实体总数 |
+| `+0x0c` | 0x2e → 0x30 | 另一计数/容量 |
+| `+0x1c` | 0 → 1 | 本组实体数 |
+| `+0x20` / `+0x28` | 0 → 0x7ff3b93c87b0 | 新实体相关指针（两字段同值） |
+| `+0x30` | 0x7ff3b939db70 → 0x7ff3b95e4de0 | 尾指针/当前指针 |
+| `+0x78` / `+0x80` | 0 → 0x7ff3b9549670 | 实体指针（两字段同值） |
+| `+0x88` | 0 → 0x7ff3b9549778 | 上一个指针 **+0x108** → 实体约 264 字节 |
+
+item id 不在管理器自身前 4 KB 内（应该在实体里）。`mapitem_probe` 已升级：
+自动把「0 → 堆指针」的新字段当实体跟进去 dump 0x120 字节（`er_echo_mapitem_obj_N.bin`），
+并支持 `--arg addr=0x...` 直读任意地址；快照/diff 只在管理器基址上做。
+待实机拿到实体 dump 后确定 item id 与坐标偏移，即可把 gift 的检测从背包 diff 升级为地面实体扫描。
+
+## 37. 地面实体验证落地（2026-11-29）
+
+### 37.1 布局定案（两次放置 + 直读地址交叉验证）
+
+* 武器 18080000 放置后：`MapItemMan +0x20/+0x28` 指向的对象 `+0x64 = 18080000`，`+0x40` 为坐标；
+  第二次放置 11010000 后，`+0x20` 指向新对象，新对象 `+0x64 = 11010000`（`addr` 直读锚点确认）。
+  ⇒ **`+0x20` 就是「最新放置物品」的对象指针**，不需要遍历链表就能做交付判定。
+* `+0x08` 总数 2→3；`+0x78/+0x80` 指向的对象在第二件放置后不再含第一件 id（被回收/覆盖），
+  所以**没有**把 `+0x78` 当作可靠列表使用。
+* 对象里另有一个同构的「交互区」结构（item id 在 `+0x64`、坐标在 `+0x40`，前 0x20 有额外字段），
+  与 MapItem 实体共享尾部布局；不影响上面的判定。
+
+### 37.2 交叉验证：背包 diff + 地面实体
+
+`gift` 在背包发现装备变少后，调用 `mapitem::latest_drop()` 读 `+0x20` 对象的 item id：
+
+* **匹配** → 确认是「放置」，交付，并用对象的**真实坐标**选最近队友（`source=drop+ground`）；
+* **不匹配** → 默认（`gift_ground_check=true`）跳过，日志写明 `latest_ground` 是什么。
+  「丢弃（销毁）」「出售」因此不再触发；`gift_ground_check=false` 或 IPC `gift_ground --arg on=false`
+  可退回纯背包 diff 的旧行为。
+
+`gift_status` 新增 `ground_check` 与 `ground_latest`（item id + 坐标），排查时先看它。
+全部读取先过 `ezstate::memory_readable`，item id/坐标做基本合法性检查。
+
+### 37.3 时序修复：地面实体比背包晚几拍（2026-11-29）
+
+首版严格模式实机失败：日志 `gift: Protector 660000 ignored (no ground entity; latest_ground=None)`。
+原因是**背包先扣物品、地面实体后生成**，同一拍里 `latest_drop()` 还是旧值（本局还没放置过 → None），
+真实放置被误判成「不是放置」。
+
+改成等待确认：
+
+* `seen`：每拍记录 `latest_drop()` 的对象（按地址去重，保留 4 秒），连续放多件也都能对上；
+* 背包消失时先查 `seen`，命中立即交付；命中不到就进 `pending`（带槽位和起始帧）；
+* `pending` 每拍复查，实体出现就交付（`drop+ground`），**超过 120 帧（2 秒）还没出现**才判为
+  「不是放置」并跳过 —— 丢弃/出售因此依然不会触发。
+
+### 37.4 判定点改为 `MapItemMan +0xa0`（2026-11-29）
+
+`+0x20` 指针在另一局里恒为 0（`latest_ground=None`，pending 2 秒超时），不能依赖。
+改用探针直接锚到的字段：
+
+* `MapItemMan +0xa0` = 最新放置物品的 **ItemId（含 category 高位）**，低 28 位是 param id；
+  实测放置胸甲 660000 后为 `0x100A1220`（Protector|660000），`+0xa4` = 数量 1。
+* 坐标改为可选：只有 `+0x20` 对象存在、且对象 `+0x64` 的 item id 与 `+0xa0` 一致时才采用，
+  否则 `latest_drop().pos = None`，`give_to_slot` 退回玩家坐标。
+* `seen` 的去重键换成带类别的 ItemId；`gift_status.ground_latest.pos` 可为 null。
+
+### 37.5 `+0xa0` 更新有数秒延迟，等待窗口放宽到 10 秒（2026-11-29）
+
+`+0xa0` 版实机：放置武器 2000000 后先 `pending`，2 秒超时时 `latest_ground=Some(51)`（旧值），
+但随后 `gift_status` 的 `ground_latest.item_id` 已变成 2000000。
+⇒ 判定点没错，是 **`+0xa0` 比背包扣物品晚好几秒才更新**（光点落地/菜单关闭后才写入）。
+
+调整：`PENDING_FRAMES` 120 → **600（10 秒）**，`SEEN_FRAMES` 240 → **900（15 秒）**。
+因此放置后战友可能要等几秒才换装（属预期，日志先 `pending` 再 `drop+ground`）；
+丢弃/出售则约 10 秒后才记 `ignored`，同样不会换装。
+
+### 37.6 全部实机验证通过（2026-11-29）
+
+10 秒窗口版的完整结果：
+
+* `gift: Weapon 2000000 pending` → 约 6 秒后 `gift[drop+ground]: item 2000000 -> slot 1 of 'Sv' (clone 0, 2.5m, write_back=true)`；
+* 再次放置同一物品 → 这次最近的是另一名队友：`gift[drop+ground]: item 2000000 -> slot 1 of 'Edr' (clone 2, 0.9m, was 2120000)`，
+  证明「每次放置触发一次」「按最近者交付」「捡回再丢能再触发」；
+* **丢弃**武器 18000000 → 约 10 秒后 `ignored (no ground entity after 10s; latest_ground=Some(2000000))`，
+  无人换装，证明「丢弃不产生地面实体 ⇒ 不触发」。
+
+坐标：`+0x20` 指针在该存档恒为 0，所以 `pos=null`，退回玩家坐标（物品就落在脚边，差别可忽略）。
+
+### 37.7 `+0xa0` 是「上一件」，改为枚举地面实体（2026-11-29）
+
+用户反馈「丢一次之后再丢不生效，坐火才恢复」。复现抓到的证据：
+
+* 放 18000000 成功 → 放 2000000 时 `latest_ground=Some(18000000)`，超时忽略；
+* 之后再放 2000000 成功（ground_latest 变 2000000）→ 放 660100 时管理器里找不到它，
+  `ground_latest` 仍是 2000000。
+
+⇒ **`+0xa0` 记录的是「上一件放置的物品」**（滞后一件），坐火会刷新它，所以用户看到的现象完全吻合。
+
+修复：不再用任何「最近一件」字段，改为 `mapitem::scan_ground()` **枚举管理器里的实体指针**
+（前 0x800 字节的 qword，凡像堆指针就跟进去读 `+0x44`（坐标 `+0x20`）或 `+0x64`（坐标 `+0x40`），
+item id 必须 ≤ 0x0FFFFFFF，坐标 float 的位模式一般超界会被自动过滤）。
+`gift` 每 30 帧扫一次，只有**(指针, item id) 是上一拍没有的**才记入 `seen`（首拍只建基线，
+地图原有物品不会误判）；pending 在 `seen` 里命中即交付。
+
+### 37.8 性能：地面扫描改为按需（2026-11-29）
+
+用户反馈「每秒一次低帧」。原因是 `scan_ground()` 每 30 帧全量扫一遍管理器 + 每个候选对象
+一次 `VirtualQuery`，空转也照扫。
+
+改为：平时（没丢东西、没有 pending）**完全不扫**；基线未建好或等待交付期间每 30 帧扫一次，
+刚发现背包变化时当拍就扫。扫描范围 0x800 → 0x400，候选对象上限 32。
+
+### 37.9 距离按玩家位置算（2026-11-29）
+
+枚举扫描版实机再次出现「放了没变化」，日志是
+`gift: 18080000 -> nearest companion is 112.8m away (> 40m)`。
+**检测其实是成功的**（`ground_latest.item_id=18080000` 且带坐标），失败在距离判定：
+用「装备落地位置」选最近队友时，玩家放完已经跑远，战友跟着玩家，落地坐标离战友上百米，
+被 `gift_max_distance=40` 拒绝。
+
+改为：`give_to_slot` 一律按**玩家当前位置**选最近队友（装备就落在脚边），
+地面实体的坐标只用于诊断显示（`gift_status.ground_latest.pos`），不再参与距离计算。
+
+### 37.10 实体里的 item id 带 category 高位，防具/护符曾被误过滤（2026-11-29）
+
+「第二次放置不生效」的最终根因（不是距离、不是时序）：
+
+* 武器放置两次都成功，胸甲 1100000 连续两次 `pending → ignored`。
+* 探针 dump 胸甲实体：对象 `+0x64 = 0x1010C8E0` = **Protector(1) << 28 | 1100000**。
+  `scan_ground` 之前用 `item_id > 0x0FFFFFFF` 当垃圾数据过滤，**防具/护符因此全被跳过**；
+  武器 category = 0，恰好能通过，所以表现为「只有武器行」。
+* 修复：`scan_ground` 改为按类别位校验 —— `raw >> 28` 只接受 0/1/2（武器/防具/护符），
+  `item_id = raw & 0x0FFFFFFF`。坐标 float 的高 4 位是 Goods(4) 或更大，仍会被挡掉。
+
+### 37.11 武器 + 防具连续放置全部通过（2026-11-29）
+
+类别校验修复后实机：
+
+* `gift[drop+ground]: item 18080000 -> slot 1 of 'Edr' (clone 2, 1.5m, write_back=true)`（武器）；
+* `gift[drop+ground]: item 660200 -> slot 14 of 'Edr' (clone 2, 2.7m, was 1500200, write_back=true)`（防具，手部）。
+
+至此：武器/防具均可、连续放置均可、按玩家位置选最近队友、地面实体验证、丢弃不触发、
+profile 写回、平时不扫描（无每秒掉帧）。

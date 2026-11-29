@@ -15,7 +15,7 @@
   启动方式：双击 mods\ER-Echo\launch-er-echo.bat（它会 cd 到游戏根目录再调 ME2）。
 
 .PARAMETER Version
-  版本号，默认 0.1.0。
+  版本号，默认 0.2.0。
 
 .PARAMETER SkipBuild
   不重新编译，直接用 mod\target\release\er_echo.dll。
@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.1.0',
+    [string]$Version = '0.2.0',
     [switch]$SkipBuild,
     [string]$OutDir
 )
@@ -135,6 +135,7 @@ Copy-One (Join-Path $repo 'install\profiles\builtin_sanvenir.json') (Join-Path $
 # 赐福菜单需要挂载这份 ESD（实测：不挂载 ezstate 注入会报
 # "cannot find grace root list start state"，菜单不出现）
 Copy-One (Join-Path $repo 'ui\out_vanilla\m00_00_00_00.talkesdbnd.dcx') (Join-Path $plugin 'mod\script\talk')
+Copy-One (Join-Path $repo 'ai\096720_logic.luabnd.dcx') (Join-Path $plugin 'mod\script')
 
 $toolExclude = @(
     'live_*.ps1', 'restart_and_test*.ps1', 'restart_and_probe.ps1', 'restart_with_new_dll.ps1',
@@ -244,7 +245,7 @@ start "" "%~dp0tools\Setup\ER-Echo-Setup.exe"
 '@
 
 $readme = @'
-ER Echo 0.1.0 - pluggable plugin (ER Echo / 可插拔插件)
+ER Echo 0.2.0 - pluggable plugin (ER Echo / 可插拔插件)
 ======================================================
 
 中文

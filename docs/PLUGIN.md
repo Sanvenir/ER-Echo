@@ -119,11 +119,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\reset_to_vanil
 
 # 3) 干净安装 + 自检
 powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\install_plugin.ps1 `
-    -Package er-echo\dist\plugin\ER-Echo-Plugin-0.1.0.zip
+    -Package er-echo\dist\plugin\ER-Echo-Plugin-0.2.0.zip
 
 # 4) 带启动验证（等日志出现 attached）
 powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\install_plugin.ps1 `
-    -Package er-echo\dist\plugin\ER-Echo-Plugin-0.1.0.zip -Launch
+    -Package er-echo\dist\plugin\ER-Echo-Plugin-0.2.0.zip -Launch
 
 # 5) 进游戏：坐赐福看 Comrades (n/m)，F8 召唤；然后卸载再验证一次干净
 ```
@@ -133,8 +133,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\install_plugin
 | 包 | 布局 | 改 ME2 文件 | 用途 |
 |---|---|---|---|
 | `dist/ER-Echo-<日期>` | 平铺（根目录 dll/ini/bat/config） | 是（替换 config + bat） | 本机日常玩 |
-| `dist/nexus/ER-Echo-0.1.0` | 平铺 + 自带 bat | 部分（只加 external_dlls，bat 可选替换） | Nexus 发布 |
-| `dist/plugin/ER-Echo-Plugin-0.1.0` | **mods\ER-Echo\ 插件** | **否** | 干净安装实验 / 多 mod 共存 |
+| `dist/nexus/ER-Echo-0.2.0` | 平铺 + 自带 bat | 部分（只加 external_dlls，bat 可选替换） | Nexus 发布 |
+| `dist/plugin/ER-Echo-Plugin-0.2.0` | **mods\ER-Echo\ 插件** | **否** | 干净安装实验 / 多 mod 共存 |
 
 三种包共用同一份 DLL 和 `er_echo.ini`，只是摆放位置不同。
 

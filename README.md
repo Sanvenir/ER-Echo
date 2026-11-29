@@ -21,6 +21,8 @@ follow / engage / catch-up / casting behaviour.
   `regulation.bin` or to your `.sl2`.
 - **Site of Grace menu.** A "Comrades (n/m)" entry with party size, slot assignment, per-slot
   Companion AI, resummon, friendly fire and back.
+- **Companion commands.** Point Forwards sends the party to search ahead. Beckon calls them back.
+  Companions can mirror gestures and equip weapons, armour or talismans left on the ground.
 - **Balance and QoL.** Player-level damage correction, level-ups carry over to companions, enemy HP
   scales with the number of living companions, `F12` gives gear / restores a loadout.
 - **Localised menu.** Follows the game's text language (English and Simplified Chinese bundled,
@@ -34,14 +36,15 @@ follow / engage / catch-up / casting behaviour.
 
 | Where | What |
 |---|---|
-| **Nexus Mods** (main page) | Main file `ER-Echo-Setup-0.1.0.zip`; optional manual install and ESD fallback archives |
-| **[GitHub Releases](https://github.com/Sanvenir/ER-Echo/releases/latest)** | The same three archives plus `release-checksums.txt` (mirror / hash verification) |
+| **[Download 0.2.0 Setup](https://github.com/Sanvenir/ER-Echo/releases/download/v0.2.0/ER-Echo-Setup-0.2.0.zip)** | One-click installer for vanilla and The Convergence. See the [0.2.0 release notes](docs/RELEASE-NOTES-0.2.0.md). |
+| **Nexus Mods** (main page) | Setup is the main file. Manual installation and the vanilla ESD fallback are optional downloads. |
+| **[GitHub Releases](https://github.com/Sanvenir/ER-Echo/releases/latest)** | Published builds and their checksums |
 
 | File | Purpose |
 |---|---|
-| `ER-Echo-Setup-0.1.0.zip` | **Recommended.** One-click installer: copies the mod, exports a save character, writes `profiles=` and the loader config (all with backups), uninstalls from the same window, launches the game. |
-| `ER-Echo-0.1.0.zip` | Manual install (no `.exe`): unzip into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the `mod_loader` entry yourself). |
-| `ER-Echo-0.1.0-ESD-fallback.zip` | Optional. Root-menu ESD variant, only if the runtime-injected "Comrades" entry never appears. |
+| `ER-Echo-Setup-0.2.0.zip` | **Recommended.** One-click installer: copies the mod, exports a save character, writes `profiles=` and the loader config (all with backups), uninstalls from the same window, launches the game. |
+| `ER-Echo-0.2.0.zip` | Manual install (no `.exe`): unzip into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the `mod_loader` entry yourself). |
+| `ER-Echo-0.2.0-ESD-fallback.zip` | Optional. Root-menu ESD variant, only if the runtime-injected "Comrades" entry never appears. |
 
 Requirements:
 
@@ -54,7 +57,7 @@ Requirements:
 Quick start:
 
 1. Back up your save.
-2. Extract `ER-Echo-Setup-0.1.0.zip` anywhere and run `ER-Echo-Setup.exe`.
+2. Extract `ER-Echo-Setup-0.2.0.zip` anywhere and run `ER-Echo-Setup.exe`.
 3. Set the game path, pick the loader, click **Install**, then **Launch game**.
 4. At a Site of Grace the first entry is **Comrades (n/m)**. `F8` also summons directly.
 
@@ -108,9 +111,9 @@ Outputs:
 | Artifact | Location | Notes |
 |---|---|---|
 | `er_echo.dll` | `mod\target\release\` | Rust DLL, about 1.6 MB |
-| payload | `build\payload\` | 47 files embedded into the installer |
+| payload | `build\payload\` | DLL, AI, vanilla grace ESD, edition-specific ID tables and supporting files |
 | `ER-Echo-Setup.exe` + `_internal\` | `dist\tools\ER-Echo-Setup\` | onedir, about 73 MB; ship the whole folder |
-| `ER-Echo-Setup-<ver>.zip` | `dist\nexus\` | main download, about 28 MB |
+| `ER-Echo-Setup-<ver>.zip` | `dist\nexus\` | main download, about 30 MB |
 | `ER-Echo-<ver>.zip` | `dist\nexus\` | manual install, about 1 MB |
 | `ER-Echo-<ver>-ESD-fallback.zip` | `dist\nexus\` | optional ESD variant |
 | `release-checksums.txt` | `nexus\` | SHA-256 of the three archives and the DLL |

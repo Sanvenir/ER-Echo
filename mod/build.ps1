@@ -11,6 +11,7 @@
 # UTF-8 当 ANSI(GBK) 读，中文注释末尾的字节可能吞掉换行，把下一行代码并进注释
 # （2026-11-16 实测：`$live = ...` 整行被吞，导致 DLL 一直没被复制到游戏目录）。
 
+param([switch]$BuildOnly)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot          # er-echo/
@@ -34,6 +35,7 @@ try {
     if (-not (Test-Path $dll)) { throw "dll not found: $dll" }
     $size = [math]::Round((Get-Item $dll).Length / 1KB, 1)
     Write-Host "[ok] built  $dll ($size KB)"
+    if ($BuildOnly) { return }
 
     # 游戏在跑时 er_echo.dll 被映射，覆盖会失败：退回写 er_echo.new.dll，
     # 由 tools/swap_dll_on_exit.ps1 在退出后替换。
@@ -53,6 +55,9 @@ try {
         Write-Host '[i] 游戏目录里没装 ER Echo（无 mods\ER-Echo\，也无 er_echo.dll），只编译不拷贝'
         return
     }
+    $aiDir = Join-Path (Split-Path -Parent $live) 'mod\script'
+    New-Item -ItemType Directory -Force -Path $aiDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $root 'ai\096720_logic.luabnd.dcx') -Destination $aiDir -Force
     $staged = Join-Path (Split-Path -Parent $live) 'er_echo.new.dll'
     try {
         Copy-Item $dll $live -Force -ErrorAction Stop

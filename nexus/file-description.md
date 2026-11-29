@@ -1,4 +1,4 @@
-## ER Echo 0.1.0 — installer (main file)
+## ER Echo 0.2.0 — installer (main file)
 
 One-click installer for **ER Echo**, the companion mod that summons characters from your own save
 files as Spirit Ash allies. Requires **ELDEN RING 1.17.2** and a mod loader: **Mod Engine 2**
