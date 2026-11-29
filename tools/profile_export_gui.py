@@ -631,9 +631,9 @@ def write_profiles(ini: pathlib.Path, profiles: list[pathlib.Path]) -> tuple[str
     backup = ini.with_name(ini.name + ".bak-" + time.strftime("%Y%m%d-%H%M%S"))
     shutil.copy2(ini, backup)
     if re.search(r"(?m)^\s*profiles\s*=.*$", text):
-        text = re.sub(r"(?m)^\s*profiles\s*=.*$", line, text)
+        text = re.sub(r"(?m)^\s*profiles\s*=.*$", lambda _: line, text)
     elif re.search(r"(?m)^\s*\[clone\]\s*$", text):
-        text = re.sub(r"(?m)^(\s*\[clone\]\s*)$", r"\1\n" + line, text, count=1)
+        text = re.sub(r"(?m)^(\s*\[clone\]\s*)$", lambda m: m.group(1) + "\n" + line, text, count=1)
     else:
         text = text.rstrip() + "\n\n[clone]\n" + line + "\n"
     ini.write_text(text, encoding="utf-8")

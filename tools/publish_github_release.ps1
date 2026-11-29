@@ -13,7 +13,7 @@
   nexus\release-checksums.txt。
 
 .PARAMETER Version
-  版本号，默认 0.2.0。决定默认 tag（v0.2.0）、release 标题和资产文件名。
+  版本号，默认 0.2.1。决定默认 tag（v0.2.1）、release 标题和资产文件名。
 
 .PARAMETER Tag
   显式 tag。默认 v<Version>。
@@ -53,7 +53,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.2.0',
+    [string]$Version = '0.2.1',
     [string]$Tag,
     [string]$Repo = 'Sanvenir/ER-Echo',
     [string]$NotesFile,

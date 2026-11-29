@@ -13,7 +13,7 @@
   输出目录，默认 er-echo\dist。
 
 .PARAMETER Version
-  版本号/目录名后缀，默认 0.2.0。
+  版本号/目录名后缀，默认 0.2.1。
 
 .PARAMETER SkipBuild
   跳过 cargo 构建，直接用 mod\target\release\er_echo.dll。
@@ -30,7 +30,7 @@
 [CmdletBinding()]
 param(
     [string]$OutDir,
-    [string]$Version = '0.2.0',
+    [string]$Version = '0.2.1',
     [switch]$SkipBuild,
     [switch]$NoZip,
     [switch]$SkipCheck

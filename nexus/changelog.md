@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 — 2026-11-29
+
+- Fixed a `bad escape \G` error when Setup writes exported characters to `er_echo.ini` and keeps a built-in companion with a Windows path.
+
 ## 0.2.0 — 2026-11-29
 
 - Point Forwards sends companions to search up to 30 metres ahead and engage enemies. Beckon recalls the party and individually warps stalled companions home.

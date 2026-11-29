@@ -13,14 +13,14 @@
   安装 = 把压缩包解到游戏根目录（只新增 mods\ER-Echo\ 和 config-er-echo.toml）。
 
 .PARAMETER Package
-  插件包路径：dist\plugin\ER-Echo-Plugin-0.2.0.zip 或同名目录。
+  插件包路径：dist\plugin\ER-Echo-Plugin-0.2.1.zip 或同名目录。
 
 .PARAMETER Launch
   安装后直接启动游戏，并等 er_echo.log 里出现 "er_echo attached"（最长 180 秒）。
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\install_plugin.ps1 `
-      -Package er-echo\dist\plugin\ER-Echo-Plugin-0.2.0.zip -Launch
+      -Package er-echo\dist\plugin\ER-Echo-Plugin-0.2.1.zip -Launch
 #>
 [CmdletBinding()]
 param(

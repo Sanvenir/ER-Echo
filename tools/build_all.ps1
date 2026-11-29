@@ -14,7 +14,7 @@
   前置工具链见 README「从源码构建」。
 
 .PARAMETER Version
-  版本号（默认 0.2.0），透传给打包脚本，决定文件名和 release 标题。
+  版本号（默认 0.2.1），透传给打包脚本，决定文件名和 release 标题。
 
 .PARAMETER SkipDll
   跳过 Rust DLL（复用 mod\target\release\er_echo.dll）。
@@ -28,7 +28,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.2.0',
+    [string]$Version = '0.2.1',
     [switch]$SkipDll,
     [switch]$SkipInstaller
 )

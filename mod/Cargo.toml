@@ -1,6 +1,6 @@
 [package]
 name = "er_echo"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "ER Echo — summon an AI companion from another save (offline only)"
 license = "MIT OR Apache-2.0"

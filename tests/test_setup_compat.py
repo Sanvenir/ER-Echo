@@ -6,6 +6,26 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "tools"))
 import er_echo_setup as setup
+import profile_export_gui as exporter
+
+
+class ProfileExportTests(unittest.TestCase):
+    def test_write_profiles_preserves_builtin_windows_path_literally(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = pathlib.Path(tmp)
+            ini = folder / "er_echo.ini"
+            builtin = r"D:\Games\new\test\1\profiles\builtin_sanvenir.json"
+            original = f"[clone]\nprofiles=old.json,{builtin}\n[ui]\nnested_menu=true\n"
+            ini.write_text(original, encoding="utf-8")
+            before = ini.read_bytes()
+            profile = folder / "slot0.json"
+
+            value, backup = exporter.write_profiles(ini, [profile])
+
+            self.assertEqual(value, f"{profile.resolve().as_posix()},{builtin}")
+            self.assertEqual(ini.read_text(encoding="utf-8"),
+                             original.replace("old.json", profile.resolve().as_posix()))
+            self.assertEqual(backup.read_bytes(), before)
 
 
 class LoaderConfigTests(unittest.TestCase):

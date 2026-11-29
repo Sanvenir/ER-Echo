@@ -15,7 +15,7 @@
     * 另外打一个可选的 root 菜单 ESD fallback 包。
 
 .PARAMETER Version
-  版本号，默认 0.2.0（要和 Cargo.toml / Nexus 页面一致）。
+  版本号，默认 0.2.1（要和 Cargo.toml / Nexus 页面一致）。
 
 .PARAMETER SkipBuild
   不重新编译，直接用 mod\target\release\er_echo.dll。
@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.2.0',
+    [string]$Version = '0.2.1',
     [switch]$SkipBuild,
     [string]$OutDir
 )
@@ -189,7 +189,7 @@ foreach ($doc in @('INSTALL.md', 'INSTALL.en.md', 'i18n.md', 'usage.md')) {
 }
 
 $readme = @'
-ER Echo 0.2.0  (Nexus release)
+ER Echo 0.2.1  (Nexus release)
 ================================
 
 Summon characters from your own save files as Spirit Ash companions.
@@ -271,7 +271,7 @@ Copy-One (Join-Path $repo 'ui\out_rootmenu\m00_00_00_00.talkesdbnd.dcx') (Join-P
 Copy-One (Join-Path $repo 'tools\switch_menu_mode.ps1') (Join-Path $fallbackDir 'er-echo\tools')
 
 $fbReadme = @'
-ER Echo 0.2.0 - root menu ESD fallback (OPTIONAL)
+ER Echo 0.2.1 - root menu ESD fallback (OPTIONAL)
 =================================================
 
 You only need this if the runtime-injected "Comrades" entry does not appear in the

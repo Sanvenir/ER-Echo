@@ -51,8 +51,8 @@ git push --force origin v0.1.0
 以后每个版本都换新 tag，不需要 force：
 
 ```powershell
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.2.1
+git push origin v0.2.1
 ```
 
 > 如果哪天需要撤销：`git tag -f v0.1.0 a3e7fd7; git push --force origin v0.1.0`
@@ -63,13 +63,13 @@ git push origin v0.2.0
 ## 2. 方式 A：网页操作（一次性最省事）
 
 1. 打开 <https://github.com/Sanvenir/ER-Echo/releases> → **Draft a new release**。
-2. **Choose a tag** 选 `v0.2.0`（已经 push 上去的那个）。
-3. Release title：`ER Echo 0.2.0`。
-4. 描述：把 `docs/RELEASE-NOTES-0.2.0.md` 全文粘进去（或从 `nexus/changelog.md` 的 0.2.0 段复制）。
+2. **Choose a tag** 选 `v0.2.1`（已经 push 上去的那个）。
+3. Release title：`ER Echo 0.2.1`。
+4. 描述：把 `docs/RELEASE-NOTES-0.2.1.md` 全文粘进去（或从 `nexus/changelog.md` 的 0.2.1 段复制）。
 5. 拖入 4 个资产（顺序无所谓）：
-   - `dist/nexus/ER-Echo-Setup-0.2.0.zip`（主文件，约 28 MB）
-   - `dist/nexus/ER-Echo-0.2.0.zip`（手动安装）
-   - `dist/nexus/ER-Echo-0.2.0-ESD-fallback.zip`
+   - `dist/nexus/ER-Echo-Setup-0.2.1.zip`（主文件，约 28 MB）
+   - `dist/nexus/ER-Echo-0.2.1.zip`（手动安装）
+   - `dist/nexus/ER-Echo-0.2.1-ESD-fallback.zip`
    - `nexus/release-checksums.txt`
 6. 勾选 **Set as the latest release**；不要勾 pre-release。
 7. **Publish release**。
@@ -118,10 +118,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish_github_release
 
 | 参数 | 说明 |
 |---|---|
-| `-Version 0.2.0` | 版本号（默认 `0.2.0`），决定 tag `v0.2.0`、release 标题和默认资产名 |
-| `-Tag v0.2.0` | 显式指定 tag |
+| `-Version 0.2.1` | 版本号（默认 `0.2.1`），决定 tag `v0.2.1`、release 标题和默认资产名 |
+| `-Tag v0.2.1` | 显式指定 tag |
 | `-Repo Sanvenir/ER-Echo` | 换仓库时用 |
-| `-NotesFile docs\RELEASE-NOTES-0.2.0.md` | release 正文来源（默认按版本号找） |
+| `-NotesFile docs\RELEASE-NOTES-0.2.1.md` | release 正文来源（默认按版本号找） |
 | `-Assets <路径...>` | 默认 `dist\nexus\*.zip` + `nexus\release-checksums.txt` |
 | `-MoveTag` | tag 已存在但不在 HEAD 时，强制移动（等于上面的 `git tag -f` + force push） |
 | `-Draft` / `-Prerelease` | 建草稿 / 标预发布 |
@@ -138,13 +138,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish_github_release
 winget install --id GitHub.cli -e
 gh auth login
 
-gh release create v0.2.0 `
-  dist/nexus/ER-Echo-Setup-0.2.0.zip `
-  dist/nexus/ER-Echo-0.2.0.zip `
-  dist/nexus/ER-Echo-0.2.0-ESD-fallback.zip `
+gh release create v0.2.1 `
+  dist/nexus/ER-Echo-Setup-0.2.1.zip `
+  dist/nexus/ER-Echo-0.2.1.zip `
+  dist/nexus/ER-Echo-0.2.1-ESD-fallback.zip `
   nexus/release-checksums.txt `
-  --title "ER Echo 0.2.0" `
-  --notes-file docs/RELEASE-NOTES-0.2.0.md `
+  --title "ER Echo 0.2.1" `
+  --notes-file docs/RELEASE-NOTES-0.2.1.md `
   --latest
 ```
 
