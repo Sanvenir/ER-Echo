@@ -214,6 +214,8 @@ menu_stop=true
 reduce_avoidance=true
 ; 队友延迟 1–2 秒跟做，循环姿势随玩家收势，挨打的队友单独中断
 gesture_sync=true
+; 非战斗随机走动/表情、友伤连续受击还手、玩家死亡和战斗胜利反应
+autonomy=true
 
 [debug]
 ; 闪退排查：关掉事件召唤 / 灵体摘除 / 木桩 / 调试生成
@@ -261,7 +263,7 @@ language=game
   profile JSON 里的 `ai` 段。
 - `menu_stop=true`：Start 根菜单或置物包等子菜单打开时，立即对本 mod 的克隆体设置原生
   `disabled_movement`，停止移动输入；关闭菜单后恢复介入前的标志。不冻结 AI、动画或物理，
-  也不影响玩家、敌人和其它骨灰。检测使用实机确认的 UI 状态 31/32，不依赖物品选中字段；
+  也不影响玩家、敌人和其它骨灰。检测使用实机确认的 UI 状态 28（根菜单）和 31/32（子菜单）；
   `movement_status` 可看当前状态。
 - `reduce_avoidance=true`：在全局和每号位的 `NpcThinkParam` 行设置 `disable_local_steering=1`，
   减少队友靠近玩家时的绕行，保留导航、跟随和战斗。该字段通常在下次召唤时生效。
@@ -271,9 +273,12 @@ language=game
   20 秒后恢复常规 AI。Beckon 可随时打断搜索和追击，全队跑回玩家身边，全部进入 3.5 米后恢复常规 AI。
   玩家和队友都落地时，如果一名队友连续约 5 秒卡在原地，只向这一名队友请求原生归队传送。
   Dejection 会映射为 Point Downwards 的下指动画。
+- `autonomy=true` 开启队友自主行为。非战斗时，每名队友会独立地每隔几秒随机停留、做表情，或用原生导航短距离走动 1.2–3 米；战斗、警戒、指挥、梯子/跳跃和 Start/置物包菜单会抑制或中断这些动作。
+  友伤开启时，同一名队友在 8 秒内受玩家三次命中伤害会还手约 4 秒，然后做一次「你想怎样」表情。游戏在玩家命中时给目标附上短时标记，模组结合队友掉血确认来源。还手结束后保留原队伍关系，并有冷却时间。
+  玩家死亡时，全队随机做下指（22）或帕奇蹲（90），每名队友从起势开始约 4 秒后自动收势。曾在 Boss 血条中的敌人 HP 归零，或附近一组敌人实际死亡至少 2 个且清空后，全队随机做 Bravo / Jump for Joy / Triumphant Delight（60/70/71）庆祝。
 - `friendly_fire`：赐福菜单「战友 → 友伤」的初始默认值。打开后把 `AtkParam_Pc` 里
   `friendlyTarget` 全开——**玩家和同伴（都是 PlayerIns）的攻击可以命中对方**；
-  同伴仍是 team 47、`isBuddyAI`、`team_attack_effectivity=0`，不会把玩家当敌人；
+  同伴仍是 team 47、`isBuddyAI`、`team_attack_effectivity=0`，除连续受击后的几秒限时还手外不会把玩家当敌人；
   同时给克隆体钉上 `disable_lock_on`，玩家/敌人不会把队友当锁定目标。
 - `friendly_fire_rate=0.2`：友伤伤害倍率（20%）。实现是运行时把一条无引用的 spEffect
   `20011466` 改成 `atkPlayerDmgCorrectRate=0.2` + `defPlayerDmgCorrectRate=0.2`，
@@ -385,8 +390,8 @@ follow: far(>35)=0 resolved=3/3 dists=[2.9 2.9 3.1] (physics world pos)
    - **队友 AI（点击进入）**：三级菜单里给 **1/2/3 号位分别**点 AI 风格
      （默认 → 均衡 → 近战 → 法术 → 守护 → 激进 → 均衡…）；点完立刻写回该队友的 profile 文件；
    - **立即重新召唤**：按新人数/新名单立刻重召（多出来的队友会被移除；旧版「切了人数还是 3 人」已修）；
-   - **友伤：开（20%，点击切换）**：打开后玩家和同伴的攻击能命中对方，但只造成 20% 伤害；同伴不会把玩家当敌人，
-     也不能被锁定。状态写入 `er_echo_roster.json`；
+   - **友伤：开（20%，点击切换）**：打开后玩家和同伴的攻击能命中对方，但只造成 20% 伤害；同伴只会在连续受击后限时还手，
+     平时不会把玩家当敌人，也不能被锁定。状态写入 `er_echo_roster.json`；
    - **返回**：回到赐福根菜单；
 4. 选项点完会回到二级菜单并刷新文字（人数/号位立刻变）；**返回**回赐福根菜单。
    人数/名单在「立即重新召唤」、坐火、传送、复活时都会按当前值重召。
@@ -451,7 +456,7 @@ levelup: stats applied to 3 clone(s)
 并通过临时 spEffect `20011466` 把「对玩家类目标」的伤害压到 **20%**
 （`[combat] friendly_fire_rate`；打普通敌人仍是 100%）；
 同伴的队伍号仍为 47、`isBuddyAI` 仍开、`team_attack_effectivity=0` 仍为 0，
-所以战斗 AI 不会把玩家列为敌人；克隆体的 `disable_lock_on` 被钉住，不会被锁定。
+所以除连续受击后的限时还手外，战斗 AI 不会把玩家列为敌人；克隆体的 `disable_lock_on` 被钉住，不会被锁定。
 关掉后摘掉该 spEffect、还原它原来的字段，并且只还原本 mod 打开的那些攻击行。验证：
 
 ```powershell
@@ -554,6 +559,8 @@ python tools/ipc_send.py gift_animation_observe     # 记录玩家原生动画�
 python tools/ipc_send.py gesture_test --arg id=92   # 测试持续坐姿，发 id=23 收队结束
 python tools/ipc_send.py gesture_status             # 待播、在播表情、已播帧数和受击监听
 python tools/ipc_send.py movement_status            # 菜单停移动 / 局部避让 / UI 状态
+python tools/ipc_send.py autonomy_status            # 随机行为、受击计数、Boss/营地检测和反应状态
+python tools/ipc_send.py autonomy_test --arg event=death  # 验证死亡表情（boss/camp 同理）
 ```
 
 `gift_status` 里还能看到 `ground_latest`（地面上最近一次放置的物品 id 和坐标），

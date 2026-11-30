@@ -14,6 +14,7 @@
 //!   [tuning] max_delta=0.15 hysteresis=0.03
 
 mod ai;
+mod autonomy;
 mod balance;
 mod bench;
 mod dump;
@@ -1048,6 +1049,7 @@ fn tick(_task: &FD4TaskData) {
     apply_config_once();
     // Start 菜单打开时只停同伴的移动输入，不冻结 AI、动画或物理。
     movement::tick();
+    autonomy::tick();
     gesture::tick();
     gift::tick_animation_observer();
     // ---- 原生赐福菜单（队伍人数 / 名单）----
@@ -1518,6 +1520,15 @@ fn world_busy() -> bool {
         return true;
     }
     if spirit::player_hp(world) == Some(0) {
+        return true;
+    }
+    let now = FRAME.load(Ordering::Relaxed);
+    now.saturating_sub(LOAD_AT.load(Ordering::Acquire)) < 300
+}
+
+fn world_transition() -> bool {
+    let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return true };
+    if world.main_player.is_none() {
         return true;
     }
     let now = FRAME.load(Ordering::Relaxed);
@@ -2808,6 +2819,7 @@ fn status_json() -> Result<serde_json::Value, String> {
             "auto_level": AUTO_LEVEL.load(Ordering::Acquire),
             "friendly_fire": friendly_fire_enabled(),
             "friendly_fire_rate": params::friendly_rate(),
+            "autonomy": autonomy::status(),
             "enemy_hp_scaling": balance::enabled(),
             "enemy_hp_rates": balance::rates(),
             "safe_mode": SAFE_MODE.load(Ordering::Acquire),
@@ -3015,6 +3027,16 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
         }
         "gesture_status" => {
             log::info!("gesture: {}", gesture::status());
+            Ok(())
+        }
+        "autonomy_status" => {
+            log::info!("autonomy: {}", autonomy::status());
+            Ok(())
+        }
+        "autonomy_test" => {
+            let event = cmd.args.get("event").and_then(|v| v.as_str()).unwrap_or("camp");
+            let msg = autonomy::test(event)?;
+            log::info!("{msg}");
             Ok(())
         }
         "set_stats" => set_clone_stats(&cmd.args),
@@ -4370,7 +4392,8 @@ fn apply_config_once() {
     params::set_teammate_think_rows(&cfg.teammate_think_rows);
     params::set_reduce_avoidance(cfg.reduce_avoidance);
     movement::configure(cfg.menu_stop);
-    gesture::configure(cfg.gesture_sync);
+    gesture::configure(cfg.gesture_sync, cfg.autonomy);
+    autonomy::configure(cfg.autonomy);
     log::info!(
         "config: weight rows behavior={} think={} npc={} (0 = 不写); teammate AI rows={:?}",
         cfg.behavior_row,
@@ -4607,6 +4630,8 @@ struct Config {
     gift_animation: i32,
     /// 队友延迟跟做玩家表情，持续姿势随玩家收势，受击单独中断（默认开）
     gesture_sync: bool,
+    /// 非战斗随机走动/表情、友伤还手、死亡和胜利反应（默认开）
+    autonomy: bool,
 }
 
 fn parse_bool(v: &str) -> bool {
@@ -4665,6 +4690,7 @@ impl Config {
             gift_ground_check: true,
             gift_animation: 60071,
             gesture_sync: true,
+            autonomy: true,
         };
         // TODO: 用 ini 解析（或直接读环境变量），MVP 先支持 env：
         if let Ok(v) = std::env::var("ER_ECHO_ADDR") {
@@ -4788,6 +4814,7 @@ impl Config {
                         }
                     }
                     "gesture_sync" => cfg.gesture_sync = parse_bool(value),
+                    "autonomy" => cfg.autonomy = parse_bool(value),
                     "glow_speffects" => {
                         let ids: Vec<i32> = value
                             .split(',')

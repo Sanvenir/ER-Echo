@@ -271,7 +271,7 @@ pub unsafe fn friendly_fire_stats() -> serde_json::Value {
 /// 友伤倍率用的 spEffect。
 ///
 /// 原版行 `20011466` 在 regulation 的其它参数表里**没有任何引用**，字段基本是空的
-/// （只有 `def* = 0`，原用途像调试/占位）。友伤开启时把它临时改成：
+/// 这条占位行的底层减伤和异常积累倍率也是 0。友伤开启时先恢复这些倍率到 1，再设置：
 /// * `atkPlayerDmgCorrectRate_* = rate`：克隆体打「玩家类目标」的伤害倍率（克隆体→玩家）；
 /// * `defPlayerDmgCorrectRate_* = rate`：克隆体受到「玩家类攻击」的伤害倍率（玩家→克隆体）；
 /// * `atkEnemy/defEnemy/defObj = 1`：打普通敌人 / 受到普通敌人伤害都不变。
@@ -279,14 +279,12 @@ pub unsafe fn friendly_fire_stats() -> serde_json::Value {
 /// **只挂到克隆体身上**，不挂玩家：玩家被敌人打、玩家打敌人都不受影响。
 /// 关闭友伤时从克隆体身上摘掉并把原字段写回去。
 pub const FRIENDLY_FIRE_SPEFFECT: u32 = 20011466;
-const FR_FIELD_COUNT: usize = 22;
 /// 友伤倍率（0.2 = 20%）。配置/IPC 可改，运行时 patch 读这个值。
 static FRIENDLY_RATE_BITS: AtomicU32 = AtomicU32::new(0.2f32.to_bits());
 /// effect 行是否已经成功改成「友伤 20%」的安全版本；没改成时**绝不能**挂到角色身上
 /// （原行 `def* = 0`，挂上去会变成无敌）。
 static FRIENDLY_EFFECT_READY: AtomicBool = AtomicBool::new(false);
-/// 原字段（effect_endurance + 5 atkPlayer + 5 atkEnemy + 5 defPlayer + 5 defEnemy + defObj）
-static FRIENDLY_EFFECT_ORIGINAL: Mutex<Option<[f32; FR_FIELD_COUNT]>> = Mutex::new(None);
+static FRIENDLY_EFFECT_ORIGINAL: Mutex<Option<SP_EFFECT_PARAM_ST>> = Mutex::new(None);
 
 /// 友伤 effect 行是否已安全 patch。
 pub fn friendly_effect_ready() -> bool {
@@ -303,58 +301,6 @@ pub fn set_friendly_rate(rate: f32) -> f32 {
 /// 当前友伤倍率（0.2 = 20%）。
 pub fn friendly_rate() -> f32 {
     f32::from_bits(FRIENDLY_RATE_BITS.load(Ordering::Relaxed))
-}
-
-fn read_friendly_effect(row: &SP_EFFECT_PARAM_ST) -> [f32; FR_FIELD_COUNT] {
-    [
-        row.effect_endurance(),
-        row.atk_player_dmg_correct_rate_physics(),
-        row.atk_player_dmg_correct_rate_magic(),
-        row.atk_player_dmg_correct_rate_fire(),
-        row.atk_player_dmg_correct_rate_thunder(),
-        row.atk_player_dmg_correct_rate_dark(),
-        row.atk_enemy_dmg_correct_rate_physics(),
-        row.atk_enemy_dmg_correct_rate_magic(),
-        row.atk_enemy_dmg_correct_rate_fire(),
-        row.atk_enemy_dmg_correct_rate_thunder(),
-        row.atk_enemy_dmg_correct_rate_dark(),
-        row.def_player_dmg_correct_rate_physics(),
-        row.def_player_dmg_correct_rate_magic(),
-        row.def_player_dmg_correct_rate_fire(),
-        row.def_player_dmg_correct_rate_thunder(),
-        row.def_player_dmg_correct_rate_dark(),
-        row.def_enemy_dmg_correct_rate_physics(),
-        row.def_enemy_dmg_correct_rate_magic(),
-        row.def_enemy_dmg_correct_rate_fire(),
-        row.def_enemy_dmg_correct_rate_thunder(),
-        row.def_enemy_dmg_correct_rate_dark(),
-        row.def_obj_dmg_correct_rate(),
-    ]
-}
-
-fn write_friendly_effect(row: &mut SP_EFFECT_PARAM_ST, v: &[f32; FR_FIELD_COUNT]) {
-    row.set_effect_endurance(v[0]);
-    row.set_atk_player_dmg_correct_rate_physics(v[1]);
-    row.set_atk_player_dmg_correct_rate_magic(v[2]);
-    row.set_atk_player_dmg_correct_rate_fire(v[3]);
-    row.set_atk_player_dmg_correct_rate_thunder(v[4]);
-    row.set_atk_player_dmg_correct_rate_dark(v[5]);
-    row.set_atk_enemy_dmg_correct_rate_physics(v[6]);
-    row.set_atk_enemy_dmg_correct_rate_magic(v[7]);
-    row.set_atk_enemy_dmg_correct_rate_fire(v[8]);
-    row.set_atk_enemy_dmg_correct_rate_thunder(v[9]);
-    row.set_atk_enemy_dmg_correct_rate_dark(v[10]);
-    row.set_def_player_dmg_correct_rate_physics(v[11]);
-    row.set_def_player_dmg_correct_rate_magic(v[12]);
-    row.set_def_player_dmg_correct_rate_fire(v[13]);
-    row.set_def_player_dmg_correct_rate_thunder(v[14]);
-    row.set_def_player_dmg_correct_rate_dark(v[15]);
-    row.set_def_enemy_dmg_correct_rate_physics(v[16]);
-    row.set_def_enemy_dmg_correct_rate_magic(v[17]);
-    row.set_def_enemy_dmg_correct_rate_fire(v[18]);
-    row.set_def_enemy_dmg_correct_rate_thunder(v[19]);
-    row.set_def_enemy_dmg_correct_rate_dark(v[20]);
-    row.set_def_obj_dmg_correct_rate(v[21]);
 }
 
 /// 把友伤 effect 改成「只把对玩家类目标的伤害压到 `rate`」，返回实际使用的倍率。
@@ -377,10 +323,28 @@ pub unsafe fn patch_friendly_damage_effect_with(
         .lock()
         .map_err(|_| "friendly effect lock")?;
     if original.is_none() {
-        *original = Some(read_friendly_effect(row));
+        *original = Some(row.clone());
     }
     let rate = rate.clamp(0.01, 1.0);
     row.set_effect_endurance(-1.0);
+    // 20011466 is an invulnerability placeholder. Restore neutral physical,
+    // elemental and status defense before applying the player-only rates.
+    row.set_slash_damage_cut_rate(1.0);
+    row.set_blow_damage_cut_rate(1.0);
+    row.set_thrust_damage_cut_rate(1.0);
+    row.set_neutral_damage_cut_rate(1.0);
+    row.set_magic_damage_cut_rate(1.0);
+    row.set_fire_damage_cut_rate(1.0);
+    row.set_thunder_damage_cut_rate(1.0);
+    row.set_dark_damage_cut_rate(1.0);
+    row.set_dmg_lv_none(0);
+    row.set_poison_def_damage_rate(1.0);
+    row.set_disease_def_damage_rate(1.0);
+    row.set_blood_def_damage_rate(1.0);
+    row.set_curse_def_damage_rate(1.0);
+    row.set_freeze_def_damage_rate(1.0);
+    row.set_sleep_def_damage_rate(1.0);
+    row.set_madness_def_damage_rate(1.0);
     row.set_atk_player_dmg_correct_rate_physics(rate);
     row.set_atk_player_dmg_correct_rate_magic(rate);
     row.set_atk_player_dmg_correct_rate_fire(rate);
@@ -420,15 +384,14 @@ pub unsafe fn restore_friendly_damage_effect_with(repo: &mut SoloParamRepository
     let Ok(mut original) = FRIENDLY_EFFECT_ORIGINAL.lock() else {
         return false;
     };
-    let Some(values) = original.take() else {
+    let Some(row) = repo.get_mut::<SpEffectParam>(FRIENDLY_FIRE_SPEFFECT) else {
         return false;
     };
-    if let Some(row) = repo.get_mut::<SpEffectParam>(FRIENDLY_FIRE_SPEFFECT) {
-        write_friendly_effect(row, &values);
-        true
-    } else {
-        false
-    }
+    let Some(saved) = original.take() else {
+        return false;
+    };
+    *row = saved;
+    true
 }
 
 /// 读回 `NpcThinkParam` 里被权重写过的字段（验证「写进去了没有」）。

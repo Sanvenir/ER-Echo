@@ -82,6 +82,8 @@ menu_stop=true
 reduce_avoidance=true
 ; 队友各自延迟 1–2 秒跟做；持续姿势随玩家收势，挨打的队友会单独中断
 gesture_sync=true
+; 非战斗随机走动/表情、友伤连续受击还手、玩家死亡和战斗胜利反应
+autonomy=true
 
 [debug]
 safe_mode=false

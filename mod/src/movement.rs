@@ -2,13 +2,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use eldenring::cs::{CSMenuManImp, WorldChrMan};
+use eldenring::cs::{CSEventFlagMan, CSMenuManImp, WorldChrMan};
 use fromsoftware_shared::FromStatic;
 
 use crate::spirit;
 
 static MENU_STOP: AtomicBool = AtomicBool::new(true);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+const AUTONOMY_MENU: u32 = 6751;
 
 #[derive(Default)]
 struct State {
@@ -47,8 +48,8 @@ fn start_menu_open() -> bool {
     let Ok(menu) = (unsafe { CSMenuManImp::instance_mut() }) else {
         return false;
     };
-    // 实机对照：Start 根菜单和它的子菜单打开时 31/32 可见，关闭后同时隐藏。
-    menu.ui_states[31].visible() || menu.ui_states[32].visible()
+    // 原版实测：28 是 Start 根菜单，31/32 是置物包等子菜单。
+    [28, 31, 32].into_iter().any(|id| menu.ui_states[id].visible())
 }
 
 fn key(chr: &eldenring::cs::ChrIns) -> usize {
@@ -69,9 +70,8 @@ fn restore(world: Option<&mut WorldChrMan>) {
                 chr.debug_flags.set_disabled_movement(original);
             }
         }
-    } else {
-        st.frozen.clear();
     }
+    st.frozen.clear();
     if st.active {
         log::info!("movement: Start menu closed; companion movement restored");
     }
@@ -81,6 +81,9 @@ fn restore(world: Option<&mut WorldChrMan>) {
 pub(crate) fn tick() {
     let menu_open = start_menu_open();
     MENU_OPEN.store(menu_open, Ordering::Release);
+    if let Ok(flags) = unsafe { CSEventFlagMan::instance_mut() } {
+        flags.virtual_memory_flag.set_flag(AUTONOMY_MENU, menu_open);
+    }
     if !MENU_STOP.load(Ordering::Acquire)
         || !menu_open
         || crate::SAFE_MODE.load(Ordering::Acquire)

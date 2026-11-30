@@ -111,6 +111,16 @@ impl PlayerInput {
 struct Pending {
     gesture: Gesture,
     start: u64,
+    automatic_hold: bool,
+    wait_for_locomotion: bool,
+}
+
+impl Pending {
+    fn ready(self, animation: i32, frame: u64) -> bool {
+        // c0000's animation bank prefixes distinguish weapons and stances.
+        let clip = animation % 1_000_000;
+        frame >= self.start && (!self.wait_for_locomotion || clip == 0 || (20_000..23_000).contains(&clip))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -121,6 +131,7 @@ struct Playing {
     interrupt: bool,
     next_release: u64,
     hit: bool,
+    automatic_hold: bool,
 }
 
 #[derive(Default)]
@@ -151,8 +162,8 @@ impl Default for State {
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 
-pub(crate) fn configure(on: bool) {
-    companion_command::configure(on);
+pub(crate) fn configure(on: bool, autonomy: bool) {
+    companion_command::configure(on || autonomy);
     ENABLED.store(on, Ordering::Release);
     log::info!("gesture: native companion gestures={on}");
 }
@@ -188,6 +199,20 @@ fn watching_hits(chr: &ChrIns) -> bool {
 }
 
 impl Actor {
+    fn queue(&mut self, chr: &mut ChrIns, pending: Pending) -> bool {
+        if !self.armed {
+            if watching_hits(chr) {
+                return false;
+            }
+            chr.apply_speffect(HIT_WATCH, true);
+            self.armed = watching_hits(chr);
+        }
+        if self.armed {
+            self.pending = Some(pending);
+        }
+        self.armed
+    }
+
     fn disarm(&mut self, chr: &mut ChrIns) {
         if self.armed {
             chr.remove_speffect(HIT_WATCH);
@@ -238,18 +263,14 @@ fn request(
     {
         let start = frame + delay(chr, frame, gesture);
         let actor = st.actors.entry(chr.field_ins_handle).or_default();
-        if !actor.armed {
-            if watching_hits(chr) {
-                continue; // An effect already present on this actor belongs to another source.
-            }
-            chr.apply_speffect(HIT_WATCH, true);
-            actor.armed = watching_hits(chr);
-            if !actor.armed {
-                continue;
-            }
+        if actor.queue(chr, Pending {
+            gesture,
+            start,
+            automatic_hold: !from_player && gesture.looping(),
+            wait_for_locomotion: false,
+        }) {
+            count += 1;
         }
-        actor.pending = Some(Pending { gesture, start });
-        count += 1;
     }
     if count == 0 {
         return Err("no living companion on the ground".into());
@@ -294,7 +315,10 @@ impl Playing {
                 Playback::Watch
             };
         }
-        self.observed.get_or_insert(frame);
+        let started = *self.observed.get_or_insert(frame);
+        if self.automatic_hold && frame - started >= 4 * 60 {
+            self.interrupt = true;
+        }
         if self.interrupt && frame >= self.next_release {
             // An introductory clip can briefly refuse movement. Retry only
             // while the same actor is still in this gesture's start/loop.
@@ -363,7 +387,9 @@ fn update_actors(world: &mut WorldChrMan, st: &mut State, frame: u64) {
             }
         }
         if let Some(pending) = actor.pending {
-            if frame >= pending.start && actor.playing.is_none() {
+            if pending.wait_for_locomotion && frame >= pending.start + 5 * 60 {
+                actor.pending = None;
+            } else if actor.playing.is_none() && pending.ready(current, frame) {
                 actor.pending = None;
                 if write_gesture_number((pending.gesture.0 + 1) as u32) {
                     st.clear_signals_at = Some(frame + 12);
@@ -375,6 +401,7 @@ fn update_actors(world: &mut WorldChrMan, st: &mut State, frame: u64) {
                         interrupt: false,
                         next_release: frame,
                         hit: false,
+                        automatic_hold: pending.automatic_hold,
                     });
                 }
             }
@@ -388,15 +415,14 @@ fn update_actors(world: &mut WorldChrMan, st: &mut State, frame: u64) {
 }
 
 fn available() -> bool {
-    ENABLED.load(Ordering::Acquire)
-        && companion_command::installed()
+    companion_command::installed()
         && !crate::SAFE_MODE.load(Ordering::Acquire)
-        && !crate::world_busy()
+        && !crate::world_transition()
 }
 
 pub(crate) fn tick() {
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if crate::world_busy() {
+    if crate::world_transition() {
         st.reset_pending = true;
         return;
     }
@@ -417,7 +443,7 @@ pub(crate) fn tick() {
     }
     let frame = crate::FRAME.load(Ordering::Relaxed);
     companion_command::tick(world, frame);
-    if let Some(player) = world.main_player.as_ref() {
+    if let Some(player) = world.main_player.as_ref().filter(|_| ENABLED.load(Ordering::Acquire)) {
         let chr = &player.chr_ins;
         let input = unsafe { chr.modules.as_ref().action_request.as_ptr().as_ref() };
         let pressed = input
@@ -439,8 +465,31 @@ pub(crate) fn tick() {
     update_actors(world, &mut st, frame);
 }
 
+pub(crate) fn automatic(world: &mut WorldChrMan, id: i32, frame: u64) -> Result<usize, String> {
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    request(world, &mut st, id, frame, false)
+}
+
+pub(crate) fn end_retaliation(chr: &mut ChrIns, frame: u64) {
+    if !grounded(chr) {
+        return;
+    }
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let actor = st.actors.entry(chr.field_ins_handle).or_default();
+    if actor.pending.is_none() && actor.playing.is_none() {
+        let gesture = Gesture(98);
+        // A weapon combo can keep the actor busy after the AI stops issuing R1.
+        actor.queue(chr, Pending {
+            gesture,
+            start: frame,
+            automatic_hold: gesture.looping(),
+            wait_for_locomotion: true,
+        });
+    }
+}
+
 pub(crate) fn test(id: i32) -> Result<String, String> {
-    if !available() {
+    if !available() || !ENABLED.load(Ordering::Acquire) {
         return Err("gesture AI unavailable or world busy".into());
     }
     let world = unsafe { WorldChrMan::instance_mut() }.map_err(|_| "no WorldChrMan")?;
@@ -485,6 +534,7 @@ mod tests {
             interrupt: false,
             next_release: 100,
             hit: false,
+            automatic_hold: false,
         }
     }
     #[test]
@@ -492,6 +542,8 @@ mod tests {
         assert!(Gesture::host(80).unwrap().companion().owns(80220));
         assert!(Gesture::host(116).unwrap().owns(81101));
         assert!(Gesture::host(0).unwrap().owns(80000));
+        assert!(Gesture::host(90).unwrap().looping());
+        assert!(!Gesture::host(22).unwrap().looping());
         assert!(Gesture::host(1000).is_none());
     }
     #[test]
@@ -539,6 +591,8 @@ mod tests {
                 pending: Some(Pending {
                     gesture: Gesture(22),
                     start: 142,
+                    automatic_hold: false,
+                    wait_for_locomotion: false,
                 }),
                 ..Actor::default()
             };
@@ -559,5 +613,28 @@ mod tests {
         assert_eq!(p.update(60071, 451), Playback::Finished);
         let mut pending = playing(5);
         assert_eq!(pending.update(23032000, 146), Playback::Finished);
+    }
+
+    #[test]
+    fn automatic_hold_counts_from_each_actors_observed_start() {
+        let mut p = playing(5);
+        p.automatic_hold = true;
+        assert_eq!(p.update(80050, 128), Playback::Watch);
+        assert_eq!(p.update(80051, 367), Playback::Watch);
+        assert_eq!(p.update(80051, 368), Playback::Release);
+        assert_eq!(p.update(80052, 369), Playback::Watch);
+    }
+
+    #[test]
+    fn retaliation_pose_waits_for_the_attack_animation_to_end() {
+        let pending = Pending {
+            gesture: Gesture(98),
+            start: 100,
+            automatic_hold: true,
+            wait_for_locomotion: true,
+        };
+        assert!(!pending.ready(23_030_040, 220));
+        assert!(pending.ready(3_000_000, 221));
+        assert!(pending.ready(3_020_010, 221));
     }
 }

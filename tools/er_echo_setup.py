@@ -737,6 +737,7 @@ teammate_think_rows=100000020,100000030,100000040
 menu_stop=true
 reduce_avoidance=true
 gesture_sync=true
+autonomy=true
 
 [debug]
 safe_mode=false

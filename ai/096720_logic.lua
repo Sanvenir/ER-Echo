@@ -10,12 +10,101 @@ local function order(ai)
     return 0
 end
 
+local function peaceful(ai)
+    return not ai:IsBattleState() and not ai:IsSearchLowState()
+        and not ai:IsSearchHighState() and not ai:IsCautionState()
+        and not ai:IsMemoryState()
+end
+
+local function canGesture(ai)
+    return not ai:IsBattleState() or ai:GetHp(TARGET_HOSTPLAYER) <= 0
+end
+
+-- Elden Ring exposes timer slots 0-15. The common AI uses 14 and 15
+-- for damage and replanning. Slots 12 and 13 are used for mounts.
+local IDLE_TIMER = 12
+local RETALIATION_TIMER = 13
+
+local function canWander(ai)
+    return ai:GetTeamType(TARGET_SELF) == 47 and ai:IsEventFlag(6752)
+        and not ai:IsEventFlag(6751) and ai:GetHp(TARGET_HOSTPLAYER) > 0
+        and not ai:IsLadderAct(TARGET_SELF) and not ai:IsLadderAct(TARGET_HOSTPLAYER)
+        and not ai:IsAiJumping() and peaceful(ai) and ai:GetDist(TARGET_HOSTPLAYER) <= 6
+end
+
+local function randomDelay(ai, low, high)
+    ai:SetTimer(IDLE_TIMER, ai:GetRandam_Float(low, high))
+end
+
+local function autonomy(ai)
+    if not ai:IsEventFlag(6752) then return false end
+    if ai:GetStringIndexedNumber("EchoAutonomyReady") == 0 then
+        ai:SetStringIndexedNumber("EchoAutonomyReady", 1)
+        randomDelay(ai, 5, 11)
+    end
+    if ai:GetStringIndexedNumber("EchoRetaliating") == 1 then
+        if not ai:IsEventFlag(6753) or ai:GetHp(TARGET_HOSTPLAYER) <= 0
+            or ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping() then
+            ai:SetStringIndexedNumber("EchoRetaliating", 0)
+            randomDelay(ai, 8, 14)
+            return false
+        end
+        if ai:IsEventFlag(6751) then
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_SELF)
+        elseif ai:GetTimer(RETALIATION_TIMER) > 0 then
+            if ai:GetDist(TARGET_HOSTPLAYER) > 2 then
+                ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 1.5, TARGET_HOSTPLAYER, false, -1)
+            else
+                ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 1, NPC_ATK_R1, TARGET_HOSTPLAYER, 999, 0, 0)
+            end
+        else
+            ai:SetStringIndexedNumber("EchoRetaliating", 0)
+            randomDelay(ai, 10, 16)
+            return false
+        end
+        return true
+    end
+    if not canWander(ai) or ai:GetTimer(IDLE_TIMER) > 0 then
+        return false
+    end
+    local choice = ai:GetRandam_Int(1, 100)
+    if choice <= 55 then
+        local angle = ai:GetRandam_Int(-180, 180)
+        local reach = ai:GetRandam_Float(1.2, 3.0)
+        ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF, angle, reach, AI_SPA_DIR_TYPE_TargetF)
+        if ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_F, 0) then
+            ai:SetStringIndexedNumber("EchoRandomActive", 1)
+            randomDelay(ai, 8, 16)
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, ai:GetRandam_Float(2, 4), POINT_AI_FIXED_POS, 0.2, TARGET_SELF, true, -1)
+            return true
+        end
+        randomDelay(ai, 2, 4)
+        return false
+    elseif choice <= 80 then
+        local gestures = {0, 2, 3, 7, 8, 9, 24, 25, 30, 60, 70, 71}
+        local gesture = gestures[ai:GetRandam_Int(1, table.getn(gestures))]
+        ai:SetStringIndexedNumber("EchoRandomActive", 1)
+        randomDelay(ai, 10, 20)
+        ai:AddTopGoal(GOAL_COMMON_WaitWithAnime, 0.3, 1000 + gesture, TARGET_NONE)
+        return true
+    else
+        ai:SetStringIndexedNumber("EchoRandomActive", 1)
+        randomDelay(ai, 6, 12)
+        ai:AddTopGoal(GOAL_COMMON_Wait, ai:GetRandam_Float(2, 4), TARGET_HOSTPLAYER)
+        return true
+    end
+end
+
 function erEcho96720_Logic(ai)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15502)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15452)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15514)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15515)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15513)
     local mode = order(ai)
+    if mode == 0 and ai:GetStringIndexedNumber("EchoRetaliating") == 1 and autonomy(ai) then
+        return
+    end
     local gesture = ai:GetStringIndexedNumber("EchoGestureInput")
     if gesture ~= 0 then
         ai:SetStringIndexedNumber("EchoGestureInput", 0)
@@ -25,7 +114,7 @@ function erEcho96720_Logic(ai)
                 -- A short movement input asks HKS to play the gesture's own ending.
                 ai:AddTopGoal(GOAL_COMMON_WaitWithAnime, 0.25, NPC_ATK_Up, TARGET_NONE)
                 if mode == 0 then return end
-            elseif mode == 0 and not ai:IsBattleState() and ai:HasSpecialEffectId(TARGET_SELF, 14010) then
+            elseif mode == 0 and canGesture(ai) and ai:HasSpecialEffectId(TARGET_SELF, 14010) then
                 -- Same NPC action as the game's event request 80 in common10000.
                 ai:SetStringIndexedNumber("EchoGestureHolding", 1)
                 ai:AddTopGoal(GOAL_COMMON_WaitWithAnime, 0.3, 1000 + gesture - 1, TARGET_NONE)
@@ -44,7 +133,13 @@ function erEcho96720_Logic(ai)
     end
     local changed = ai:GetStringIndexedNumber("EchoOrder") ~= mode
     ai:SetStringIndexedNumber("EchoOrder", mode)
+    if mode ~= 0 then
+        ai:SetStringIndexedNumber("EchoRetaliating", 0)
+        ai:SetStringIndexedNumber("EchoRandomActive", 0)
+    end
     if mode == 0 then
+        if autonomy(ai) then return end
+        ai:SetStringIndexedNumber("EchoRandomActive", 0)
         common10000_Logic(ai)
         return
     end
@@ -104,20 +199,46 @@ function erEcho96720_Interupt(ai, goal)
     local mode = order(ai)
     local activation = ai:IsInterupt(INTERUPT_ActivateSpecialEffect)
     local warp = mode == 2 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
+    local wake = activation and ai:GetSpecialEffectActivateInterruptId(15502)
+    local retaliation = mode == 0 and activation and ai:GetSpecialEffectActivateInterruptId(15513)
+        and ai:IsEventFlag(6752) and ai:IsEventFlag(6753) and not ai:IsEventFlag(6751)
+    local retaliationCancelled = ai:GetStringIndexedNumber("EchoRetaliating") == 1
+        and (not ai:IsEventFlag(6752) or not ai:IsEventFlag(6753) or ai:IsEventFlag(6751))
+    local randomInterrupted = ai:GetStringIndexedNumber("EchoRandomActive") == 1
+        and ai:GetStringIndexedNumber("EchoRetaliating") == 0
+        and (ai:IsInterupt(INTERUPT_FindEnemy) or ai:IsInterupt(INTERUPT_Damaged)
+            or not canWander(ai))
+    local idleDue = mode == 0 and wake and canWander(ai)
+        and ai:GetStringIndexedNumber("EchoRetaliating") == 0
+        and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
+        and ai:GetTimer(IDLE_TIMER) <= 0
     local gesture = 0
     if activation and ai:GetTeamType(TARGET_SELF) == 47 then
         if ai:GetSpecialEffectActivateInterruptId(15514) and ai:IsEventFlag(6750) then
             gesture = -1
         elseif mode == 0 and ai:GetSpecialEffectActivateInterruptId(15515)
-            and not ai:IsBattleState() and not ai:IsLadderAct(TARGET_SELF) and not ai:IsAiJumping() then
+            and canGesture(ai) and not ai:IsLadderAct(TARGET_SELF) and not ai:IsAiJumping() then
             -- Only the signaled actor reads the DLL's gesture number.
             for i = 0, 9 do
                 if ai:IsEventFlag(6740 + i) then gesture = gesture + 2 ^ i end
             end
         end
     end
-    if warp or gesture ~= 0 or mode ~= ai:GetStringIndexedNumber("EchoOrder") then
+    if warp or retaliation or retaliationCancelled or randomInterrupted or idleDue
+        or gesture ~= 0 or mode ~= ai:GetStringIndexedNumber("EchoOrder") then
         if gesture ~= 0 then ai:SetStringIndexedNumber("EchoGestureInput", gesture) end
+        if retaliation then
+            ai:SetStringIndexedNumber("EchoGestureInput", 0)
+            ai:SetStringIndexedNumber("EchoGestureHolding", 0)
+            ai:SetStringIndexedNumber("EchoRetaliating", 1)
+            ai:SetStringIndexedNumber("EchoRandomActive", 0)
+            ai:SetTimer(RETALIATION_TIMER, 4)
+        elseif retaliationCancelled then
+            ai:SetStringIndexedNumber("EchoRetaliating", 0)
+        elseif randomInterrupted then
+            ai:SetStringIndexedNumber("EchoRandomActive", 0)
+            randomDelay(ai, 6, 12)
+        end
         if warp then ai:SetStringIndexedNumber("EchoWarp", 1)
         else ai:SetStringIndexedNumber("EchoWarp", 0) end
         goal:ClearSubGoal()

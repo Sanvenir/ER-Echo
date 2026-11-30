@@ -7,7 +7,7 @@
 //!
 //! 这些文件是「实现 fan-out / 骑乘」的输入：知道行 id 后，DLL 才能在运行时改行。
 
-use eldenring::cs::{BuddyParam, Magic, NpcParam, NpcThinkParam, PlayerIns, RideParam, SoloParamRepository};
+use eldenring::cs::{BuddyParam, CSCamera, Magic, NpcParam, NpcThinkParam, PlayerIns, RideParam, SoloParamRepository};
 use fromsoftware_shared::FromStatic;
 use serde_json::json;
 
@@ -371,6 +371,8 @@ pub unsafe fn dump_chrs(world: &mut eldenring::cs::WorldChrMan) -> Result<String
                 "npc_param_id": chr.npc_param_id,
                 "npc_id": chr.npc_id,
                 "team_type": chr.team_type,
+                "actor": chr.field_ins_handle.to_string(),
+                "last_hit_by": chr.last_hit_by.to_string(),
                 "hp": health,
                 "animation": animation,
                 "dist": if d.is_finite() { json!((d * 10.0).round() / 10.0) } else { json!(null) },
@@ -386,8 +388,13 @@ pub unsafe fn dump_chrs(world: &mut eldenring::cs::WorldChrMan) -> Result<String
         da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
     });
     rows.truncate(80);
+    let camera = unsafe { CSCamera::instance() }.ok().map(|manager| {
+        let view = &manager.pers_cam_1.as_ref().matrix;
+        json!({"right": [view.0.0, view.0.1, view.0.2], "forward": [view.2.0, view.2.1, view.2.2]})
+    });
     let value = json!({
         "player_pos": ppos.map(|(x, y, z)| json!([x, y, z])),
+        "camera": camera,
         "count": rows.len(),
         "rows": rows,
     });
