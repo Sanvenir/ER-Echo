@@ -738,6 +738,7 @@ menu_stop=true
 reduce_avoidance=true
 gesture_sync=true
 autonomy=true
+auto_loot=true
 
 [debug]
 safe_mode=false

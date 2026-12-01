@@ -304,6 +304,11 @@ fn configure_hit_signal(saved: &mut Option<[SP_EFFECT_PARAM_ST; 2]>, on: bool) {
     }
 }
 
+pub(crate) fn retaliating(handle: FieldInsHandle) -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).actors.get(&handle)
+        .is_some_and(|actor| crate::frame() < actor.retaliating_until)
+}
+
 pub(crate) fn tick() {
     let enabled = ENABLED.load(Ordering::Acquire)
         && crate::companion_command::installed()

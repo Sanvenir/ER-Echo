@@ -162,13 +162,17 @@ impl Default for State {
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 
-pub(crate) fn configure(on: bool, autonomy: bool) {
-    companion_command::configure(on || autonomy);
+pub(crate) fn configure(on: bool, autonomy: bool, loot: bool) {
+    companion_command::configure(on || autonomy || loot);
     ENABLED.store(on, Ordering::Release);
     log::info!("gesture: native companion gestures={on}");
 }
 
-fn clip(chr: &ChrIns) -> Option<(i32, f32)> {
+pub(crate) fn actor_busy(handle: FieldInsHandle) -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).actors.contains_key(&handle)
+}
+
+pub(crate) fn clip(chr: &ChrIns) -> Option<(i32, f32)> {
     let time = unsafe { chr.modules.as_ref().time_act.as_ptr().as_ref()? };
     let anim = &time.anim_queue[time.read_idx as usize % time.anim_queue.len()];
     Some((anim.anim_id, anim.play_time))

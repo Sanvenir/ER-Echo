@@ -84,6 +84,8 @@ reduce_avoidance=true
 gesture_sync=true
 ; 非战斗随机走动/表情、友伤连续受击还手、玩家死亡和战斗胜利反应
 autonomy=true
+; 脱战后由附近队友走到地面道具或尸体旁拾取，主角获得物品
+auto_loot=true
 
 [debug]
 safe_mode=false

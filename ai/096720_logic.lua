@@ -20,6 +20,33 @@ local function canGesture(ai)
     return not ai:IsBattleState() or ai:GetHp(TARGET_HOSTPLAYER) <= 0
 end
 
+local function lootTicket(ai)
+    if ai:IsEventFlag(6792) then return 2 end
+    return 1
+end
+
+local function ownsLoot(ai)
+    return ai:IsEventFlag(6772) and ai:GetStringIndexedNumber("EchoLootTicket") == lootTicket(ai)
+end
+
+local function canLoot(ai, mode)
+    return mode == 0 and ai:GetTeamType(TARGET_SELF) == 47
+        and peaceful(ai) and not ai:IsEventFlag(6751)
+        and ai:GetHp(TARGET_HOSTPLAYER) > 0
+        and not ai:IsLadderAct(TARGET_SELF) and not ai:IsAiJumping()
+        and ai:GetStringIndexedNumber("EchoRetaliating") == 0
+        and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
+        and ai:GetStringIndexedNumber("EchoGestureInput") == 0
+end
+
+local function readLootNumber(ai, first, width)
+    local number = 0
+    for bit = 0, width - 1 do
+        if ai:IsEventFlag(first + bit) then number = number + 2 ^ bit end
+    end
+    return number
+end
+
 -- Elden Ring exposes timer slots 0-15. The common AI uses 14 and 15
 -- for damage and replanning. Slots 12 and 13 are used for mounts.
 local IDLE_TIMER = 12
@@ -218,6 +245,23 @@ function erEcho96720_Logic(ai)
     end
     local changed = ai:GetStringIndexedNumber("EchoOrder") ~= mode
     ai:SetStringIndexedNumber("EchoOrder", mode)
+    if ownsLoot(ai) and canLoot(ai, mode) then
+        if ai:GetStringIndexedNumber("EchoLootPlan") == 1 then
+            ai:SetStringIndexedNumber("EchoLootPlan", 0)
+            local angle = readLootNumber(ai, 6775, 9) - 180
+            local distance = readLootNumber(ai, 6784, 8) / 10
+            ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF, angle, distance, AI_SPA_DIR_TYPE_TargetF)
+        end
+        if ai:IsEventFlag(6773) then
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.25, TARGET_NONE)
+        else
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 2, POINT_AI_FIXED_POS, 0.65, TARGET_SELF, true, -1)
+        end
+        ai:SetEventFlag(6774, true)
+        return
+    end
+    if ownsLoot(ai) then ai:SetEventFlag(6774, false) end
+    ai:SetStringIndexedNumber("EchoLootTicket", 0)
     if weaponChange(ai) then return end
     if mode ~= 0 then
         ai:SetStringIndexedNumber("EchoRetaliating", 0)
@@ -288,6 +332,13 @@ function erEcho96720_Interupt(ai, goal)
     local activation = ai:IsInterupt(INTERUPT_ActivateSpecialEffect)
     local warp = mode == 2 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
     local wake = activation and ai:GetSpecialEffectActivateInterruptId(15502)
+    local lootOwner = ownsLoot(ai)
+    local lootStart = mode == 0 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
+        and ai:IsEventFlag(6772) and canLoot(ai, mode)
+        and (lootOwner or not ai:IsEventFlag(6773))
+    local lootInterrupted = ai:GetStringIndexedNumber("EchoLootTicket") ~= 0
+        and (not lootOwner or not canLoot(ai, mode)
+            or ai:IsInterupt(INTERUPT_FindEnemy) or ai:IsInterupt(INTERUPT_Damaged))
     local retaliation = mode == 0 and activation and ai:GetSpecialEffectActivateInterruptId(15513)
         and ai:IsEventFlag(6752) and ai:IsEventFlag(6753) and not ai:IsEventFlag(6751)
     local retaliationCancelled = ai:GetStringIndexedNumber("EchoRetaliating") == 1
@@ -296,7 +347,7 @@ function erEcho96720_Interupt(ai, goal)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and (ai:IsInterupt(INTERUPT_FindEnemy) or ai:IsInterupt(INTERUPT_Damaged)
             or not canWander(ai))
-    local idleDue = mode == 0 and wake and canWander(ai)
+    local idleDue = mode == 0 and wake and not lootOwner and canWander(ai)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
         and ai:GetTimer(IDLE_TIMER) <= 0
@@ -313,7 +364,17 @@ function erEcho96720_Interupt(ai, goal)
             end
         end
     end
-    if warp or retaliation or retaliationCancelled or randomInterrupted or idleDue or weaponDue
+    if (lootOwner and (gesture ~= 0 or retaliation)) or (lootInterrupted and not lootStart) then
+        if lootOwner then ai:SetEventFlag(6774, false) end
+        ai:SetStringIndexedNumber("EchoLootTicket", 0)
+    elseif lootStart then
+        ai:SetStringIndexedNumber("EchoLootTicket", lootTicket(ai))
+        ai:SetStringIndexedNumber("EchoRandomActive", 0)
+        if not ai:IsEventFlag(6773) then
+            ai:SetStringIndexedNumber("EchoLootPlan", 1)
+        end
+    end
+    if warp or lootStart or lootInterrupted or retaliation or retaliationCancelled or randomInterrupted or idleDue or weaponDue
         or gesture ~= 0 or mode ~= ai:GetStringIndexedNumber("EchoOrder") then
         ai:SetStringIndexedNumber("EchoWeaponPending", weaponDue and 1 or 0)
         if gesture ~= 0 then ai:SetStringIndexedNumber("EchoGestureInput", gesture) end

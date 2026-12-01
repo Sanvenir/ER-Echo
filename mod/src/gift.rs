@@ -528,7 +528,7 @@ pub(crate) fn simulate(item_id: u32, category: Option<ItemCategory>) -> Result<S
     Err(format!("item {item_id} is not a weapon/protector/accessory"))
 }
 
-fn event_mut(chr: &mut ChrIns) -> Option<&mut CSChrEventModule> {
+pub(crate) fn event_mut(chr: &mut ChrIns) -> Option<&mut CSChrEventModule> {
     let modules = chr.modules.as_ptr();
     if modules.is_null() {
         return None;

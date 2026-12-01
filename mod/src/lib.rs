@@ -26,6 +26,7 @@ mod i18n;
 mod ipc;
 mod kit;
 mod mapitem;
+mod loot;
 mod movement;
 mod params;
 mod profile;
@@ -1102,6 +1103,7 @@ fn tick(_task: &FD4TaskData) {
     movement::tick();
     autonomy::tick();
     gesture::tick();
+    loot::tick(frame);
     gift::tick_animation_observer();
     // ---- 原生赐福菜单（队伍人数 / 名单）----
     poll_roster_flags();
@@ -3071,6 +3073,11 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
             Ok(())
         }
         "mapitem_probe" => mapitem::probe(&cmd.args),
+        "loot_status" => {
+            let radius = cmd.args.get("radius").and_then(|v| v.as_f64()).map(|v| v as f32);
+            log::info!("loot: {}", loot::status(radius));
+            Ok(())
+        }
         "gift_enable" => {
             let on = cmd.args.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
             gift::set_enabled(on);
@@ -4466,8 +4473,9 @@ fn apply_config_once() {
     params::set_teammate_think_rows(&cfg.teammate_think_rows);
     params::set_reduce_avoidance(cfg.reduce_avoidance);
     movement::configure(cfg.menu_stop);
-    gesture::configure(cfg.gesture_sync, cfg.autonomy);
+    gesture::configure(cfg.gesture_sync, cfg.autonomy, cfg.auto_loot);
     autonomy::configure(cfg.autonomy);
+    loot::configure(cfg.auto_loot);
     log::info!(
         "config: weight rows behavior={} think={} npc={} (0 = 不写); teammate AI rows={:?}",
         cfg.behavior_row,
@@ -4706,6 +4714,7 @@ struct Config {
     gesture_sync: bool,
     /// 非战斗随机走动/表情、友伤还手、死亡和胜利反应（默认开）
     autonomy: bool,
+    auto_loot: bool,
 }
 
 fn parse_bool(v: &str) -> bool {
@@ -4765,6 +4774,7 @@ impl Config {
             gift_animation: 60071,
             gesture_sync: true,
             autonomy: true,
+            auto_loot: true,
         };
         // TODO: 用 ini 解析（或直接读环境变量），MVP 先支持 env：
         if let Ok(v) = std::env::var("ER_ECHO_ADDR") {
@@ -4889,6 +4899,7 @@ impl Config {
                     }
                     "gesture_sync" => cfg.gesture_sync = parse_bool(value),
                     "autonomy" => cfg.autonomy = parse_bool(value),
+                    "auto_loot" => cfg.auto_loot = parse_bool(value),
                     "glow_speffects" => {
                         let ids: Vec<i32> = value
                             .split(',')
