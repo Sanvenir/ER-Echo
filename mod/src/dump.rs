@@ -320,7 +320,12 @@ pub unsafe fn dump_clone_info(world: &mut eldenring::cs::WorldChrMan) -> Result<
             info["body_scales_ins"] = json!(scales(unsafe {
                 ins.add(crate::kit::PLAYER_INS_BODY_SCALES / 4)
             }));
-            info["equip"] = json!(p.chr_asm.as_ref().equipment_param_ids);
+            let asm = p.chr_asm.as_ref();
+            info["equip"] = json!(asm.equipment_param_ids);
+            info["weapon_slots"] = json!([
+                asm.equipment.selected_slots.left_weapon_slot,
+                asm.equipment.selected_slots.right_weapon_slot,
+            ]);
             info["equip_head"] = json!(p.chr_asm.as_ref().equipment_param_ids[12]);
             info["equip_body"] = json!(p.chr_asm.as_ref().equipment_param_ids[13]);
             info["equip_right"] = json!(p.chr_asm.as_ref().equipment_param_ids[1]);

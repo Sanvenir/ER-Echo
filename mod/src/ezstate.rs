@@ -493,11 +493,44 @@ fn callback_state(flag: u32, back: *mut State) -> *mut State {
     callback
 }
 
+fn talk_menu(state: *mut State, rows: impl IntoIterator<Item = (i32, *mut State)>, back: *mut State) {
+    let branch = new_state();
+    let mut options = Vec::new();
+    let mut entries = vec![
+        event(CMD_CLOSE_SHOP_MESSAGE, Vec::new()),
+        event(CMD_CLEAR_TALK_LIST_DATA, Vec::new()),
+    ];
+    for (i, (msg, target)) in rows.into_iter().enumerate() {
+        let index = i as i32 + 1;
+        entries.push(add_talk(index, msg));
+        options.push(transition(target, talk_result_expr(index)));
+    }
+    options.push(transition(back, expr_bytes(EXPR_TRUE)));
+    entries.push(add_talk(99, MSG_AI_BACK));
+    entries.push(event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]));
+    unsafe {
+        (*state).entry_events = events_of(entries);
+        (*state).transitions = transitions_of(vec![transition(branch, expr_bytes(EXPR_MENU_CLOSED))]);
+        (*branch).transitions = transitions_of(options);
+    }
+}
+
 fn build_inject() -> *mut Inject {
     let menu_state = new_state();
     let branch_state = new_state();
     let return_transition = transition(ptr::null_mut(), expr_bytes(EXPR_TRUE));
     let root_transition = transition(menu_state, talk_result_expr(ROOT_SLOT));
+
+    let loadout_menu = new_state();
+    let loadout_slots = (0..roster::MAX_SLOTS).map(|slot| {
+        let state = new_state();
+        let rows = roster::LoadoutAction::ALL.into_iter().enumerate().map(|(i, action)| {
+            (crate::ui::MSG_LOADOUT_ACTION + i as i32, callback_state(action.flag(slot), state))
+        });
+        talk_menu(state, rows, loadout_menu);
+        (crate::ui::MSG_LOADOUT_SLOT + slot as i32, state)
+    });
+    talk_menu(loadout_menu, loadout_slots, menu_state);
 
     // 三级「队友 AI」菜单：menu_state 的第 5 项进入；它的「返回」回 menu_state。
     let ai_menu_state = new_state();
@@ -531,7 +564,7 @@ fn build_inject() -> *mut Inject {
 
     // 6 个 callback state：SetEventFlag(...) → 回二级菜单。
     // 选项下标（AddTalkListData 的 index）必须和这里 push 的顺序一致：
-    // 1=人数、2..4=号位、5=队友 AI、6=立即重召、7=友伤、99=返回。
+    // 1=人数、2..4=号位、5=队友 AI、6=立即重召、7=友伤、8=装备配置、99=返回。
     let mut option_transitions: Vec<*mut Transition> = Vec::new();
     option_transitions.push(transition(
         callback_state(roster::FLAG_COUNT_CYCLE, menu_state),
@@ -552,6 +585,7 @@ fn build_inject() -> *mut Inject {
         callback_state(roster::FLAG_FRIENDLY_FIRE, menu_state),
         talk_result_expr(7),
     ));
+    option_transitions.push(transition(loadout_menu, talk_result_expr(8)));
     option_transitions.push(return_transition);
     unsafe {
         (*branch_state).transitions = transitions_of(option_transitions);
@@ -569,6 +603,7 @@ fn build_inject() -> *mut Inject {
             add_talk(5, MSG_AI_MENU),
             add_talk(6, MSG_RESUMMON),
             add_talk(7, MSG_FRIENDLY),
+            add_talk(8, crate::ui::MSG_LOADOUT_MENU),
             add_talk(99, MSG_BACK),
             // TalkOptionsType::Regular = 1（原版赐福菜单同款）
             event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]),

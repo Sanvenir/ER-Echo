@@ -1,5 +1,5 @@
 //! 丢装备给队友（模拟联机「放置」）：轮询主玩家背包，发现装备条目消失/减少，
-//! 就把它交给离玩家最近的在场队友，并写回该队友的 profile 文件。
+//! 就把它交给离玩家最近的在场队友。默认保存到该队友的号位配置。
 //!
 //! 为什么用背包 diff 而不是 MapItemMan：crate 里的 `MapItemMan` 是空壳
 //! （`cs/item.rs` 只有单例地址），地面光点的列表布局要逆向才有；背包则由
@@ -368,7 +368,7 @@ fn target_slot(repo: &SoloParamRepository, r: Removal) -> Option<usize> {
     match r.category {
         ItemCategory::Weapon => {
             repo.get::<EquipParamWeapon>(r.item_id)?;
-            Some(1)
+            Some(3)
         }
         ItemCategory::Protector => {
             let row = repo.get::<EquipParamProtector>(r.item_id)?;
@@ -633,7 +633,7 @@ pub(crate) fn tick_animation_observer() {
     }
 }
 
-/// 把一件装备交给离玩家最近的在场队友：改档案 → 写回 profile → 立即注入。
+/// 把一件装备交给离玩家最近的在场队友，并立即应用该号位的装备。
 ///
 /// 落点和 F12 一致：武器 → 右手 1，防具按类别 → 12..15，护符 → 17。
 /// 只改**档案**（auto_apply 每 15 帧按档案重写克隆体，直写 ChrAsm 会被覆盖回去）。
@@ -676,7 +676,7 @@ fn give_to_slot(slot: usize, item_id: u32, source: &str) -> Result<String, Strin
         ));
     }
 
-    let mut profiles = crate::clone_profiles();
+    let profiles = crate::clone_profiles();
     if profiles.is_empty() {
         return Err("no clone profiles loaded".into());
     }
@@ -686,36 +686,25 @@ fn give_to_slot(slot: usize, item_id: u32, source: &str) -> Result<String, Strin
     }
     let profile_index = (roster_slot as usize) % profiles.len();
 
-    let old = profiles[profile_index].equipment_param_ids[slot];
-    profiles[profile_index].equipment_param_ids[slot] = item_id as i32;
-    let name = profiles[profile_index].name.clone();
-
-    // 原始快照同步：F12「恢复档案原样」不应把这次交付冲掉（和队友 AI 写回同款处理）。
-    if let Ok(mut originals) = crate::ORIGINAL_PROFILES.lock() {
-        if let Some(p) = originals.get_mut(profile_index) {
-            p.equipment_param_ids[slot] = item_id as i32;
-        }
+    let profile = &profiles[profile_index];
+    let paths = crate::profile_paths();
+    let profile_source = crate::loadout_source(&paths, profile_index, profile);
+    let old = roster::get().loadout(clone_index, &profile_source).equipment[slot]
+        .unwrap_or(profile.equipment_param_ids[slot]);
+    let name = &profile.name;
+    let mut written = WRITE_PROFILE.load(Ordering::Acquire);
+    let edit = [(slot, item_id as i32)];
+    if let Err(err) = roster::edit_loadout(clone_index, &profile_source, edit, None, written) {
+        log::warn!("gift: could not save companion equipment: {err}");
+        roster::edit_loadout(clone_index, &profile_source, edit, None, false)?;
+        written = false;
     }
-
-    let write_profile = WRITE_PROFILE.load(Ordering::Acquire);
-    let mut written = false;
-    if write_profile {
-        let paths = crate::profile_paths();
-        match paths.get(profile_index).cloned().flatten() {
-            Some(path) => match crate::save_profile(&path, &profiles[profile_index]) {
-                Ok(()) => written = true,
-                Err(err) => log::warn!("gift: write '{path}' failed: {err}"),
-            },
-            None => log::warn!("gift: profile {profile_index} has no source path; kept in memory only"),
-        }
-    }
-
-    *crate::CLONE_PROFILES.lock().map_err(|_| "profile lock")? = profiles;
     crate::apply_to_clones(false)?;
 
     let animation_id = PICKUP_ANIM_ID.load(Ordering::Acquire);
     let mut animation = "off".to_string();
     if animation_id > 0 {
+        let world = unsafe { WorldChrMan::instance_mut() }.map_err(|_| "no WorldChrMan")?;
         match request_animation(world, clone_index, animation_id) {
             Ok(previous) => animation = format!("{animation_id} (previous={previous})"),
             Err(err) => {

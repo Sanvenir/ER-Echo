@@ -85,11 +85,18 @@ pub unsafe fn apply(
     target: &Profile,
     write_stats: bool,
     spell_rate: f32,
+    loadout: crate::roster::Loadout,
 ) -> Applied {
     let mut out = Applied::default();
 
     if target.equipment_param_ids.len() == SLOT_COUNT {
-        let ids = target.equipment_param_ids.clone();
+        let mut ids = [0; SLOT_COUNT];
+        ids.copy_from_slice(&target.equipment_param_ids);
+        for (id, replacement) in ids.iter_mut().zip(loadout.equipment) {
+            if let Some(replacement) = replacement {
+                *id = replacement;
+            }
+        }
         // 1) PlayerIns 自己的 ChrAsm（玩家换装走的就是这条，已验证会重绘）
         {
             let asm = p.chr_asm.as_mut();
@@ -129,7 +136,13 @@ pub unsafe fn apply(
     //   spell_rate < 0.1 → 清空记忆槽（纯近战）
     //   0.1~1          → 开 ceil(rate * 非空法术数) 发（至少 1 发）
     // 这样 LLM 说「别放法术」和「全开」都有可见效果（`status` 里的 magic 少/多）。
-    if !target.magic.is_empty() {
+    if let Some(memory) = loadout.magic {
+        let slots = memory.map(|id| crate::ai::MagicSlot { id, charges: -1 });
+        let pgd = p.player_game_data.as_mut();
+        out.magic = crate::ai::write(pgd, &slots) as u32;
+        out.magic_total = out.magic;
+        out.magic_used = out.magic;
+    } else if !target.magic.is_empty() {
         let ids: Vec<i32> = target.magic.iter().copied().filter(|id| *id > 0).collect();
         let total = ids.len();
         let rate = spell_rate.clamp(0.0, 1.0);

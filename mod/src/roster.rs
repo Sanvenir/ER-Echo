@@ -34,6 +34,24 @@ pub const FLAG_FRIENDLY_FIRE: u32 = 6729;
 /// 三级菜单「队友 AI」：1/2/3 号位各一个，点一次切到下一个预设。
 pub const FLAG_AI_SLOT: [u32; MAX_SLOTS] = [6730, 6731, 6732];
 
+#[derive(Clone, Copy, Debug)]
+pub enum LoadoutAction {
+    ResetEquipment,
+    CopyMagic,
+    CopyWeapons,
+    CopyEquipment,
+}
+
+impl LoadoutAction {
+    pub const ALL: [Self; 4] = [
+        Self::ResetEquipment, Self::CopyMagic, Self::CopyWeapons, Self::CopyEquipment,
+    ];
+
+    pub fn flag(self, slot: usize) -> u32 {
+        6760 + (slot * Self::ALL.len()) as u32 + self as u32
+    }
+}
+
 pub const ALL_FLAGS: [u32; 13] = [
     FLAG_COUNT_0,
     FLAG_COUNT_1,
@@ -50,6 +68,13 @@ pub const ALL_FLAGS: [u32; 13] = [
     FLAG_AI_SLOT[2],
 ];
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Loadout {
+    pub equipment: [Option<i32>; crate::profile::SLOT_COUNT],
+    pub magic: Option<[i32; crate::ai::MAGIC_SLOTS]>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Roster {
     pub v: u32,
@@ -60,6 +85,15 @@ pub struct Roster {
     /// 玩家与同伴互相能打中（赐福菜单「友伤」项，持久化到这里）
     #[serde(default)]
     pub friendly_fire: bool,
+    #[serde(default)]
+    pub loadouts: [Loadout; MAX_SLOTS],
+    /// 所用档案的来源，避免在原版/法魂版共用 roster 时混用装备参数。
+    #[serde(default)]
+    loadout_sources: [Option<String>; MAX_SLOTS],
+    #[serde(skip)]
+    temporary_sources: [Option<String>; MAX_SLOTS],
+    #[serde(skip)]
+    temporary_equipment: [[Option<i32>; crate::profile::SLOT_COUNT]; MAX_SLOTS],
 }
 
 impl Default for Roster {
@@ -69,6 +103,10 @@ impl Default for Roster {
             count: 0,
             slots: [-1; MAX_SLOTS],
             friendly_fire: false,
+            loadouts: Default::default(),
+            loadout_sources: Default::default(),
+            temporary_sources: Default::default(),
+            temporary_equipment: Default::default(),
         }
     }
 }
@@ -78,9 +116,13 @@ static ROSTER: Mutex<Option<Roster>> = Mutex::new(None);
 fn normalize(mut r: Roster, profile_count: usize) -> Roster {
     r.v = 1;
     r.count = r.count.min(MAX_SLOTS as u8);
-    for slot in &mut r.slots {
+    for (i, slot) in r.slots.iter_mut().enumerate() {
         if *slot < 0 || *slot as usize >= profile_count {
             *slot = -1;
+            r.loadouts[i] = Loadout::default();
+            r.loadout_sources[i] = None;
+            r.temporary_sources[i] = None;
+            r.temporary_equipment[i].fill(None);
         }
     }
     // 默认把前 count 个位置填上档案，避免菜单里全是「—」
@@ -107,9 +149,16 @@ fn load_file_with_meta() -> Option<(Roster, bool)> {
 }
 
 pub fn save_file(r: &Roster) {
-    if let Ok(text) = serde_json::to_string_pretty(r) {
-        let _ = std::fs::write(ROSTER_FILE, text);
+    if let Err(err) = write_file(r) {
+        log::warn!("roster: {err}");
     }
+}
+
+fn write_file(r: &Roster) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(r).map_err(|err| err.to_string())?;
+    let tmp = "er_echo_roster.json.tmp";
+    std::fs::write(tmp, text).map_err(|err| format!("write {tmp}: {err}"))?;
+    std::fs::rename(tmp, ROSTER_FILE).map_err(|err| format!("replace {ROSTER_FILE}: {err}"))
 }
 
 /// 启动时初始化：有 `er_echo_roster.json` 就用它，否则按 ini 档案数生成默认值。
@@ -124,6 +173,7 @@ pub fn init(profile_count: usize, default_friendly_fire: bool) -> Roster {
         count: profile_count.min(MAX_SLOTS) as u8,
         slots: [0, if profile_count > 1 { 1 } else { 0 }, if profile_count > 2 { 2 } else { 0 }],
         friendly_fire: default_friendly_fire,
+        ..Roster::default()
     });
     if !has_friendly_field {
         // 老 roster 文件没有这个字段：用 ini 的默认值补上并写回。
@@ -174,12 +224,76 @@ pub fn cycle_slot(slot: usize, profile_count: usize) -> i32 {
         cur + 1
     };
     r.slots[slot] = next;
+    if next != cur {
+        r.loadouts[slot] = Loadout::default();
+        r.loadout_sources[slot] = None;
+        r.temporary_sources[slot] = None;
+        r.temporary_equipment[slot].fill(None);
+    }
     save_file(&r);
     if let Ok(mut g) = ROSTER.lock() {
         *g = Some(r.clone());
     }
     log::info!("roster: slot {} -> profile {} (slots={:?})", slot + 1, next, r.slots);
     next
+}
+
+pub fn edit_loadout(
+    slot: usize,
+    source: &str,
+    equipment: impl IntoIterator<Item = (usize, i32)>,
+    magic: Option<[i32; crate::ai::MAGIC_SLOTS]>,
+    persist: bool,
+) -> Result<(), String> {
+    let mut state = ROSTER.lock().map_err(|_| "roster lock")?;
+    let mut r = state.as_ref().ok_or("roster unavailable")?.clone();
+    let loadout = r.loadouts.get_mut(slot).ok_or("invalid companion slot")?;
+    let temporary = &mut r.temporary_equipment[slot];
+    let temporary_matches = r.temporary_sources[slot].as_deref() == Some(source);
+    if persist {
+        if r.loadout_sources[slot].as_deref() != Some(source) {
+            *loadout = Loadout::default();
+            r.loadout_sources[slot] = Some(source.to_string());
+        }
+        for (index, id) in equipment {
+            loadout.equipment[index] = Some(id);
+            if temporary_matches {
+                temporary[index] = None;
+            }
+        }
+        if let Some(magic) = magic {
+            loadout.magic = Some(magic);
+        }
+        write_file(&r)?;
+    } else {
+        if !temporary_matches {
+            r.temporary_sources[slot] = Some(source.to_string());
+            temporary.fill(None);
+        }
+        for (index, id) in equipment {
+            temporary[index] = Some(id);
+        }
+    }
+    *state = Some(r);
+    Ok(())
+}
+
+impl Roster {
+    pub fn loadout(&self, slot: usize, source: &str) -> Loadout {
+        let mut loadout = if self.loadout_sources[slot].as_deref() == Some(source) {
+            self.loadouts[slot]
+        } else {
+            Loadout::default()
+        };
+        if self.temporary_sources[slot].as_deref() == Some(source) {
+            for (id, temporary) in loadout.equipment.iter_mut().zip(self.temporary_equipment[slot]) {
+                if temporary.is_some() {
+                    *id = temporary;
+                }
+            }
+        }
+        loadout
+    }
 }
 
 /// 赐福菜单「友伤」项：翻转开关并持久化，返回新状态。
@@ -236,7 +350,7 @@ pub fn active_count(profile_count: usize) -> usize {
 /// 清除菜单标志（上一局崩溃可能留下置位的标志）。
 pub unsafe fn clear_flags() {
     if let Ok(man) = eldenring::cs::CSEventFlagMan::instance_mut() {
-        for flag in ALL_FLAGS {
+        for flag in menu_flags() {
             man.virtual_memory_flag.set_flag(flag, false);
         }
     }
@@ -245,11 +359,41 @@ pub unsafe fn clear_flags() {
 /// 有任意一个菜单标志被置位 → 返回它（并清零）。
 pub unsafe fn take_flag() -> Option<u32> {
     let man = eldenring::cs::CSEventFlagMan::instance_mut().ok()?;
-    for flag in ALL_FLAGS {
+    for flag in menu_flags() {
         if man.virtual_memory_flag.get_flag(flag) {
             man.virtual_memory_flag.set_flag(flag, false);
             return Some(flag);
         }
     }
     None
+}
+
+fn menu_flags() -> impl Iterator<Item = u32> {
+    ALL_FLAGS.into_iter().chain((0..MAX_SLOTS).flat_map(|slot| {
+        LoadoutAction::ALL.into_iter().map(move |action| action.flag(slot))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_loadout_is_scoped_to_its_slot_and_profile_source() {
+        let mut roster: Roster =
+            serde_json::from_str(r#"{"v":1,"count":2,"slots":[0,0,-1]}"#).unwrap();
+        assert_eq!(roster.loadout(0, "vanilla/profile.json").magic, None);
+        roster.loadout_sources[0] = Some("vanilla/profile.json".into());
+        roster.loadouts[0].magic = Some([-1; crate::ai::MAGIC_SLOTS]);
+        roster.loadouts[0].equipment[3] = Some(3030000);
+        roster.temporary_sources[0] = Some("vanilla/profile.json".into());
+        roster.temporary_equipment[0][3] = Some(2020000);
+        assert_eq!(roster.loadout(0, "vanilla/profile.json").equipment[3], Some(2020000));
+        let restored: Roster = serde_json::from_str(&serde_json::to_string(&roster).unwrap()).unwrap();
+        let saved = restored.loadout(0, "vanilla/profile.json");
+        assert_eq!(saved.equipment[3], Some(3030000));
+        assert_eq!(saved.magic, Some([-1; crate::ai::MAGIC_SLOTS]));
+        assert_eq!(restored.loadout(0, "convergence/profile.json").equipment[3], None);
+        assert_eq!(restored.loadout(1, "vanilla/profile.json").equipment[3], None);
+    }
 }

@@ -418,7 +418,7 @@ fn apply_roster_count() {
 /// 把「置物包/装备菜单当前选中项」给当前出场的队友。
 ///
 /// 落点：
-/// * 武器 → 右手当前槽（1），**不**碰待切换的 3/5；
+/// * 武器 → 右手第二槽（3）；
 /// * 防具 → 按 `protector_category` 直接替换 12..15；
 /// * 护符 → 第 1 个护符槽（17）；
 /// * 法术 → 插到记忆列表**最前面**（`kit::apply` 按 `spell_rate` 只取前 N 发，
@@ -438,7 +438,7 @@ fn give_selected() -> Result<String, String> {
     let mut slot_id: Option<(usize, i32)> = None;
     if let Some(item) = goods.as_valid() {
         match item.category() {
-            ItemCategory::Weapon => slot_id = Some((1, item.param_id() as i32)),
+            ItemCategory::Weapon => slot_id = Some((3, item.param_id() as i32)),
             ItemCategory::Protector => {
                 if let Some(cat) = unsafe { params::repo() }
                     .and_then(|r| r.get::<EquipParamProtector>(item.param_id()))
@@ -552,6 +552,48 @@ fn slot_profile_index(profiles: &[profile::Profile], slot: usize) -> Option<usiz
     } else {
         Some(idx as usize)
     }
+}
+
+fn change_companion_loadout(slot: usize, action: roster::LoadoutAction) -> Result<String, String> {
+    use roster::LoadoutAction::*;
+
+    let profiles = clone_profiles();
+    let index = slot_profile_index(&profiles, slot).ok_or("no profile assigned to this slot")?;
+    let mut equipment = Vec::new();
+    let mut magic = None;
+    match action {
+        ResetEquipment => {
+            let originals = ORIGINAL_PROFILES.lock().map_err(|_| "profile lock")?;
+            let original = originals.get(index).ok_or("original profile unavailable")?;
+            equipment.extend(original.equipment_param_ids.iter().copied().enumerate());
+        }
+        CopyMagic | CopyWeapons | CopyEquipment => {
+            let world = unsafe { WorldChrMan::instance() }.map_err(|_| "no WorldChrMan")?;
+            let player = world.main_player.as_ref().ok_or("no player")?;
+            if matches!(action, CopyMagic) {
+                let source = unsafe { ai::snapshot(player.player_game_data.as_ref()) };
+                if source.ptr == 0 {
+                    return Err("player memory slots unavailable".into());
+                }
+                magic = Some(source.slots.map(|spell| spell.id));
+            } else {
+                let ids = player.chr_asm.as_ref().equipment_param_ids;
+                let slots: &[usize] = if matches!(action, CopyWeapons) {
+                    &[0, 1]
+                } else {
+                    &[12, 13, 14, 15, 17, 18, 19, 20, 21]
+                };
+                equipment.extend(slots.iter().map(|&i| (i, ids[i])));
+            }
+        }
+    }
+    let paths = profile_paths();
+    let source = loadout_source(&paths, index, &profiles[index]);
+    roster::edit_loadout(slot, &source, equipment, magic, true)?;
+    if let Err(err) = apply_to_clones(false) {
+        log::debug!("loadout: live apply deferred: {err}");
+    }
+    Ok(format!("loadout: slot {} '{}' {action:?}", slot + 1, profiles[index].name))
 }
 
 /// 状态/日志里的 AI 名字：`inherit`（跟随全局）/ `custom`（数字手改）/ 预设 code。
@@ -889,6 +931,15 @@ fn poll_roster_flags() {
         }
         return;
     }
+    for slot in 0..roster::MAX_SLOTS {
+        if let Some(action) = roster::LoadoutAction::ALL.into_iter().find(|a| a.flag(slot) == flag) {
+            match change_companion_loadout(slot, action) {
+                Ok(msg) => log::info!("menu: {msg}"),
+                Err(err) => log::warn!("menu: loadout slot {} {action:?}: {err}", slot + 1),
+            }
+            return;
+        }
+    }
     match flag {
         roster::FLAG_COUNT_0 => {
             roster::set_count(0, profiles.len());
@@ -1180,7 +1231,7 @@ fn tick(_task: &FD4TaskData) {
     // ---- 召唤后注入：把档案写进克隆体（不改玩家）----
     if frame % 15 == 0 {
         auto_apply_clones();
-        // 丢装备给队友：背包 diff 检测，命中时改最近队友的档案并写回 profile。
+        // 丢装备给队友：背包 diff 检测，命中时应用到最近队友的号位。
         gift::tick_frame();
         // 木桩（bench）：钉住队伍号/血量上限。必须在 auto_apply 之后 ——
         // 后者会按档案重写 HP 上限（apply_stats）。
@@ -1924,6 +1975,17 @@ fn profile_paths() -> Vec<Option<String>> {
         .unwrap_or_default()
 }
 
+fn loadout_source<'a>(
+    paths: &'a [Option<String>],
+    index: usize,
+    profile: &profile::Profile,
+) -> std::borrow::Cow<'a, str> {
+    match paths.get(index).and_then(Option::as_deref) {
+        Some(path) => std::borrow::Cow::Borrowed(path),
+        None => format!("{}:{}", profile.source.slot, profile.name).into(),
+    }
+}
+
 /// 赐福菜单「友伤」当前状态（`ui.rs` 用它选文案）。
 pub(crate) fn friendly_fire_enabled() -> bool {
     FRIENDLY_FIRE.load(Ordering::Acquire)
@@ -2147,6 +2209,8 @@ fn auto_apply_clones() {
         return;
     }
     let profiles = clone_profiles();
+    let loadouts = roster::get();
+    let paths = profile_paths();
     if profiles.is_empty() {
         return;
     }
@@ -2173,18 +2237,21 @@ fn auto_apply_clones() {
             continue;
         };
         // 名单：第 i 个克隆体用第 i 个位置指定的档案；位置为空就跳过注入。
-        let slot = roster::slot_for_clone(n as usize, profiles.len());
+        let clone_index = n as usize;
+        let slot = roster::slot_for_clone(clone_index, profiles.len());
         n += 1;
         if slot < 0 {
             continue;
         }
-        let target = &profiles[(slot as usize) % profiles.len()];
+        let index = slot as usize;
+        let target = &profiles[index];
         // 这个队友自己的「法术倾向」优先（赐福菜单「队友 AI」）；没设置就跟全局。
         let spell_rate = target
             .ai
             .map(|a| a.weights().spell_rate)
             .unwrap_or(global_spell_rate);
-        let applied = unsafe { kit::apply(p, target, stats, spell_rate) };
+        let loadout = loadouts.loadout(clone_index, &loadout_source(&paths, index, target));
+        let applied = unsafe { kit::apply(p, target, stats, spell_rate, loadout) };
         equip += applied.equip;
         face += applied.face;
         magic += applied.magic;
@@ -2208,6 +2275,8 @@ fn auto_apply_clones() {
 /// 手动注入一次（`apply_to_clone` 命令）。
 fn apply_to_clones(stats: bool) -> Result<String, String> {
     let profiles = clone_profiles();
+    let loadouts = roster::get();
+    let paths = profile_paths();
     if profiles.is_empty() {
         return Err("no clone profiles loaded (use load_profile / set_clone_profiles)".into());
     }
@@ -2218,6 +2287,9 @@ fn apply_to_clones(stats: bool) -> Result<String, String> {
     let mut body = 0;
     let mut stats_written = 0;
     for chr in world.summon_buddy_chr_set.characters() {
+        if chr.team_type != 47 {
+            continue;
+        }
         let Some(p) = chr.as_subclass_mut::<PlayerIns>() else {
             continue;
         };
@@ -2226,13 +2298,15 @@ fn apply_to_clones(stats: bool) -> Result<String, String> {
             n += 1;
             continue;
         }
-        let target = &profiles[(slot as usize) % profiles.len()];
+        let index = slot as usize;
+        let target = &profiles[index];
         let global_spell_rate = CURRENT.lock().map(|w| w.spell_rate).unwrap_or(0.5);
         let spell_rate = target
             .ai
             .map(|a| a.weights().spell_rate)
             .unwrap_or(global_spell_rate);
-        let applied = unsafe { kit::apply(p, target, stats, spell_rate) };
+        let loadout = loadouts.loadout(n, &loadout_source(&paths, index, target));
+        let applied = unsafe { kit::apply(p, target, stats, spell_rate, loadout) };
         log::info!(
             "apply_to_clone[{n}]: npc={} target='{}' lv{} equip={} face={} body={} stats={} readback={:?}",
             p.chr_ins.npc_param_id,
@@ -3820,7 +3894,7 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
                 let Some(p) = chr.as_subclass_mut::<PlayerIns>() else {
                     continue;
                 };
-                let applied = unsafe { kit::apply(p, &target, false, 1.0) };
+                let applied = unsafe { kit::apply(p, &target, false, 1.0, roster::Loadout::default()) };
                 let pgd = unsafe { p.player_game_data.as_ref() };
                 log::info!(
                     "equip_probe[{n}]: chr_asm={:?} pgd_chr_asm={:?} entries_head={} gaitem0={} idx0={}",

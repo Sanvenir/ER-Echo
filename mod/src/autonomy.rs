@@ -330,6 +330,17 @@ pub(crate) fn tick() {
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
         return;
     };
+    // Combat weapon changes use the same per-actor pulse as idle replanning.
+    if frame % 30 == 0
+        && crate::companion_command::installed()
+        && !crate::SAFE_MODE.load(Ordering::Acquire)
+    {
+        for chr in world.summon_buddy_chr_set.characters() {
+            if living(chr) && grounded(chr) {
+                chr.apply_speffect(WAKE, true);
+            }
+        }
+    }
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let arm_hits =
         enabled && friendly_fire && crate::spirit::player_hp(world).is_some_and(|hp| hp > 0);
@@ -421,11 +432,6 @@ pub(crate) fn tick() {
             } else {
                 log::warn!("autonomy: SpEffectParam {RETALIATE} unavailable; retaliation skipped");
             }
-        }
-        // Vanilla can remain in a long-lived idle/follow goal. Nudge its
-        // logic, which only replans when this actor's idle timer is due.
-        if frame % 30 == 0 && grounded(chr) {
-            chr.apply_speffect(WAKE, true);
         }
     }
     st.actors.retain(|_, actor| actor.seen == frame);

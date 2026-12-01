@@ -36,6 +36,91 @@ local function randomDelay(ai, low, high)
     ai:SetTimer(IDLE_TIMER, ai:GetRandam_Float(low, high))
 end
 
+local function hasWeapon(ai, hand, slot)
+    local weapon = ai:GetEquipWeaponId(TARGET_SELF, hand, slot)
+    return weapon > 0 and weapon ~= 110000 -- empty hand
+end
+
+local function hasWeaponPair(ai, hand)
+    return hasWeapon(ai, hand, WEP_Primary) and hasWeapon(ai, hand, WEP_Secondary)
+end
+
+-- WAKE is sent twice per second. Only replan when there's a switch to make.
+local function planWeaponChange(ai, mode)
+    if ai:GetTeamType(TARGET_SELF) ~= 47 or mode == 2 or not ai:IsBattleState()
+        or ai:IsEventFlag(6751) or not ai:IsSearchTarget(TARGET_ENE_0)
+        or ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping()
+        or ai:GetStringIndexedNumber("EchoRetaliating") == 1
+        or (mode ~= 0 and ai:GetStringIndexedNumber("EchoEngaged") == 0) then
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
+        return false
+    end
+    local attempts = ai:GetStringIndexedNumber("EchoWeaponAttempts")
+    if attempts > 0 then
+        local hand = ai:GetStringIndexedNumber("EchoWeaponHand")
+        local slot = ai:GetStringIndexedNumber("EchoWeaponSlot")
+        if hasWeaponPair(ai, hand) and ai:GetEquipWeaponIndex(hand) ~= slot then
+            return true
+        end
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
+    end
+    local ticks = ai:GetStringIndexedNumber("EchoWeaponTicks")
+    if ticks > 0 then
+        ai:SetStringIndexedNumber("EchoWeaponTicks", ticks - 1)
+        return false
+    end
+    ai:SetStringIndexedNumber("EchoWeaponTicks", ai:GetRandam_Int(6, 14))
+    local left = hasWeaponPair(ai, ARM_L)
+    local right = hasWeaponPair(ai, ARM_R)
+    if not left and not right then return false end
+    local hand = ARM_R
+    if left and (not right or ai:GetRandam_Int(0, 1) == 0) then hand = ARM_L end
+    local slot = ai:GetRandam_Int(WEP_Primary, WEP_Secondary)
+    if ai:GetEquipWeaponIndex(hand) == slot then return false end
+    ai:SetStringIndexedNumber("EchoWeaponHand", hand)
+    ai:SetStringIndexedNumber("EchoWeaponSlot", slot)
+    ai:SetStringIndexedNumber("EchoWeaponAttempts", 3)
+    return true
+end
+
+local function weaponChange(ai)
+    if ai:GetStringIndexedNumber("EchoWeaponPending") == 0 then return false end
+    ai:SetStringIndexedNumber("EchoWeaponPending", 0)
+    local attempts = ai:GetStringIndexedNumber("EchoWeaponAttempts")
+    if attempts <= 0 then return false end
+    local hand = ai:GetStringIndexedNumber("EchoWeaponHand")
+    if ai:GetEquipWeaponIndex(hand) == ai:GetStringIndexedNumber("EchoWeaponSlot") then
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
+        return false
+    end
+    ai:SetStringIndexedNumber("EchoWeaponAttempts", attempts - 1)
+    local input = NPC_ATK_ArrowKeyRight
+    if hand == ARM_L then input = NPC_ATK_ArrowKeyLeft end
+    ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 0.35, input, TARGET_ENE_0, 999, 0, 0)
+    return true
+end
+
+local function retaliationAttack(ai)
+    local hand = ARM_R
+    if ai:GetWeaponBothHandState(TARGET_SELF) == ARM_L then hand = ARM_L end
+    local weapon = ai:GetCurrentEquipWeaponId(TARGET_SELF, hand)
+    local behavior = ai:GetWeaponBehaviorVarID(weapon)
+    -- This is the native NPC weapon table's staff/seal behavior range.
+    if behavior >= 3300 and behavior < 3700 then
+        for slot = 0, 13 do
+            local spell = ai:GetEquipMagicId(TARGET_SELF, slot)
+            if spell > 0 and ai:CanShootMagicByType(weapon, ai:GetMagicCategory(spell)) then
+                ai:ChangeEquipMagicByMagicParamId(spell)
+                ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 1, NPC_ATK_R1, TARGET_HOSTPLAYER, 999, 0, 0)
+                return
+            end
+        end
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_HOSTPLAYER)
+        return
+    end
+    ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 1, NPC_ATK_R1, TARGET_HOSTPLAYER, 999, 0, 0)
+end
+
 local function autonomy(ai)
     if not ai:IsEventFlag(6752) then return false end
     if ai:GetStringIndexedNumber("EchoAutonomyReady") == 0 then
@@ -55,7 +140,7 @@ local function autonomy(ai)
             if ai:GetDist(TARGET_HOSTPLAYER) > 2 then
                 ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 1.5, TARGET_HOSTPLAYER, false, -1)
             else
-                ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 1, NPC_ATK_R1, TARGET_HOSTPLAYER, 999, 0, 0)
+                retaliationAttack(ai)
             end
         else
             ai:SetStringIndexedNumber("EchoRetaliating", 0)
@@ -133,6 +218,7 @@ function erEcho96720_Logic(ai)
     end
     local changed = ai:GetStringIndexedNumber("EchoOrder") ~= mode
     ai:SetStringIndexedNumber("EchoOrder", mode)
+    if weaponChange(ai) then return end
     if mode ~= 0 then
         ai:SetStringIndexedNumber("EchoRetaliating", 0)
         ai:SetStringIndexedNumber("EchoRandomActive", 0)
@@ -179,7 +265,9 @@ function erEcho96720_Logic(ai)
             else
                 ai:SetStringIndexedNumber("EchoEngaged", 1)
                 ai:SetEventFlag(6737, true)
-                ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 2, NPC_ATK_R1, TARGET_ENE_0, 999, 0, 0)
+                -- The native battle goal checks CanShootMagicByType for the
+                -- current casting weapon before choosing a spell.
+                ai:AddTopGoal(ai:GetExcelParam(AI_EXCEL_THINK_PARAM_TYPE__battleGoalID), -1)
             end
         elseif ai:IsBattleState() or ai:GetDist(TARGET_ENE_0) <= 3 then
             ai:SetEventFlag(6737, true)
@@ -212,6 +300,7 @@ function erEcho96720_Interupt(ai, goal)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
         and ai:GetTimer(IDLE_TIMER) <= 0
+    local weaponDue = wake and not retaliation and planWeaponChange(ai, mode)
     local gesture = 0
     if activation and ai:GetTeamType(TARGET_SELF) == 47 then
         if ai:GetSpecialEffectActivateInterruptId(15514) and ai:IsEventFlag(6750) then
@@ -224,8 +313,9 @@ function erEcho96720_Interupt(ai, goal)
             end
         end
     end
-    if warp or retaliation or retaliationCancelled or randomInterrupted or idleDue
+    if warp or retaliation or retaliationCancelled or randomInterrupted or idleDue or weaponDue
         or gesture ~= 0 or mode ~= ai:GetStringIndexedNumber("EchoOrder") then
+        ai:SetStringIndexedNumber("EchoWeaponPending", weaponDue and 1 or 0)
         if gesture ~= 0 then ai:SetStringIndexedNumber("EchoGestureInput", gesture) end
         if retaliation then
             ai:SetStringIndexedNumber("EchoGestureInput", 0)

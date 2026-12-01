@@ -29,6 +29,9 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU8, AtomicUsize,
 use crate::i18n;
 
 const BASE_ID: u32 = 69100000;
+pub const MSG_LOADOUT_MENU: i32 = 69100009;
+pub const MSG_LOADOUT_SLOT: i32 = 69100024;
+pub const MSG_LOADOUT_ACTION: i32 = 69100028;
 const ID_COUNT: usize = 256;
 const MSGBND_EVENT_TEXT_FOR_TALK: u32 = 33;
 
@@ -147,6 +150,12 @@ pub fn refresh_texts() {
         ),
     );
     set_text(BASE_ID + 6, &i18n::text("back", &[]));
+    set_text(MSG_LOADOUT_MENU as u32, &i18n::text("loadout_menu", &[]));
+    for (i, key) in ["loadout_reset", "loadout_magic", "loadout_weapons", "loadout_equipment"]
+        .into_iter().enumerate()
+    {
+        set_text(MSG_LOADOUT_ACTION as u32 + i as u32, &i18n::text(key, &[]));
+    }
     // 二级菜单入口 + 三级菜单「队友 AI」的三个号位（显示该号位档案自己的 AI 预设）。
     set_text(BASE_ID + 8, &i18n::text("ai_menu", &[]));
     let mut ai_labels = Vec::with_capacity(3);
@@ -162,6 +171,10 @@ pub fn refresh_texts() {
             )
         };
         let preset = i18n::text(preset_key, &[]);
+        set_text(
+            MSG_LOADOUT_SLOT as u32 + i as u32,
+            &i18n::text("loadout_slot", &[("i", &(i + 1).to_string()), ("name", &name)]),
+        );
         ai_labels.push(preset.clone());
         set_text(
             BASE_ID + 20 + i as u32,

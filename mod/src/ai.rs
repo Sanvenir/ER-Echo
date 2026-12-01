@@ -386,7 +386,14 @@ pub unsafe fn write(pgd: &mut PlayerGameData, slots: &[MagicSlot]) -> usize {
         return 0;
     }
     let data = &mut *(ptr as *mut EquipMagicData);
+    let selected = usize::try_from(data.selected_slot).ok();
+    let keep_selected = selected.is_some_and(|i| {
+        slots.get(i).zip(data.entries.get(i)).is_some_and(|(next, previous)| {
+            !next.is_empty() && next.id == previous.param_id
+        })
+    });
     let mut written = 0;
+    let mut need = 0;
     for (i, entry) in data.entries.iter_mut().enumerate() {
         let slot = slots.get(i).copied().unwrap_or(MagicSlot::EMPTY);
         if slot.is_empty() {
@@ -398,14 +405,20 @@ pub unsafe fn write(pgd: &mut PlayerGameData, slots: &[MagicSlot]) -> usize {
         // 存档/玩家侧已装备的记忆槽是 `charges = -1`（无限次）；写成 0/1 会让引擎
         // 施放一次后把槽当成「耗尽」，AI 就再也不放这个法术了。
         entry.charges = if slot.charges == 0 { -1 } else { slot.charges };
+        need = i + 1;
         written += 1;
     }
+    if !keep_selected {
+        data.selected_slot = slots
+            .iter()
+            .take(MAGIC_SLOTS)
+            .position(|slot| !slot.is_empty())
+            .unwrap_or(0) as i32;
+    }
     if written > 0 {
-        data.selected_slot = 0;
         // 记忆槽数量：引擎/UI 看这两个，写小了会出现「有法术但槽位没开」。
-        let need = written.min(u8::MAX as usize) as u8;
-        pgd.unlocked_magic_slots = pgd.unlocked_magic_slots.max(need);
-        pgd.effective_unlocked_magic_slots = pgd.effective_unlocked_magic_slots.max(written as u32);
+        pgd.unlocked_magic_slots = pgd.unlocked_magic_slots.max(need as u8);
+        pgd.effective_unlocked_magic_slots = pgd.effective_unlocked_magic_slots.max(need as u32);
     }
     written
 }
