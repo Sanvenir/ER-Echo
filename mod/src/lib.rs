@@ -22,6 +22,7 @@ mod ezstate;
 mod companion_command;
 mod gesture;
 mod gift;
+mod progression;
 mod i18n;
 mod ipc;
 mod kit;
@@ -1231,6 +1232,7 @@ fn tick(_task: &FD4TaskData) {
     }
 
     // ---- 召唤后注入：把档案写进克隆体（不改玩家）----
+    progression::tick(frame);
     if frame % 15 == 0 {
         auto_apply_clones();
         // 丢装备给队友：背包 diff 检测，命中时应用到最近队友的号位。
@@ -2189,18 +2191,17 @@ fn apply_stats_to_clones() {
 /// 原子写 profile JSON（先写 `.tmp` 再替换，避免半截文件）。
 fn save_profile(path: &str, p: &profile::Profile) -> Result<(), String> {
     let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
-    let dst = std::path::Path::new(path);
+    replace_json(std::path::Path::new(path), &text)
+}
+
+fn replace_json(dst: &std::path::Path, text: &str) -> Result<(), String> {
     if let Some(dir) = dst.parent() {
         if !dir.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(dir);
+            std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
         }
     }
-    let tmp = dst.with_extension("json.tmp");
+    let tmp = dst.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, text).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    if dst.exists() {
-        // Windows 的 rename 不覆盖已存在文件；先删再 rename，窗口期很短。
-        std::fs::remove_file(dst).map_err(|e| format!("remove {}: {e}", dst.display()))?;
-    }
     std::fs::rename(&tmp, dst).map_err(|e| format!("rename {}: {e}", dst.display()))?;
     Ok(())
 }
@@ -4398,6 +4399,10 @@ fn apply_config_once() {
     }
     // 队伍名单：默认按 ini 里的档案顺序出场；之后由篝火菜单改。
     let profile_count = clone_profiles().len();
+    if let Some(path) = &cfg.archive_roster {
+        roster::set_archive_file(path);
+        progression::enable(path);
+    }
     roster::init(profile_count, cfg.friendly_fire);
     unsafe { roster::clear_flags() };
 
@@ -4448,7 +4453,7 @@ fn apply_config_once() {
             }
         }
     }
-    AUTO_LEVEL.store(cfg.auto_level, Ordering::Release);
+    AUTO_LEVEL.store(cfg.auto_level && cfg.archive_roster.is_none(), Ordering::Release);
 
     // 战友模式：按出战友人数补正敌人生命上限（默认 1.5 / 1.8 / 2.0）。
     // 实际写入在 tick 里每 15 帧一次；这里只把配置落到 balance 模块。
@@ -4618,7 +4623,7 @@ fn apply_config_once() {
         cfg.auto_apply,
         cfg.apply_stats,
         cfg.player_damage,
-        cfg.auto_level,
+        AUTO_LEVEL.load(Ordering::Acquire),
         roster::get().friendly_fire,
         cfg.enemy_hp_scaling,
         cfg.buddy_rows.len()
@@ -4632,6 +4637,7 @@ struct Config {
     follow_distance: f32,
     /// 每次进游戏自动加载的档案（clones: i -> i % n）
     profiles: Vec<String>,
+    archive_roster: Option<String>,
     auto_apply: bool,
     apply_stats: bool,
     /// 同伴使用和玩家一致的伤害修正（摘掉灵体 spEffect 296000 / 20297000，默认开）
@@ -4728,6 +4734,7 @@ impl Config {
             ipc_token: "change-me".into(),
             follow_distance: 35.0,
             profiles: Vec::new(),
+            archive_roster: None,
             auto_apply: true,
             apply_stats: false,
             player_damage: true,
@@ -4810,6 +4817,9 @@ impl Config {
                             .filter(|s| !s.is_empty())
                             .map(str::to_string)
                             .collect();
+                    }
+                    "archive_roster" if !value.is_empty() => {
+                        cfg.archive_roster = Some(value.to_owned());
                     }
                     "auto_apply" => cfg.auto_apply = parse_bool(value),
                     "apply_stats" => cfg.apply_stats = parse_bool(value),

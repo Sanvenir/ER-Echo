@@ -14,9 +14,9 @@
 //! 注意：引擎在「史莱姆 → 人形」变身/重招时可能重新复制玩家数据，
 //! 所以调用方要**持续**注入（每 N 帧），而不是只写一次。
 
-use eldenring::cs::{ItemCategory, ItemId, OptionalItemId, PlayerGameData, PlayerIns};
+use eldenring::cs::{CalcCorrectGraph, ItemCategory, ItemId, OptionalItemId, PlayerGameData, PlayerIns};
 
-use crate::profile::{self, Profile, FACE_PAYLOAD_LEN, SLOT_COUNT};
+use crate::profile::{self, Pools, Profile, FACE_PAYLOAD_LEN, SLOT_COUNT};
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Applied {
@@ -136,7 +136,10 @@ pub unsafe fn apply(
     //   spell_rate < 0.1 → 清空记忆槽（纯近战）
     //   0.1~1          → 开 ceil(rate * 非空法术数) 发（至少 1 发）
     // 这样 LLM 说「别放法术」和「全开」都有可见效果（`status` 里的 magic 少/多）。
-    if let Some(memory) = loadout.magic {
+    let manual_memory = loadout.magic.or_else(|| target.manual_magic.then(|| {
+        std::array::from_fn(|index| target.magic.get(index).copied().unwrap_or(-1))
+    }));
+    if let Some(memory) = manual_memory {
         let slots = memory.map(|id| crate::ai::MagicSlot { id, charges: -1 });
         let pgd = p.player_game_data.as_mut();
         out.magic = crate::ai::write(pgd, &slots) as u32;
@@ -253,7 +256,7 @@ pub unsafe fn apply_stats(pgd: &mut PlayerGameData, target: &Profile) {
     pgd.effective_faith = s.faith;
     pgd.effective_arcane = s.arcane;
 
-    if let Some(pools) = target.pools {
+    if let Some(pools) = effective_pools(target) {
         // base_max_* 是「基础值」，current_max_* 是含护符/增益的最终值；两者都写。
         // 注意：auto_apply 每 15 帧会重跑一次注入，所以「当前值」不能直接写成满血，
         // 否则克隆体永远不掉血。这里只把超出新上限的当前值压回来（幂等），不主动回血。
@@ -267,4 +270,52 @@ pub unsafe fn apply_stats(pgd: &mut PlayerGameData, target: &Profile) {
         pgd.base_max_stamina = pools.stamina;
         pgd.current_stamina = pgd.current_stamina.min(pools.stamina);
     }
+}
+
+fn effective_pools(target: &Profile) -> Option<Pools> {
+    let Some(original) = target.pool_stats else {
+        return target.pools;
+    };
+    let Some(repo) = (unsafe { crate::params::repo() }) else {
+        return target.pools;
+    };
+    let growth = |id, stat, previous, base: Option<u32>| -> Option<u32> {
+        let Some(row) = repo.get::<CalcCorrectGraph>(id) else {
+            return base;
+        };
+        let stages = [
+            (row.stage_max_val0(), row.stage_max_grow_val0(), row.adj_pt_max_grow_val0()),
+            (row.stage_max_val1(), row.stage_max_grow_val1(), row.adj_pt_max_grow_val1()),
+            (row.stage_max_val2(), row.stage_max_grow_val2(), row.adj_pt_max_grow_val2()),
+            (row.stage_max_val3(), row.stage_max_grow_val3(), row.adj_pt_max_grow_val3()),
+            (row.stage_max_val4(), row.stage_max_grow_val4(), row.adj_pt_max_grow_val4()),
+        ];
+        let current = curve_value(&stages, stat);
+        Some(base.map_or(current, |value| {
+            value.saturating_add(current.saturating_sub(curve_value(&stages, previous)))
+        }))
+    };
+    Some(Pools {
+        hp: growth(100, target.stats.vigor, original[0], target.pools.map(|p| p.hp))?,
+        fp: growth(101, target.stats.mind, original[1], target.pools.map(|p| p.fp))?,
+        stamina: growth(104, target.stats.endurance, original[2], target.pools.map(|p| p.stamina))?,
+    })
+}
+
+fn curve_value(stages: &[(f32, f32, f32); 5], stat: u32) -> u32 {
+    let stat = stat as f32;
+    for window in stages.windows(2) {
+        let (start, base, power) = window[0];
+        let (end, next, _) = window[1];
+        if stat <= end && end > start {
+            let progress = ((stat - start) / (end - start)).clamp(0.0, 1.0);
+            let fraction = if power < 0.0 {
+                1.0 - (1.0 - progress).powf(-power)
+            } else {
+                progress.powf(power)
+            };
+            return (base + (next - base) * fraction) as u32;
+        }
+    }
+    stages[4].1 as u32
 }

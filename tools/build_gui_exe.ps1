@@ -156,20 +156,27 @@ $text = @"
 ER Echo $Version - installer / profile exporter
 ============================================
 
-Run ER-Echo-Setup.exe -> "Setup" tab -> enter the game path -> Install.
-Then click "Launch game" on the same tab (or accept "Launch the game now?"):
+Run ER-Echo-Setup.exe, enter the game path, and click "Set up ER Echo".
+Setup scans local saves for the selected edition into one companion archive.
+Click "Launch game" on the same tab:
   vanilla / ME2     -> mods\ER-Echo\launch-er-echo*.bat (tick "as administrator" if it crashes after ~10 s)
   Convergence / me3 -> me3\Windows\me3.exe launch -p .\me3\convergence*.me3 (Seamless Coop auto-detected)
 
-Missing loader? The Setup tab has "Get Mod Engine 2" / "Get me3" (official release pages) and a
-"Loader install steps..." dialog. No ME2/me3 files are bundled or redistributed.
+Vanilla Setup can download the official portable me3 if no loader is available.
+Advanced settings also links to both official loader releases.
 Vanilla + me3: pick "me3 (standalone)", point at me3.exe (auto-detected or Browse); the installer
 writes <Game>\er-echo.me3 and the Launch button runs `me3 launch -p .\er-echo.me3`.
+
+After exiting the game, open "Companion archives" to spend companions' runes, edit
+their loadouts, or switch archives. "Refresh appearance" updates the original
+character's appearance. "Scan into new archive" imports current save data again.
+Use "In-game candidate" to choose which companions appear in the game roster.
+Select one or more companions to remove them from the current archive.
 
   vanilla + Mod Engine 2 : ...\steamapps\common\ELDEN RING\Game
   Convergence 3.x        : ...\Convergence3\ConvergenceER
 
-The same program exports your characters ("Profiles" tab).
+Advanced settings also exposes the manual character export tab.
 onedir build: copy the whole folder, not just the exe.
 "@
 [IO.File]::WriteAllText($readme, $text, [Text.UTF8Encoding]::new($false))

@@ -7,9 +7,19 @@
 use fromsoftware_shared::FromStatic;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::{path::Path, sync::OnceLock};
 
 pub const MAX_SLOTS: usize = 3;
 const ROSTER_FILE: &str = "er_echo_roster.json";
+static ARCHIVE_ROSTER: OnceLock<String> = OnceLock::new();
+
+pub fn set_archive_file(path: &str) {
+    let _ = ARCHIVE_ROSTER.set(path.to_owned());
+}
+
+fn roster_file() -> &'static Path {
+    Path::new(ARCHIVE_ROSTER.get().map(String::as_str).unwrap_or(ROSTER_FILE))
+}
 
 /// 菜单 → DLL 的事件标志（ESD 只置位，DLL 读完立刻清零）。
 ///
@@ -141,7 +151,7 @@ fn normalize(mut r: Roster, profile_count: usize) -> Roster {
 /// 旧版本的 `er_echo_roster.json` 没有这个字段；这时应该用 ini 里的默认值，
 /// 而不是把 serde 的 `false` 当成玩家显式关掉了友伤。
 fn load_file_with_meta() -> Option<(Roster, bool)> {
-    let text = std::fs::read_to_string(ROSTER_FILE).ok()?;
+    let text = std::fs::read_to_string(roster_file()).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let has_field = value.get("friendly_fire").is_some();
     let roster = serde_json::from_value(value).ok()?;
@@ -156,9 +166,7 @@ pub fn save_file(r: &Roster) {
 
 fn write_file(r: &Roster) -> Result<(), String> {
     let text = serde_json::to_string_pretty(r).map_err(|err| err.to_string())?;
-    let tmp = "er_echo_roster.json.tmp";
-    std::fs::write(tmp, text).map_err(|err| format!("write {tmp}: {err}"))?;
-    std::fs::rename(tmp, ROSTER_FILE).map_err(|err| format!("replace {ROSTER_FILE}: {err}"))
+    crate::replace_json(roster_file(), &text)
 }
 
 /// 启动时初始化：有 `er_echo_roster.json` 就用它，否则按 ini 档案数生成默认值。

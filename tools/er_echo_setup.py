@@ -34,6 +34,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import io
 import json
 import os
 import pathlib
@@ -42,8 +44,11 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
+import urllib.request
+import zipfile
 from dataclasses import dataclass, field
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -139,6 +144,7 @@ class Target:
     me3: pathlib.Path | None = None
     profiles: list[pathlib.Path] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    archive: pathlib.Path | None = None
 
     @property
     def plugin_dir(self) -> pathlib.Path:
@@ -361,6 +367,9 @@ def find_me3_exe(root: pathlib.Path | None = None,
         list(os.environ.get("PATH", "").split(os.pathsep)) + _registry_path_dirs(), "me3.exe")
     if from_path is not None:
         cands.append(from_path)
+    portable = portable_me3_dir()
+    if all((portable / path).is_file() for path in PORTABLE_ME3_FILES):
+        cands.append(portable / "bin" / "me3.exe")
 
     seen: set[str] = set()
     for cand in cands:
@@ -374,6 +383,48 @@ def find_me3_exe(root: pathlib.Path | None = None,
         except OSError:
             continue
     return None
+
+
+PORTABLE_ME3_VERSION = "v0.13.0"
+PORTABLE_ME3_URL = ("https://github.com/garyttierney/me3/releases/download/"
+                    f"{PORTABLE_ME3_VERSION}/me3-windows-amd64.zip")
+PORTABLE_ME3_SHA256 = "a8b693c574106f20532ab1e8b58b2452f37370679b938a884fe75f87f9b68c2b"
+PORTABLE_ME3_FILES = ("LICENSE-APACHE", "LICENSE-MIT", "bin/me3_mod_host.dll",
+                      "bin/me3-launcher.exe", "bin/me3.exe")
+
+
+def portable_me3_dir() -> pathlib.Path:
+    base = pathlib.Path(os.environ.get("LOCALAPPDATA") or pathlib.Path.home())
+    return base / "ER-Echo" / "loaders" / f"me3-{PORTABLE_ME3_VERSION}"
+
+
+def install_portable_me3(log) -> pathlib.Path:
+    target = portable_me3_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    if not all((target / path).is_file() for path in PORTABLE_ME3_FILES):
+        log(tr("正在下载官方便携版 me3…", "Downloading the official portable me3…"))
+        try:
+            request = urllib.request.Request(PORTABLE_ME3_URL, headers={"User-Agent": "ER-Echo-Setup"})
+            with urllib.request.urlopen(request, timeout=25) as response:
+                content = response.read(10_000_000)
+            if hashlib.sha256(content).hexdigest() != PORTABLE_ME3_SHA256:
+                raise ValueError(tr("me3 下载校验失败。", "The me3 download failed verification."))
+            with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                for path in PORTABLE_ME3_FILES:
+                    destination = target / path
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as stream:
+                        temporary = pathlib.Path(stream.name)
+                        try:
+                            stream.write(archive.read(path))
+                            stream.close()
+                            temporary.replace(destination)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+        except (OSError, ValueError, KeyError, zipfile.BadZipFile) as exc:
+            raise ValueError(tr(f"无法配置 me3，请重试或在高级设置中选择本地加载器。\n{exc}",
+                                f"Could not set up me3. Retry or select a local loader in Advanced settings.\n{exc}")) from exc
+    return target / "bin" / "me3.exe"
 
 
 def _conv_root_of(p: pathlib.Path) -> pathlib.Path | None:
@@ -529,6 +580,8 @@ def loader_status(path: str | pathlib.Path, loader: str = "auto",
     if t.kind == KIND_ME3:
         out["mode"] = "me3"
         out["preferred"] = "me3"
+        if not out["me3"]:
+            out["missing"] = "me3"
         return out
 
     want = (loader or "auto").lower()
@@ -862,7 +915,8 @@ def apply_ini_language(ini: pathlib.Path, language: str, log=print) -> bool:
 
 def write_ini(ini: pathlib.Path, profiles: list[pathlib.Path], log,
               legacy: pathlib.Path | None = None,
-              language: str | None = None) -> None:
+              language: str | None = None,
+              archive_roster: pathlib.Path | None = None) -> None:
     value = ",".join(str(p.resolve()) for p in profiles) if profiles else ""
     if ini.is_file():
         text = ini.read_text(encoding="utf-8", errors="replace")
@@ -877,11 +931,25 @@ def write_ini(ini: pathlib.Path, profiles: list[pathlib.Path], log,
     else:
         text = INI_TEMPLATE.replace("{{PROFILES}}", value)
     text = _set_profiles(text, value)
+    if archive_roster is not None:
+        if any("," in str(path) for path in profiles):
+            raise ValueError(tr("档案路径不能含有逗号。", "Archive paths cannot contain commas."))
+        text = re.sub(r"(?m)^[ \t]*archive_roster[ \t]*=.*\n?", "", text)
+        setting = "archive_roster=" + str(archive_roster.resolve())
+        text, count = re.subn(r"(?m)^(\[clone\])[ \t]*$", lambda m:
+                              m[1] + "\n" + setting, text, count=1)
+        if not count:
+            text = text.rstrip() + "\n\n[clone]\n" + setting + "\n"
     # 语言：显式传了就以传进来的为准（安装器 GUI 的「游戏内菜单语言」），
     # 没传就保留 ini 里原来的值（沿用旧配置时尤其重要）。
     if language is not None:
         text = set_language(text, language)
-    _write_text(ini, text)
+    if archive_roster is None:
+        _write_text(ini, text)
+    else:
+        from profile_archives import atomic_write
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(ini, text)
     log(tr(f"[ok] 写入 {ini}：profiles={value or '(空)'}",
                f"[ok] wrote {ini}: profiles={value or '(empty)'}"))
     log(tr(f"[i] 菜单语言：{ini_language(ini) or '(默认)'}",
@@ -1001,10 +1069,7 @@ def install_me2(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
         log(tr("[!] 没找到 config_eldenring.toml（Mod Engine 2 没装？）",
                "[!] config_eldenring.toml not found (is Mod Engine 2 installed?)"))
 
-    profiles = _install_profiles(plugin / "profiles", save, log, relative_to=game,
-                                 table_dir=payload / "tables" / "vanilla")
-    write_ini(game / ME2_PLUGIN_DIR / "er_echo.ini", profiles, log,
-              legacy=game / "er_echo.ini", language=language)
+    profiles = _configure_profiles(t, save, payload, log, language)
     result["profiles"] = [str(p) for p in profiles]
     result["launch"] = str(plugin / "launch-er-echo.bat")
     return result
@@ -1039,10 +1104,7 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
     log(tr(f"[ok] 写入 {profile}", f"[ok] wrote {profile}"))
 
     # me3 自己会挂 package；不再改 ME2 的 config_eldenring.toml
-    profiles = _install_profiles(plugin / "profiles", save, log, relative_to=game,
-                                 table_dir=payload / "tables" / "vanilla")
-    write_ini(plugin / "er_echo.ini", profiles, log, legacy=game / "er_echo.ini",
-              language=language)
+    profiles = _configure_profiles(t, save, payload, log, language)
     write_loader_marker(plugin, "me3", exe)
     result["profiles"] = [str(p) for p in profiles]
     result["me3"] = str(exe) if exe is not None else None
@@ -1118,11 +1180,7 @@ def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
         result["changes"].append(f"{prof.name}: ER Echo")
         log(tr(f"[ok] 已改 {prof}", f"[ok] patched {prof}"))
 
-    profiles = _install_profiles(plugin / "profiles", save, log, relative_to=None,
-                                 table_dir=payload / "tables" / "convergence",
-                                 merge_existing=False)
-    write_ini(plugin / "er_echo.ini", profiles, log, legacy=conv / "er_echo.ini",
-              language=language)
+    profiles = _configure_profiles(t, save, payload, log, language)
     result["profiles"] = [str(p) for p in profiles]
     conv_me3 = find_me3_exe(conv)
     result["me3_path"] = str(conv_me3) if conv_me3 else None
@@ -1131,6 +1189,24 @@ def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
 
 
 # ---------------------------------------------------------------- 共用
+
+def _configure_profiles(target: Target, save: pathlib.Path | None, payload: pathlib.Path,
+                        log, language: str) -> list[pathlib.Path]:
+    import profile_archives as archives
+
+    edition = archives.edition(target)
+    if target.archive:
+        profiles = archives.profile_paths(target, target.archive, candidates_only=True)
+    else:
+        profiles = _install_profiles(target.plugin_dir / "profiles", save, log,
+                                     relative_to=target.game_dir,
+                                     table_dir=payload / "tables" / edition,
+                                     merge_existing=edition == "vanilla")
+    write_ini(target.ini_path, profiles, log, legacy=target.root / "er_echo.ini",
+              language=language,
+              archive_roster=target.archive.with_name("roster.json") if target.archive else None)
+    return profiles
+
 
 def _install_profiles(dirpath: pathlib.Path, save: pathlib.Path | None, log,
                       relative_to: pathlib.Path | None,
@@ -1720,7 +1796,8 @@ def launch(path: str | pathlib.Path, admin: bool = False, dry_run: bool = False,
 def install(path: str, save_override: str | None = None, log=print,
             force_kind: str | None = None, loader: str = "auto",
             me3_path: str | pathlib.Path | None = None,
-            language: str = DEFAULT_MENU_LANGUAGE) -> dict:
+            language: str = DEFAULT_MENU_LANGUAGE, managed: bool = False,
+            archive: pathlib.Path | None = None) -> dict:
     payload = payload_dir()
     for need in ("shared/er_echo.dll", "me2/config-er-echo.toml",
                  "me2/plugin/mod/script/096720_logic.luabnd.dcx",
@@ -1735,9 +1812,28 @@ def install(path: str, save_override: str | None = None, log=print,
     if t.kind == KIND_UNKNOWN:
         raise SystemExit(tr(f"无法识别目标：{path}\n{t.describe()}",
                         f"unrecognised target: {path}\n{t.describe()}"))
+    if (managed and t.kind == KIND_ME2 and loader in ("auto", "me3") and not me3_path
+            and not find_me3_exe(t.root, explicit=read_loader_marker(t.plugin_dir).get("me3_path"))
+            and (loader == "me3" or not (t.root / "modengine2_launcher.exe").is_file())):
+        me3_path = install_portable_me3(log)
+        loader = "me3"
 
-    save, why = pick_save(t.kind, save_override)
-    log(tr(f"[i] 存档：{save if save else '(无)'}  ({why})",
+    import profile_archives as archives
+
+    active = archives.active_archive(t)
+    t.archive = archive or active
+    if managed and not t.archive:
+        existing = archives.archive_list(t) if not t.ini_path.is_file() and not save_override else []
+        t.archive = existing[0] if existing else archives.create_archive(
+            t, tr("默认档案", "Default archive"),
+            pathlib.Path(save_override) if save_override else None, log=log,
+            migrate=not bool(save_override))
+    if t.archive:
+        archives.profile_paths(t, t.archive)
+        save, why = None, ""
+    else:
+        save, why = pick_save(t.kind, save_override)
+        log(tr(f"[i] 存档：{save if save else '(无)'}  ({why})",
                f"[i] save: {save if save else '(none)'}  ({why})"))
 
     if t.kind == KIND_ME2:
@@ -1778,6 +1874,7 @@ def install(path: str, save_override: str | None = None, log=print,
     res["menu_language"] = ini_language(t.ini_path) or normalize_menu_language(language)
     res["save"] = str(save) if save else None
     res["save_note"] = why
+    res["archive"] = str(t.archive) if t.archive else None
     log(tr("[done] 安装完成", "[done] install finished"))
     return res
 
@@ -1920,6 +2017,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set-language", nargs=2, metavar=("INI", "LANG"),
                     help="只改现有 er_echo.ini 的 [i18n] language=（不重装）")
     ap.add_argument("--force-kind", choices=[KIND_ME2, KIND_ME3])
+    ap.add_argument("--archive", action="store_true", help="Use the managed Setup archive workflow")
     ap.add_argument("--selftest", metavar="OUT")
     args = ap.parse_args(argv)
 
@@ -1948,7 +2046,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.install:
         res = install(args.install, args.save, log=print, force_kind=args.force_kind,
                       loader=args.loader, me3_path=args.me3,
-                      language=args.menu_language)
+                      language=args.menu_language, managed=args.archive)
         print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
     if args.uninstall:

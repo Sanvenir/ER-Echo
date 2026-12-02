@@ -270,7 +270,7 @@ def all_entries():
                 yield name, e
 
 
-def decompress_dcx(data: bytes) -> bytes:
+def decompress_dcx(data: bytes, game_dir=None) -> bytes:
     if data[:4] != b"DCX\0":
         return data
     # Common header: 4 sig, 4 unk, 4 header_size (BE), 12 unk
@@ -290,7 +290,7 @@ def decompress_dcx(data: bytes) -> bytes:
     if kind == b"DFLT":
         out = zlib.decompress(body)
     elif kind == b"KRAK":
-        out = oodle_decompress(body, uncompressed)
+        out = oodle_decompress(body, uncompressed, game_dir)
     else:
         raise ValueError(f"unsupported DCX compression {kind!r}")
     if len(out) != uncompressed:
@@ -298,8 +298,8 @@ def decompress_dcx(data: bytes) -> bytes:
     return out
 
 
-def oodle_decompress(data: bytes, raw_size: int) -> bytes:
-    dll_path = os.path.join(GAME_DIR, "oo2core_6_win64.dll")
+def oodle_decompress(data: bytes, raw_size: int, game_dir=None) -> bytes:
+    dll_path = os.path.join(game_dir or GAME_DIR, "oo2core_6_win64.dll")
     if not os.path.exists(dll_path):
         raise FileNotFoundError(dll_path)
     oodle = ctypes.WinDLL(dll_path)
@@ -328,8 +328,8 @@ def oodle_decompress(data: bytes, raw_size: int) -> bytes:
     return out.raw
 
 
-def read_entry(archive_name: str, entry: Entry) -> bytes:
-    bdt = os.path.join(GAME_DIR, archive_name + ".bdt")
+def read_entry(archive_name: str, entry: Entry, game_dir=None) -> bytes:
+    bdt = os.path.join(game_dir or GAME_DIR, archive_name + ".bdt")
     with open(bdt, "rb") as f:
         f.seek(entry.offset)
         raw = bytearray(f.read(entry.padded if entry.size == 0 else entry.size))

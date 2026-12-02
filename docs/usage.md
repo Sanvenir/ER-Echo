@@ -3,12 +3,24 @@
 > 目标：把**你另一个存档里的角色**召唤成同伴。外观/装备/等级来自那个存档，
 > 战斗用游戏原生 AI，跟随用骨灰原生跟随，玩家自己**完全不变**。
 
-## 0. 前置
+## 从 Setup 开始
+
+1. 打开 `ER-Echo-Setup.exe`，选择原版的 `ELDEN RING\Game` 或法魂版的 `ConvergenceER` 目录。
+2. 点击「一键配置」。Setup 扫描该版本的本地存档，把角色导入同一个队友档案，然后配置模组与加载器。原版缺少可用加载器时会下载官方便携版 me3。需要扫描其它位置时，可以在「高级设置」选择额外的存档文件或目录。
+3. 点击「启动游戏」。之后可直接从 Setup 启动同一个安装。
+
+退出游戏后打开「队友档案」，即可花费队友自己的卢恩加点，从已收录的物品里更换武器、防具、护符和法术。在游戏中实际出战的队友会记录玩家新获得的卢恩和装备。每个档案都有自己的角色、成长和出战名单，原版和法魂版分别保存。切换后，下次启动会用选中的整套档案。
+
+在「游戏候选」栏勾选要带进游戏的队友。下次进入游戏时，赐福菜单只会列出已勾选的队友。取消勾选后仍可在 Setup 编辑该队友。选择一名或多名队友后，可以用「删除所选队友」将他们从当前档案移除。
+
+「仅刷新外观」按导入时的存档、槽位和角色名更新捏脸与体型。要添加新角色，或重新导入玩家当前的等级、属性和穿戴装备，请用「新建并扫描存档」。档案默认保存在 `%LOCALAPPDATA%\ER-Echo\archives`。默认目录不可写时，Setup 会依次尝试 `%APPDATA%\ER-Echo\archives` 和游戏目录里的 `ER-Echo-data\archives`。
+
+## 0. 手动安装前置
 
 - 正版 1.17.2 + ModEngine2（`launchmod_eldenring.bat` 启动，EAC 关闭、离线）；
   用 `ER-Echo-Setup.exe` 装的话，同一页的「一键启动游戏」会按目标和加载器自动选对启动器
-  （原版 + ME2 → `mods\ER-Echo\launch-er-echo*.bat`；原版 + me3 → `er-echo.me3`；
-  Convergence → me3 + `convergence*.me3`），安装完成时也会问「现在启动游戏？」
+  （原版 + ME2 → `mods\ER-Echo\launch-er-echo*.bat`，原版 + me3 → `er-echo.me3`，
+  Convergence → me3 + `convergence*.me3`）
 - 游戏根目录有：`er_echo.dll`、`er_echo.ini`、`config_eldenring.toml`（`external_dlls=["er_echo.dll"]`）
 - Python 3（只有导出/调试脚本需要；日常使用**不需要**开着 Python）
 - 从零安装 / 换到另一台机器 / 自检：[INSTALL.md](INSTALL.md)（`er-echo\tools\doctor.ps1` 一键预检）
@@ -37,7 +49,7 @@ python tools\dump_to_profile.py "..\er_echo_profile.json" -o tools\profile.slot2
 
 ```powershell
 # 图形界面（推荐给不想记参数的人）：
-#   双击 build 出来的 dist\tools\ER-Echo-Setup\ER-Echo-Setup.exe →「导出 / Export」页
+#   双击 build 出来的 dist\tools\ER-Echo-Setup\ER-Echo-Setup.exe →「高级设置」→「角色导出」
 #   （onedir 版，整个文件夹一起拷；支持中文/English，导出后可直接写入 er_echo.ini）
 # 或从源码跑： python tools\profile_export_gui.py
 ```

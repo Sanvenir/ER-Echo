@@ -4,6 +4,7 @@
 //! 注意：`ChrAsm.equipment_param_ids` 是 22 个 i32 槽，顺序与存档 PGD+0x58 表一致。
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const SLOT_COUNT: usize = 22;
 pub const FACE_SIZE: usize = 0x12F;
@@ -31,6 +32,13 @@ pub struct Profile {
     /// 存档里引擎算好的 HP/FP/耐力上限（离线导出时直接抄，不用按属性表重算）
     #[serde(default)]
     pub pools: Option<Pools>,
+    /// Vigor, mind and endurance that correspond to the saved pool values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_stats: Option<[u32; 3]>,
+    #[serde(default)]
+    pub runes: u64,
+    #[serde(default)]
+    pub owned: BTreeMap<String, BTreeSet<i32>>,
     #[serde(default)]
     pub resistances: Option<Vec<u32>>,
     /// 记忆法术 14 槽（`Magic` param id，`-1`/缺省 = 空槽）。
@@ -39,6 +47,8 @@ pub struct Profile {
     /// `EquipGameData.equip_magic_data` 里，不注入就是空手砍人（见 log §16）。
     #[serde(default)]
     pub magic: Vec<i32>,
+    #[serde(default)]
+    pub manual_magic: bool,
     /// 已解锁的记忆槽数量（缺省 = 按非空槽数自动给）
     #[serde(default)]
     pub unlocked_magic_slots: u8,
@@ -51,6 +61,8 @@ pub struct Profile {
     /// 装备表的原始 i32（未掩码），仅留档，注入只用 equipment_param_ids
     #[serde(default)]
     pub equipment_raw: Option<Vec<i32>>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// 三围池上限。存档 PGD 里存的就是最终的「当前/上限」，比按属性重算靠谱。
@@ -302,11 +314,16 @@ mod tests {
                 fp: 95,
                 stamina: 100,
             }),
+            pool_stats: None,
+            runes: 0,
+            owned: Default::default(),
             resistances: None,
             magic: Vec::new(),
+            manual_magic: false,
             unlocked_magic_slots: 0,
             ai: None,
             equipment_raw: None,
+            extra: Default::default(),
         }
     }
 
