@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-  打 Nexus Mods 发布包（主文件 + 可选 ESD fallback），和 dist 里的「完整安装包」区分。
+  生成 Nexus 和 GitHub 共用的三个发布 ZIP 及校验清单。
 
 .DESCRIPTION
   和 package_release.ps1 的区别：
@@ -15,17 +15,18 @@
     * 另外打一个可选的 root 菜单 ESD fallback 包。
 
 .PARAMETER Version
-  版本号，默认 0.2.1（要和 Cargo.toml / Nexus 页面一致）。
+  版本号，默认 0.3.0（要和 Cargo.toml / Nexus 页面一致）。
 
 .PARAMETER SkipBuild
   不重新编译，直接用 mod\target\release\er_echo.dll。
 
 .PARAMETER OutDir
-  输出目录，默认 er-echo\dist\nexus。
+  输出目录，默认 dist\nexus\<Version>。
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.2.1',
+    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [string]$Version = '0.3.0',
     [switch]$SkipBuild,
     [string]$OutDir
 )
@@ -34,12 +35,14 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot          # er-echo/
 . (Join-Path $PSScriptRoot 'gamedir.ps1')
 $game = Get-ErEchoGameDir   # 源码已搬出游戏目录，统一走探测（见 gamedir.ps1）
-if (-not $OutDir) { $OutDir = Join-Path $repo 'dist\nexus' }
+if (-not $OutDir) { $OutDir = Join-Path $repo "dist\nexus\$Version" }
+$stageRoot = Join-Path $repo "build\nexus-stage\$Version"
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$mainDir = Join-Path $OutDir ("ER-Echo-" + $Version)
-$fallbackDir = Join-Path $OutDir ("ER-Echo-" + $Version + "-ESD-fallback")
-$mainZip = $mainDir + '.zip'
-$fallbackZip = $fallbackDir + '.zip'
+$mainDir = Join-Path $stageRoot "ER-Echo-$Version"
+$fallbackDir = Join-Path $stageRoot "ER-Echo-$Version-ESD-fallback"
+$mainZip = Join-Path $OutDir "ER-Echo-$Version.zip"
+$fallbackZip = Join-Path $OutDir "ER-Echo-$Version-ESD-fallback.zip"
 
 function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
 
@@ -69,7 +72,7 @@ function Copy-Tree([string]$SourceDir, [string]$DestDir, [string[]]$Exclude = @(
 function Reset-Dir([string]$Path, [string]$Root) {
     if (Test-Path -LiteralPath $Path) {
         $full = [IO.Path]::GetFullPath($Path)
-        $rootFull = [IO.Path]::GetFullPath($Root)
+        $rootFull = [IO.Path]::GetFullPath($Root).TrimEnd('\') + '\'
         if (-not $full.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) {
             throw "拒绝删除不在输出目录里的路径: $full"
         }
@@ -102,7 +105,7 @@ function Compress-Dir([string]$Dir, [string]$Zip) {
 $builtDll = Join-Path $repo 'mod\target\release\er_echo.dll'
 if (-not $SkipBuild) {
     Say '[1/5] cargo build --release ...' 'Cyan'
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'mod\build.ps1')
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'mod\build.ps1') -BuildOnly
     if ($LASTEXITCODE -ne 0) { throw "构建失败（exit $LASTEXITCODE）" }
 }
 if (-not (Test-Path -LiteralPath $builtDll)) { throw "找不到 $builtDll" }
@@ -110,7 +113,7 @@ $dllHash = (Get-FileHash -LiteralPath $builtDll -Algorithm SHA256).Hash
 
 # ---------------------------------------------------------------- 1) 主包
 Say '[2/5] 主文件（不含游戏文件 / ME2 配置）...' 'Cyan'
-Reset-Dir $mainDir $OutDir
+Reset-Dir $mainDir $stageRoot
 Copy-One $builtDll $mainDir
 Copy-One (Join-Path $repo "docs\RELEASE-NOTES-$Version.md") $mainDir
 # 启动器：优先用仓库里的模板（发布包可复现，不依赖作者本机游戏目录的改动）
@@ -168,7 +171,7 @@ Copy-One (Join-Path $repo 'install\profiles\builtin_sanvenir.json') (Join-Path $
 $toolExclude = @(
     'live_*.ps1', 'restart_and_test*.ps1', 'restart_and_probe.ps1', 'restart_with_new_dll.ps1',
     '_probe_magic*.py', 'analyze_dump.py', 'profile.*.json', '_inspect_regulation.mjs',
-    'package_release.ps1', 'package_nexus.ps1', 'package_payload.ps1', 'package_plugin.ps1', 'build_all.ps1', 'publish_github_release.ps1',
+    'package_release.ps1', 'package_nexus.ps1', 'package_payload.ps1', 'package_plugin.ps1', 'build_all.ps1', 'publish_github_release.ps1', 'verify_release.py',
     'from_save', 'from_save_account', '__pycache__', '*.pyc',
     # 开发/自动化脚本：不随发布包分发（换 DLL、模拟按键、抓图、ESD 构建、打包脚本）。
     # 一部分是杀毒启发式的典型目标（keybd_event / 退出后替换 DLL），发布包里不需要它们；
@@ -189,7 +192,7 @@ foreach ($doc in @('INSTALL.md', 'INSTALL.en.md', 'i18n.md', 'usage.md')) {
 }
 
 $readme = @'
-ER Echo 0.2.1  (Nexus release)
+ER Echo 0.3.0  (Nexus release)
 ================================
 
 Summon characters from your own save files as Spirit Ash companions.
@@ -264,14 +267,14 @@ $readme = $readme -replace '(?m)^ER Echo \d+\.\d+\.\d+', ("ER Echo " + $Version)
 
 # ---------------------------------------------------------------- 2) 可选 ESD fallback
 Say '[3/5] 可选 ESD fallback 包 ...' 'Cyan'
-Reset-Dir $fallbackDir $OutDir
+Reset-Dir $fallbackDir $stageRoot
 Copy-One (Join-Path $repo 'ui\out_rootmenu\m00_00_00_00.talkesdbnd.dcx') (Join-Path $fallbackDir 'mod\script\talk')
 Copy-One (Join-Path $repo 'ui\out_vanilla\m00_00_00_00.talkesdbnd.dcx') (Join-Path $fallbackDir 'er-echo\ui\out_vanilla')
 Copy-One (Join-Path $repo 'ui\out_rootmenu\m00_00_00_00.talkesdbnd.dcx') (Join-Path $fallbackDir 'er-echo\ui\out_rootmenu')
 Copy-One (Join-Path $repo 'tools\switch_menu_mode.ps1') (Join-Path $fallbackDir 'er-echo\tools')
 
 $fbReadme = @'
-ER Echo 0.2.1 - root menu ESD fallback (OPTIONAL)
+ER Echo 0.3.0 - root menu ESD fallback (OPTIONAL)
 =================================================
 
 You only need this if the runtime-injected "Comrades" entry does not appear in the
@@ -310,24 +313,16 @@ $fbReadme = $fbReadme -replace '(?m)^ER Echo \d+\.\d+\.\d+', ("ER Echo " + $Vers
 [IO.File]::WriteAllText((Join-Path $fallbackDir 'README.txt'), $fbReadme, [Text.UTF8Encoding]::new($false))
 
 # ---------------------------------------------------------------- 2.5) Setup 安装器（Nexus 主文件）
-# 由 tools\build_gui_exe.ps1 生成；这里只负责把 onedir 重新压成条目名用 "/" 的 zip，
-# 避免 PyInstaller/Compress-Archive 生成反斜杠条目。
-$setupDir = Join-Path $repo 'dist\tools\ER-Echo-Setup'
-$setupZip = Join-Path $OutDir ("ER-Echo-Setup-" + $Version + ".zip")
-if (Test-Path -LiteralPath $setupDir) {
-    $setupExe = Get-Item -LiteralPath (Join-Path $setupDir 'ER-Echo-Setup.exe')
-    $embeddedDll = Join-Path $setupDir '_internal\payload\shared\er_echo.dll'
-    if ($setupExe.VersionInfo.ProductVersion -ne $Version -or
-        (Get-FileHash -LiteralPath $embeddedDll).Hash -ne $dllHash) {
-        throw 'Setup version or embedded DLL mismatch. Rebuild the installer.'
-    }
-    Say '[2.5/5] Setup 安装器（Nexus 主文件）...' 'Cyan'
-    Compress-Dir $setupDir $setupZip
-    $mb = [Math]::Round((Get-Item -LiteralPath $setupZip).Length / 1MB, 2)
-    Say ("[ok] {0} ({1} MB)" -f $setupZip, $mb) 'Green'
-} else {
-    throw 'Missing Setup. Run tools\build_gui_exe.ps1 first.'
+$setupZip = Join-Path $OutDir "ER-Echo-Setup-$Version.zip"
+$builtSetupZip = Join-Path $repo "dist\tools\ER-Echo-Setup-$Version.zip"
+if (-not (Test-Path -LiteralPath $builtSetupZip -PathType Leaf)) {
+    throw 'Missing Setup ZIP. Run tools\build_gui_exe.ps1 first.'
 }
+$setupExe = Get-Item -LiteralPath (Join-Path $repo 'dist\tools\ER-Echo-Setup\ER-Echo-Setup.exe')
+if ($setupExe.VersionInfo.ProductVersion -ne $Version) {
+    throw 'Setup version mismatch. Rebuild the installer.'
+}
+Copy-Item -LiteralPath $builtSetupZip -Destination $setupZip -Force
 
 # ---------------------------------------------------------------- 3) 收尾：BOM + 脱敏
 Say '[4/5] 规范化脚本编码 / 脱敏 ...' 'Cyan'
@@ -358,6 +353,9 @@ foreach ($pair in @(@($mainDir, $mainZip), @($fallbackDir, $fallbackZip))) {
     Say ("[ok] {0} ({1} MB)" -f $zip, $mb) 'Green'
 }
 
+& python (Join-Path $PSScriptRoot 'verify_release.py') $OutDir $Version
+if ($LASTEXITCODE -ne 0) { throw 'Release ZIP verification failed.' }
+
 $mainFiles = @(Get-ChildItem -LiteralPath $mainDir -Recurse -File).Count
 Say ''
 Say ("主包(手动): {0}  ({1} 个文件)" -f $mainDir, $mainFiles)
@@ -367,8 +365,8 @@ Say ("DLL SHA256: {0}" -f $dllHash)
 
 # ---------------------------------------------------------------- 5) 校验清单
 # 让发布材料能对上「实际传上去的那个文件」：把三个 zip 的 SHA256 / 大小写成文本，
-# 每次打包自动更新 nexus\release-checksums.txt。
-$sumFile = Join-Path $repo 'nexus\release-checksums.txt'
+# 发布目录保留本版本的清单，仓库中的副本便于在源码页上核对。
+$sumFile = Join-Path $OutDir 'release-checksums.txt'
 $lines = @()
 $lines += ("ER Echo " + $Version + " - Nexus release artifacts")
 $lines += ("generated " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
@@ -376,12 +374,12 @@ $lines += ''
 $lines += ("er_echo.dll  {0} bytes  SHA256 {1}" -f (Get-Item -LiteralPath $builtDll).Length, $dllHash)
 $lines += ''
 foreach ($z in @($setupZip, $mainZip, $fallbackZip)) {
-    if (-not (Test-Path -LiteralPath $z)) { continue }
     $h = (Get-FileHash -LiteralPath $z -Algorithm SHA256).Hash
     $len = (Get-Item -LiteralPath $z).Length
     $lines += ("{0}  {1} bytes  SHA256 {2}" -f (Split-Path -Leaf $z), $len, $h)
 }
 [IO.File]::WriteAllText($sumFile, (($lines -join "`r`n") + "`r`n"), [Text.UTF8Encoding]::new($false))
+Copy-Item -LiteralPath $sumFile -Destination (Join-Path $repo 'nexus\release-checksums.txt') -Force
 Say ("[ok] 校验清单: {0}" -f $sumFile) 'Green'
 
 Say '下一步：按 nexus\checklist.md 上传；游戏内素材见 nexus\shotlist.md。'

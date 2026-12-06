@@ -5,8 +5,9 @@
 //! - 断线自动重连；重连期间沿用 last-known-good 权重。
 
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -93,7 +94,7 @@ pub struct Mailbox {
     pub seq: AtomicU64,
     pub strategy: Mutex<Option<String>>,
     pub commands: Mutex<Vec<Command>>,
-    writer: Mutex<Option<TcpStream>>,
+    writer: Mutex<Option<SyncSender<String>>>,
     pub connected: std::sync::atomic::AtomicBool,
 }
 
@@ -132,11 +133,25 @@ pub fn start(addr: String, token: String) {
                     Ok(w) => w,
                     Err(_) => continue,
                 };
+                if writer.set_write_timeout(Some(Duration::from_millis(250))).is_err() {
+                    continue;
+                }
                 if send_raw(&mut writer, &hello(&token)).is_err() {
                     continue;
                 }
+                let (tx, rx) = mpsc::sync_channel::<String>(64);
+                std::thread::spawn(move || {
+                    while let Ok(line) = rx.recv() {
+                        if send_raw(&mut writer, &line).is_err() {
+                            // A timed-out write may have sent half a line.
+                            // Reconnect with a fresh NDJSON stream.
+                            let _ = writer.shutdown(Shutdown::Both);
+                            break;
+                        }
+                    }
+                });
                 if let Ok(mut guard) = mailbox().writer.lock() {
-                    *guard = Some(writer);
+                    *guard = Some(tx);
                 }
                 mailbox().connected.store(true, Ordering::Release);
                 log::info!("ipc connected to {addr}");
@@ -187,7 +202,7 @@ fn handle_line(line: &str, token: &str) {
     match msg.kind.as_str() {
         "hello" => {
             let pid = std::process::id();
-            send_raw_global(&format!(
+            send_raw_global(format!(
                 "{{\"v\":1,\"type\":\"welcome\",\"token\":\"{token}\",\"pid\":{pid},\"version\":\"2.7.2.0\"}}\n"
             ));
         }
@@ -229,19 +244,15 @@ fn handle_line(line: &str, token: &str) {
                 }
             }
         }
-        "ping" => send_raw_global(&format!("{{\"v\":1,\"type\":\"pong\",\"token\":\"{token}\"}}\n")),
+        "ping" => send_raw_global(format!("{{\"v\":1,\"type\":\"pong\",\"token\":\"{token}\"}}\n")),
         _ => {}
     }
 }
 
 /// 游戏主线程调用：发一条 state（非阻塞写；失败就丢）。
-pub fn send_state(json: &str) {
-    let line = format!("{json}\n");
-    if let Ok(mut guard) = mailbox().writer.lock() {
-        if let Some(stream) = guard.as_mut() {
-            let _ = stream.write_all(line.as_bytes());
-        }
-    }
+pub fn send_state(mut json: String) {
+    json.push('\n');
+    send_raw_global(json);
 }
 
 /// 命令回执。
@@ -250,7 +261,7 @@ pub fn send_ack(cmd: &str, ok: bool, detail: &str) {
     let line = format!(
         "{{\"v\":1,\"type\":\"ack\",\"cmd\":\"{cmd}\",\"ok\":{ok},\"detail\":\"{detail}\"}}\n"
     );
-    send_raw_global(&line);
+    send_raw_global(line);
 }
 
 pub fn take_commands() -> Vec<Command> {
@@ -276,10 +287,10 @@ fn send_raw(stream: &mut TcpStream, line: &str) -> std::io::Result<()> {
     stream.write_all(line.as_bytes())
 }
 
-fn send_raw_global(line: &str) {
-    if let Ok(mut guard) = mailbox().writer.lock() {
-        if let Some(stream) = guard.as_mut() {
-            let _ = stream.write_all(line.as_bytes());
+fn send_raw_global(line: String) {
+    if let Ok(guard) = mailbox().writer.try_lock() {
+        if let Some(writer) = guard.as_ref() {
+            let _ = writer.try_send(line);
         }
     }
 }

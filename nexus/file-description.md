@@ -1,26 +1,26 @@
-## ER Echo 0.2.0 — installer (main file)
+## ER Echo 0.3.0 — installer (main file)
 
 One-click installer for **ER Echo**, the companion mod that summons characters from your own save
 files as Spirit Ash allies. Requires **ELDEN RING 1.17.2** and a mod loader: **Mod Engine 2**
 (tested with 2.1.0) or **me3** (standalone, or bundled with The Convergence 3.x). Offline only.
 
+Version 0.3.0 adds companion archives and fixes recurring stutter from auto-loot.
+Use Setup to choose in-game candidates, level up companions, or edit owned gear and spells.
+
 ### Install
 
 1. Back up `%APPDATA%\EldenRing\<your SteamID>\ER0000.sl2`.
-2. Install a loader (`Mod Engine 2` into `...\ELDEN RING\Game`, or `me3` for vanilla /
-   Convergence). The installer links to the official pages if one is missing — no loader files
-   are bundled.
+2. Use Mod Engine 2 or me3 for vanilla, or the me3 bundled with The Convergence. Setup can download official portable me3 when vanilla has no compatible loader.
 3. Extract this archive anywhere and run **`ER-Echo-Setup.exe`**.
 4. Set the game path — `...\ELDEN RING\Game` for vanilla, or
-   `...\Convergence3\ConvergenceER` for Convergence/me3 — pick the loader and click **Install**.
+   `...\Convergence3\ConvergenceER` for Convergence/me3 — pick the loader and click **Set up ER Echo**.
 
 The installer:
 
 - copies `mods\ER-Echo\` (DLL, generated `er_echo.ini`, talk ESD, tools, docs, licences) and its own
   `config-er-echo.toml`; it **adds** the er-echo entries to your `config_eldenring.toml` after a `.bak`
   backup — it never replaces the file. For me3 it appends to the `.me3` profile instead;
-- exports that save's character(s) and writes `profiles=` in `er_echo.ini` (built-in Sanvenir stays at
-  the end of the list);
+- scans matching saves to create the initial companion archive and writes the selected in-game companions to `er_echo.ini`;
 - backs up the config files it edits (`.bak-er-echo-*`); copied mod files are replaced in place;
   **Uninstall** is in the same window;
 - detects whether a loader is installed: if not, it offers to open the official
@@ -71,10 +71,4 @@ unzip it into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_d
 - A game update breaks the mod until it is rebuilt for the new version.
 - Other mods that rewrite the same `BuddyParam` / `NpcParam` / `NpcThinkParam` rows, or the same talk
   ESD, may conflict.
-- The installer is **unsigned**, so some heuristic engines (Elastic on VirusTotal in particular) may
-  flag it. It is a PyInstaller bundle: no persistence, no outbound network, writes only into the game
-  folder you pick, and has an Uninstall button. Source, build scripts and the SHA-256 of every release
-  file are public: <https://github.com/Sanvenir/ER-Echo>. Use the manual archive if you prefer not to
-  run an .exe.
-- Mirror: the same archives + `release-checksums.txt` are on
-  [GitHub Releases](https://github.com/Sanvenir/ER-Echo/releases/latest).
+- Setup is an unsigned PyInstaller bundle. It can contact GitHub to retrieve official portable me3 when vanilla has no compatible loader. For file status, check the Nexus **Files** tab. [Source code and build instructions](https://github.com/Sanvenir/ER-Echo).

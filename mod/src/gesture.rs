@@ -12,6 +12,7 @@ use crate::companion_command::{self, grounded, living};
 
 const POINTS_FORWARDS: i32 = 20;
 const BECKON: i32 = 23;
+const COMMAND_REPEAT_GAP: u64 = 18;
 // Vanilla 1.17.2 actor-local effect with infinite duration and deleteCriteriaDamage=1.
 // The game removes it on a hit even if poise absorbs the normal reaction.
 const HIT_WATCH: i32 = 14010;
@@ -66,6 +67,7 @@ impl Gesture {
 #[derive(Default)]
 struct PlayerInput {
     pressed: Option<i32>,
+    last_command_input: Option<(i32, u64)>,
     pending: Option<(i32, u64)>,
     last_clip: Option<(i32, f32)>,
     entered_at: Option<u64>,
@@ -84,7 +86,14 @@ impl PlayerInput {
             if let Some(id) = pressed {
                 self.pending = None;
                 if matches!(id, POINTS_FORWARDS | BECKON) {
-                    return Some(id);
+                    // Holding confirm in the gesture panel can emit another edge
+                    // every few frames. Each edge extends the same-command burst.
+                    let repeat = self.last_command_input.replace((id, frame)).is_some_and(
+                        |(previous, at)| {
+                            previous == id && frame.saturating_sub(at) < COMMAND_REPEAT_GAP
+                        },
+                    );
+                    return (!repeat).then_some(id);
                 }
                 self.pending = Some((id, frame));
             }
@@ -241,7 +250,13 @@ fn request(
     from_player: bool,
 ) -> Result<usize, String> {
     if matches!(id, POINTS_FORWARDS | BECKON) {
-        let count = companion_command::issue(world, id == BECKON, frame)?;
+        let source = if from_player { "player_gesture" } else { "ipc_test" };
+        let count = companion_command::issue(world, id == BECKON, frame, source)
+            .inspect_err(|reason| {
+                if id == BECKON {
+                    log::warn!("recall: id={frame} frame={frame} event=rejected source={source} reason={reason}");
+                }
+            })?;
         interrupt(st);
         return Ok(count);
     }
@@ -426,7 +441,11 @@ fn available() -> bool {
 
 pub(crate) fn tick() {
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let frame = crate::FRAME.load(Ordering::Relaxed);
     if crate::world_transition() {
+        if !st.reset_pending {
+            companion_command::world_transition(frame);
+        }
         st.reset_pending = true;
         return;
     }
@@ -439,13 +458,12 @@ pub(crate) fn tick() {
                 actor.disarm(chr);
             }
         }
-        companion_command::reset();
+        companion_command::reset(world, frame);
         *st = State::default();
         if !available() {
             return;
         }
     }
-    let frame = crate::FRAME.load(Ordering::Relaxed);
     companion_command::tick(world, frame);
     if let Some(player) = world.main_player.as_ref().filter(|_| ENABLED.load(Ordering::Acquire)) {
         let chr = &player.chr_ins;
@@ -574,6 +592,18 @@ mod tests {
             input.poll(Some(POINTS_FORWARDS), None, 4),
             Some(POINTS_FORWARDS)
         );
+    }
+    #[test]
+    fn repeated_menu_edges_do_not_restart_the_same_order() {
+        let mut input = PlayerInput::default();
+        assert_eq!(input.poll(Some(POINTS_FORWARDS), None, 1), Some(POINTS_FORWARDS));
+        for frame in [11, 21, 31] {
+            assert_eq!(input.poll(None, None, frame - 1), None);
+            assert_eq!(input.poll(Some(POINTS_FORWARDS), None, frame), None);
+        }
+        assert_eq!(input.poll(Some(BECKON), None, 32), Some(BECKON));
+        assert_eq!(input.poll(None, None, 33), None);
+        assert_eq!(input.poll(Some(BECKON), None, 52), Some(BECKON));
     }
     #[test]
     fn sustained_pose_waits_for_the_player_and_finishes_its_outro() {

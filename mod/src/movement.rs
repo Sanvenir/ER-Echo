@@ -9,7 +9,10 @@ use crate::spirit;
 
 static MENU_STOP: AtomicBool = AtomicBool::new(true);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static INVENTORY_OPEN: AtomicBool = AtomicBool::new(false);
 const AUTONOMY_MENU: u32 = 6751;
+const START_UI: usize = 28;
+const INVENTORY_UI: [usize; 2] = [31, 32];
 
 #[derive(Default)]
 struct State {
@@ -22,7 +25,7 @@ static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::defaul
 
 pub(crate) fn configure(menu_stop: bool) {
     MENU_STOP.store(menu_stop, Ordering::Release);
-    log::info!("movement: stop in Start menu={menu_stop}");
+    log::info!("movement: stop in inventory={menu_stop}");
 }
 
 pub(crate) fn menu_open() -> bool {
@@ -44,19 +47,19 @@ fn item_menu_selected() -> bool {
             .is_some()
 }
 
-fn start_menu_open() -> bool {
-    let Ok(menu) = (unsafe { CSMenuManImp::instance_mut() }) else {
-        return false;
+fn menu_visibility() -> (bool, bool) {
+    let Ok(menu) = (unsafe { CSMenuManImp::instance() }) else {
+        return (false, false);
     };
-    // 原版实测：28 是 Start 根菜单，31/32 是置物包等子菜单。
-    [28, 31, 32].into_iter().any(|id| menu.ui_states[id].visible())
+    let inventory = INVENTORY_UI.into_iter().any(|id| menu.ui_states[id].visible());
+    (menu.ui_states[START_UI].visible() || inventory, inventory)
 }
 
 fn key(chr: &eldenring::cs::ChrIns) -> usize {
     chr as *const eldenring::cs::ChrIns as usize
 }
 
-fn restore(world: Option<&mut WorldChrMan>) {
+fn restore(world: Option<&mut WorldChrMan>, reason: &str) {
     let Ok(mut st) = STATE.lock() else {
         return;
     };
@@ -73,28 +76,29 @@ fn restore(world: Option<&mut WorldChrMan>) {
     }
     st.frozen.clear();
     if st.active {
-        log::info!("movement: Start menu closed; companion movement restored");
+        log::info!("movement: {reason}; companion movement restored");
     }
     st.active = false;
 }
 
 pub(crate) fn tick() {
-    let menu_open = start_menu_open();
+    let (menu_open, inventory_open) = menu_visibility();
     MENU_OPEN.store(menu_open, Ordering::Release);
+    INVENTORY_OPEN.store(inventory_open, Ordering::Release);
     if let Ok(flags) = unsafe { CSEventFlagMan::instance_mut() } {
         flags.virtual_memory_flag.set_flag(AUTONOMY_MENU, menu_open);
     }
     if !MENU_STOP.load(Ordering::Acquire)
-        || !menu_open
+        || !inventory_open
         || crate::SAFE_MODE.load(Ordering::Acquire)
         || crate::world_busy()
     {
-        restore(unsafe { WorldChrMan::instance_mut() }.ok());
+        restore(unsafe { WorldChrMan::instance_mut() }.ok(), "inventory movement lock ended");
         return;
     }
 
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
-        restore(None);
+        restore(None, "world unavailable");
         return;
     };
     let Ok(mut st) = STATE.lock() else {
@@ -118,7 +122,7 @@ pub(crate) fn tick() {
     st.frozen.retain(|id, _| present.contains(id));
     if !st.active {
         log::info!(
-            "movement: Start menu opened; movement stopped on {} companion(s)",
+            "movement: inventory opened; movement stopped on {} companion(s)",
             st.frozen.len()
         );
     }
@@ -149,6 +153,7 @@ pub(crate) fn status() -> serde_json::Value {
     serde_json::json!({
         "enabled": MENU_STOP.load(Ordering::Acquire),
         "menu_open": MENU_OPEN.load(Ordering::Acquire),
+        "inventory_open": INVENTORY_OPEN.load(Ordering::Acquire),
         "item_selected": item_menu_selected(),
         "selected_goods_raw": goods,
         "selected_magic_raw": magic,

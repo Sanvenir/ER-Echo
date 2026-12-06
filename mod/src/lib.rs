@@ -14,6 +14,7 @@
 //!   [tuning] max_delta=0.15 hysteresis=0.03
 
 mod ai;
+mod archive_live;
 mod autonomy;
 mod balance;
 mod bench;
@@ -33,6 +34,8 @@ mod params;
 mod profile;
 mod roster;
 mod spirit;
+mod squad_recovery;
+mod storage;
 mod ui;
 
 use std::io::Write;
@@ -52,10 +55,16 @@ use fromsoftware_shared::{F32Vector4, FromStatic, SharedTaskImpExt, Superclass};
 
 use params::Weights;
 
-/// 极简文件日志（避免为骨架引入 env_logger）。
 struct FileLogger;
 
-static LOG_FILE: std::sync::OnceLock<std::sync::Mutex<std::fs::File>> = std::sync::OnceLock::new();
+enum DiagnosticWrite {
+    Log(String),
+    Heartbeat(String),
+    Ack(String, bool, String),
+}
+
+static DIAGNOSTIC_WRITES: std::sync::OnceLock<std::sync::mpsc::SyncSender<DiagnosticWrite>> =
+    std::sync::OnceLock::new();
 /// 日志时间戳的起点（相对进程启动的秒数 —— 比墙上时间更好对帧号）。
 static LOG_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
@@ -64,31 +73,49 @@ impl log::Log for FileLogger {
         true
     }
     fn log(&self, record: &log::Record) {
-        if let Some(file) = LOG_FILE.get() {
-            if let Ok(mut file) = file.lock() {
-                let t = LOG_START
-                    .get()
-                    .map(|s| s.elapsed().as_secs_f32())
-                    .unwrap_or(0.0);
-                let _ = writeln!(file, "[{:?} +{t:.1}s] {}", record.level(), record.args());
-            }
+        if let Some(writer) = DIAGNOSTIC_WRITES.get() {
+            let t = LOG_START
+                .get()
+                .map(|s| s.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            let _ = writer.try_send(DiagnosticWrite::Log(format!(
+                "[{:?} +{t:.1}s] {}\n",
+                record.level(),
+                record.args()
+            )));
         }
     }
     fn flush(&self) {}
 }
 
 fn init_logger() {
-    if LOG_FILE.get().is_some() {
+    if DIAGNOSTIC_WRITES.get().is_some() {
         return;
     }
     rotate_log();
     let _ = LOG_START.set(std::time::Instant::now());
-    if let Ok(file) = std::fs::OpenOptions::new()
+    if let Ok(mut file) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open("er_echo.log")
     {
-        let _ = LOG_FILE.set(std::sync::Mutex::new(file));
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        std::thread::spawn(move || {
+            while let Ok(write) = rx.recv() {
+                match write {
+                    DiagnosticWrite::Log(line) => {
+                        let _ = file.write_all(line.as_bytes());
+                    }
+                    DiagnosticWrite::Heartbeat(text) => {
+                        let _ = std::fs::write("er_echo_heartbeat.txt", text);
+                    }
+                    DiagnosticWrite::Ack(name, ok, detail) => {
+                        ipc::send_ack(&name, ok, &detail);
+                    }
+                }
+            }
+        });
+        let _ = DIAGNOSTIC_WRITES.set(tx);
         let _ = log::set_logger(&FileLogger);
         log::set_max_level(log::LevelFilter::Info);
     }
@@ -126,8 +153,33 @@ fn report_previous_session() {
 /// 但下次启动能看到上一局停在哪一步；再配合 `[debug] safe_mode` 关掉高风险特性，
 /// 就够定位「换行改崩了」这类问题了。
 fn write_heartbeat(frame: u64) {
-    let op = LAST_OP.lock().map(|g| g.clone()).unwrap_or_default();
-    let _ = std::fs::write("er_echo_heartbeat.txt", format!("frame={frame} op={op}\n"));
+    if let Some(writer) = DIAGNOSTIC_WRITES.get() {
+        let op = last_op();
+        let _ = writer.try_send(DiagnosticWrite::Heartbeat(format!("frame={frame} op={op}\n")));
+    }
+}
+
+fn ack_command(name: String, result: Result<(), String>) {
+    let (ok, detail) = match result {
+        Ok(()) => (true, "ok".to_owned()),
+        Err(err) => {
+            log::warn!("command {name} failed: {err}");
+            (false, err)
+        }
+    };
+    // Diagnostic commands often return their result in the log. Keep their
+    // acknowledgement behind that log entry while the writer is healthy.
+    if let Some(writer) = DIAGNOSTIC_WRITES.get() {
+        use std::sync::mpsc::TrySendError::{Disconnected, Full};
+        if let Err(Full(DiagnosticWrite::Ack(name, ok, detail))
+            | Disconnected(DiagnosticWrite::Ack(name, ok, detail))) =
+            writer.try_send(DiagnosticWrite::Ack(name, ok, detail))
+        {
+            ipc::send_ack(&name, ok, &detail);
+        }
+    } else {
+        ipc::send_ack(&name, ok, &detail);
+    }
 }
 
 /// 记录「最后一个可能崩的操作」（写心跳时带上）。
@@ -148,6 +200,9 @@ fn dismiss_now() {
         if let Some(mgr) = spirit::manager_mut(world) {
             mgr.disappear_requested = true;
             mgr.buddy_disappear_delay_sec = 0.0;
+        }
+        if let Ok(rows) = BUDDY_ROWS.lock() {
+            spirit::dismiss_companion_groups(world, &rows);
         }
     }
 }
@@ -282,6 +337,7 @@ pub(crate) fn data_file(name: &str) -> std::path::PathBuf {
 
 /// 启动时读到的配置，等 param 仓库就绪后再应用（见 `apply_config_once`）。
 static CONFIG_DATA: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
+static SETUP_ARCHIVE: std::sync::Mutex<Option<archive_live::Revision>> = std::sync::Mutex::new(None);
 static CONFIG_DONE: AtomicBool = AtomicBool::new(false);
 
 /// 召唤限制绕过：每帧把 SummonBuddyManager 的范围/冷却门禁位置真。
@@ -307,7 +363,8 @@ static LOAD_COUNTER: AtomicU32 = AtomicU32::new(u32::MAX);
 /// 最近一次「进入加载画面」的帧（用于在过场/世界重置期间不碰召唤管理器）。
 static LOAD_AT: AtomicU64 = AtomicU64::new(0);
 /// 上一次看到的事件控制位文本（诊断用，变化才打日志）。
-static LAST_FLAGS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static LAST_FLAGS: std::sync::Mutex<Option<eldenring::cs::LuaEventControlFlags>> =
+    std::sync::Mutex::new(None);
 /// 坐火期间用于发现「世界刷新把克隆体清空」的计数。
 static RESET_CLONE_COUNT: AtomicU32 = AtomicU32::new(0);
 /// 启动时把每行 `BuddyStoneParam.activate_range` 抬到这个值（0 = 不改）。
@@ -316,7 +373,7 @@ static STONE_RANGE: AtomicU32 = AtomicU32::new(0);
 static GLOW_OFF: AtomicBool = AtomicBool::new(false);
 /// 中性化用哪一行 `PHANTOM_PARAM_ST`（-1 = 不动）。
 static PHANTOM_ROW: AtomicI32 = AtomicI32::new(-1);
-/// 要去掉的「骨灰外观」spEffect（默认 295000/295200，见 spirit::GLOW_SPEFFECTS）。
+/// 要去掉的灵体外观 spEffect（见 spirit::GLOW_SPEFFECTS）。
 static GLOW_IDS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
 /// glow_off 日志节流（引擎若每帧重挂 spEffect，别刷屏）。
 static LAST_GLOW_LOG: AtomicU64 = AtomicU64::new(0);
@@ -327,6 +384,7 @@ static SAFE_MODE: AtomicBool = AtomicBool::new(false);
 static LAST_OP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 /// 排队重召（解散之后隔 120 帧再召，避免和消失流程撞车）。
 static RESUMMON_AT: AtomicU64 = AtomicU64::new(0);
+static ARCHIVE_RESUMMON: AtomicBool = AtomicBool::new(false);
 /// 正在「解散」：这期间必须停掉 `summon_anywhere` 的门禁绕过 ——
 /// 它每帧把 `disappear_requested` 置回 false，否则请求消失永远不生效
 /// （实测：`resummon` 日志说「request sent」，场上克隆体一个没少）。
@@ -359,6 +417,7 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
     // 不要在 loader lock 里做初始化：起线程，等游戏任务系统就绪。
     std::thread::spawn(move || {
         init_logger();
+        storage::start();
         report_previous_session();
         log::info!("er_echo thread spawned; waiting for CSTaskImp (target exe 2.7.2.0, mod {})", env!("CARGO_PKG_VERSION"));
         let cfg = Config::load(&data_file(CONFIG));
@@ -390,8 +449,27 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
         }
         log::info!("ezstate: {}", ezstate::status());
         cs_task.run_recurring(tick, CSTaskGroupIndex::FrameBegin);
+        // 角色更新后、绘制前决定新队友是否可以显形。
+        cs_task.run_recurring(
+            update_companion_visibility,
+            CSTaskGroupIndex::WorldChrMan_PostPhysics,
+        );
     });
     true
+}
+
+fn update_companion_visibility(_task: &FD4TaskData) {
+    if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
+        let normal_appearance =
+            GLOW_OFF.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire);
+        let hide_count = if normal_appearance && AUTO_APPLY.load(Ordering::Acquire) {
+            let profile_count = CLONE_PROFILES.lock().map(|profiles| profiles.len()).unwrap_or(0);
+            roster::active_count(profile_count)
+        } else {
+            0
+        };
+        spirit::update_spawn_visibility(world, normal_appearance, hide_count, frame());
+    }
 }
 
 /// 把当前名单的「人数」落到载体骨灰行上（第 4 个以后不再召唤）。
@@ -765,7 +843,7 @@ fn cycle_teammate_ai(slot: usize) -> Result<String, String> {
     let paths = profile_paths();
     let path = paths.get(idx).cloned().flatten();
     let written = match &path {
-        Some(path) => match save_profile(path, &profiles[idx]) {
+        Some(path) => match save_profile_ai(path, &profiles[idx]) {
             Ok(()) => true,
             Err(err) => {
                 log::warn!("ai: write '{path}' failed: {err}");
@@ -844,7 +922,7 @@ fn set_teammate_ai(slot: usize, preset: Option<ai::AiPreset>, args: &serde_json:
     let paths = profile_paths();
     let path = paths.get(idx).cloned().flatten();
     let written = match &path {
-        Some(path) => match save_profile(path, &profiles[idx]) {
+        Some(path) => match save_profile_ai(path, &profiles[idx]) {
             Ok(()) => true,
             Err(err) => {
                 log::warn!("ai: write '{path}' failed: {err}");
@@ -877,6 +955,40 @@ fn set_teammate_ai(slot: usize, preset: Option<ai::AiPreset>, args: &serde_json:
 }
 
 /// 原生赐福菜单写的标志 → 队伍配置。
+fn apply_friendly_fire(on: bool) {
+    FRIENDLY_FIRE.store(on, Ordering::Release);
+    let rate = params::friendly_rate();
+    match unsafe { params::set_friendly_fire(on) } {
+        Ok((changed, total, already)) => log::info!(
+            "menu: friendly_fire -> {on} ({changed} AtkParam_Pc row(s) changed, total={total}, already={already}, damage={:.0}%)",
+            rate * 100.0
+        ),
+        Err(err) => log::warn!("menu: friendly_fire -> {on} failed: {err}"),
+    }
+    if on {
+        match unsafe { params::patch_friendly_damage_effect(rate) } {
+            Ok(rate) => log::info!("menu: friendly fire damage -> {:.0}%", rate * 100.0),
+            Err(err) => log::warn!("menu: friendly fire damage effect failed: {err}"),
+        }
+    }
+    if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
+        let changed = spirit::set_friendly_damage_effect(world, on);
+        if changed > 0 {
+            log::info!(
+                "menu: friendly_fire={on} -> damage effect {} on {changed} clone(s)",
+                if on { "applied" } else { "removed" }
+            );
+        }
+        let n = spirit::set_clone_lock_on_blocked(world, on);
+        if n > 0 {
+            log::info!("menu: friendly_fire={on} -> lock-on blocked on {n} clone(s)");
+        }
+    }
+    if !on {
+        unsafe { params::restore_friendly_damage_effect() };
+    }
+}
+
 fn poll_roster_flags() {
     if !CONFIG_DONE.load(Ordering::Acquire) {
         return;
@@ -887,37 +999,13 @@ fn poll_roster_flags() {
     // 友伤开关不依赖档案：没有加载 profile 也能改。
     if flag == roster::FLAG_FRIENDLY_FIRE {
         let on = roster::toggle_friendly_fire();
-        FRIENDLY_FIRE.store(on, Ordering::Release);
-        let rate = params::friendly_rate();
-        match unsafe { params::set_friendly_fire(on) } {
-            Ok((changed, total, already)) => log::info!(
-                "menu: friendly_fire -> {on} ({changed} AtkParam_Pc row(s) changed, total={total}, already={already}, damage={:.0}%)",
-                rate * 100.0
-            ),
-            Err(err) => log::warn!("menu: friendly_fire -> {on} failed: {err}"),
-        }
-        if on {
-            match unsafe { params::patch_friendly_damage_effect(rate) } {
-                Ok(rate) => log::info!("menu: friendly fire damage -> {:.0}%", rate * 100.0),
-                Err(err) => log::warn!("menu: friendly fire damage effect failed: {err}"),
-            }
-        }
-        if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
-            let changed = spirit::set_friendly_damage_effect(world, on);
-            if changed > 0 {
-                log::info!(
-                    "menu: friendly_fire={on} -> damage effect {} on {changed} clone(s)",
-                    if on { "applied" } else { "removed" }
-                );
-            }
-            let n = spirit::set_clone_lock_on_blocked(world, on);
-            if n > 0 {
-                log::info!("menu: friendly_fire={on} -> lock-on blocked on {n} clone(s)");
-            }
-        }
-        if !on {
-            unsafe { params::restore_friendly_damage_effect() };
-        }
+        apply_friendly_fire(on);
+        ui::refresh_texts();
+        return;
+    }
+    if flag == roster::FLAG_WIPE_RECOVERY {
+        let on = roster::toggle_wipe_recovery();
+        log::info!("menu: squad wipe recovery -> {on}");
         ui::refresh_texts();
         return;
     }
@@ -1040,13 +1128,7 @@ fn tick(_task: &FD4TaskData) {
     }
     // F7 = 收回克隆体（等价于 dismiss）
     if input::is_key_pressed(0x76) {
-        CLONE_ACTIVE.store(false, Ordering::Release);
-        if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
-            if let Some(mgr) = spirit::manager_mut(world) {
-                mgr.disappear_requested = true;
-                mgr.buddy_disappear_delay_sec = 0.0;
-            }
-        }
+        DISMISS_AT.store(frame, Ordering::Release);
         log::info!("hotkey F7: dismiss requested (auto summon off until next F8/rest)");
     }
 
@@ -1100,7 +1182,8 @@ fn tick(_task: &FD4TaskData) {
 
     // ---- 配置驱动的自动准备（只跑一次，等 param 仓库/玩家就绪）----
     apply_config_once();
-    // Start 菜单打开时只停同伴的移动输入，不冻结 AI、动画或物理。
+    poll_setup_archive(frame);
+    // 置物包打开时只停同伴的移动输入，不冻结 AI、动画或物理。
     movement::tick();
     autonomy::tick();
     gesture::tick();
@@ -1114,7 +1197,7 @@ fn tick(_task: &FD4TaskData) {
     if !world_busy() && !SAFE_MODE.load(Ordering::Acquire) {
         let profiles = clone_profiles();
         let want = roster::active_count(profiles.len());
-        if !profiles.is_empty() {
+        if !profiles.is_empty() || roster::archive_file().is_some() {
             let rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
             if !rows.is_empty() && want < rows.len() {
                 if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
@@ -1151,26 +1234,29 @@ fn tick(_task: &FD4TaskData) {
         .unwrap_or(false);
     if ON_EVENTS.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire) {
         detect_summon_events(in_game);
-        run_scheduled_summon();
-        run_summon_verify();
+        if !ARCHIVE_RESUMMON.load(Ordering::Acquire) {
+            run_scheduled_summon();
+            run_summon_verify();
+        }
     }
+    squad_recovery::tick(frame);
 
     // ---- 解散后重召（掉队保底 / `resummon` 命令）----
     let resummon_at = RESUMMON_AT.load(Ordering::Acquire);
     if resummon_at != 0 && frame >= resummon_at && !world_busy() {
         // 等「上一队」彻底清掉再请求：manager 的 active id 还是 232000 时再写
         // request，引擎会直接丢掉（实测：request -1->-1、chrs 不涨）。
-        let settled = unsafe { WorldChrMan::instance_mut() }
-            .map(|w| {
-                spirit::manager(w)
-                    .map(|m| {
-                        m.active_summon_speffect_id <= 0
-                            && m.request_summon_speffect_id <= 0
-                            && !m.player_has_alive_summon
-                    })
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false);
+        let archive_reload = ARCHIVE_RESUMMON.load(Ordering::Acquire);
+        let settled = if archive_reload {
+            // Group dismissal can leave the previous trigger active after its entities are gone.
+            clone_count() == 0
+        } else {
+            unsafe { WorldChrMan::instance() }
+                .ok()
+                .and_then(spirit::manager)
+                .is_some_and(|m| m.active_summon_speffect_id <= 0
+                    && m.request_summon_speffect_id <= 0 && !m.player_has_alive_summon)
+        };
         if !settled && frame < RESUMMON_DEADLINE.load(Ordering::Acquire) {
             RESUMMON_AT.store(frame + 30, Ordering::Release);
             if frame % 120 < 30 {
@@ -1178,7 +1264,8 @@ fn tick(_task: &FD4TaskData) {
             }
         } else {
             RESUMMON_AT.store(0, Ordering::Release);
-            if !settled {
+            ARCHIVE_RESUMMON.store(false, Ordering::Release);
+            if !settled && !archive_reload {
                 // 引擎在某些状态下会忽略 `disappear_requested`（实测：8 秒都没消失）。
                 // 因为开了 `multi_summon`（会清 player_has_alive_summon），直接补一队也能成功。
                 log::warn!(
@@ -1187,7 +1274,7 @@ fn tick(_task: &FD4TaskData) {
                 );
             }
             set_op("resummon");
-            match summon_force() {
+            match summon_force_after_dismiss(settled) {
                 Ok(()) => log::info!("resummon: request sent (settled={settled})"),
                 Err(err) => log::warn!("resummon failed: {err}"),
             }
@@ -1201,7 +1288,7 @@ fn tick(_task: &FD4TaskData) {
     if dismissing && !world_busy() {
         if clone_count() == 0 {
             DISMISS_AT.store(0, Ordering::Release);
-            log::info!("dismiss: all summons gone; resummon queued");
+            log::info!("dismiss: all summons gone");
         } else if frame >= DISMISS_AT.load(Ordering::Acquire) + 300 {
             DISMISS_AT.store(0, Ordering::Release);
             log::warn!("dismiss: timeout ({} left) — stopping dismiss", clone_count());
@@ -1279,7 +1366,7 @@ fn tick(_task: &FD4TaskData) {
         if !friendly {
             unsafe { params::restore_friendly_damage_effect() };
         }
-        // 灵体外观：摘掉「骨灰外观」spEffect（295000 普通 / 295200 傀儡）。
+        // 去掉在场队友的灵体外观效果。出生材质已在 NpcParam 里提前移除。
         // 引擎只在 spawn 时按 NpcParam 的常驻槽挂一次，但重生/变身会重新挂，所以循环摘。
         if GLOW_OFF.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire) {
             let ids = glow_ids();
@@ -1326,14 +1413,8 @@ fn tick(_task: &FD4TaskData) {
 
     // ---- 命令队列 ----
     for cmd in ipc::take_commands() {
-        let name = cmd.name.clone();
-        match run_command(&cmd) {
-            Ok(()) => ipc::send_ack(&name, true, "ok"),
-            Err(err) => {
-                log::warn!("command {name} failed: {err}");
-                ipc::send_ack(&name, false, &err);
-            }
-        }
+        let result = run_command(&cmd);
+        ack_command(cmd.name, result);
     }
 
     // ---- LLM 权重 → param ----
@@ -1471,7 +1552,8 @@ fn detect_summon_events(in_game: bool) {
     }
     // 坐火：**坐下那一刻**就排（世界刷新/敌人重生是坐下时做的，不是起身时；
     // 用户实测确认）。起身只记一条日志，不再作为触发点。
-    if let Some(sitting) = spirit::is_sitting_at_grace() {
+    if let Some(flags) = spirit::bonfire_flags() {
+        let sitting = flags.bonfire_sitting_loop_active();
         let prev = SITTING.swap(sitting, Ordering::AcqRel);
         if sitting && !prev {
             log::info!("event: sat at grace -> summon scheduled in 150 frames");
@@ -1479,28 +1561,21 @@ fn detect_summon_events(in_game: bool) {
         } else if !sitting && prev {
             log::info!("event: stood up from grace");
         }
-    }
-    // 诊断：任何事件控制位变化都记一条（坐火到底是哪一位在动）
-    if let Some(flags) = spirit::bonfire_flags_debug() {
-        let changed = LAST_FLAGS.lock().map(|mut last| {
-            if *last == flags {
-                false
-            } else {
-                *last = flags.clone();
-                true
+        // Format the diagnostic only when a flag actually changed.
+        if let Ok(mut last) = LAST_FLAGS.lock() {
+            if *last != Some(flags) {
+                *last = Some(flags);
+                log::info!("event flags changed: {flags:?}");
             }
-        });
-        if changed.unwrap_or(false) {
-            log::info!("event flags changed: {flags}");
         }
-    }
-    // 世界刷新的旁证：坐着的时候克隆体被清空（重置发生了）→ 90 帧后补
-    if spirit::is_sitting_at_grace().unwrap_or(false) {
-        let count = clone_count() as u32;
-        let prev = RESET_CLONE_COUNT.swap(count, Ordering::AcqRel);
-        if prev > 0 && count == 0 {
-            log::info!("event: world reset while sitting (clones cleared) -> summon in 90 frames");
-            schedule_summon(SRC_REST, 90);
+        // 世界刷新的旁证：坐着的时候克隆体被清空（重置发生了）→ 90 帧后补
+        if sitting {
+            let count = clone_count() as u32;
+            let prev = RESET_CLONE_COUNT.swap(count, Ordering::AcqRel);
+            if prev > 0 && count == 0 {
+                log::info!("event: world reset while sitting (clones cleared) -> summon in 90 frames");
+                schedule_summon(SRC_REST, 90);
+            }
         }
     }
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return };
@@ -1547,11 +1622,14 @@ fn run_scheduled_summon() -> bool {
     }
     SUMMON_AT.store(0, Ordering::Release);
     let src = SUMMON_SRC.load(Ordering::Acquire);
-    // 场上还有克隆体就不补：坐火/传送/复活会先把它们清掉，所以这些情况 count 必为 0；
-    // 走路跨 block 也触发同一个事件，但不该再叠一队。
-    let alive = clone_count();
-    if alive > 0 {
-        log::info!("event summon: src={} skipped ({} clone alive)", src_name(src), alive);
+    // Crossing a block boundary must not replenish a squad that fell in combat.
+    let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return false };
+    let (present, defeated) = spirit::summon_party_counts(world);
+    if present > 0 || defeated > 0 {
+        log::info!(
+            "event summon: src={} skipped ({present} active or loading, {defeated} defeated)",
+            src_name(src)
+        );
         return true;
     }
     match summon_force() {
@@ -1693,6 +1771,80 @@ fn reload_profile() {
     }
 }
 
+fn poll_setup_archive(frame: u64) {
+    if !CONFIG_DONE.load(Ordering::Acquire) || world_busy() {
+        return;
+    }
+    let trigger = SUMMON_SP.load(Ordering::Relaxed);
+    let native_request = trigger > 0 && unsafe { WorldChrMan::instance() }.ok()
+        .and_then(spirit::manager)
+        .is_some_and(|manager| manager.request_summon_speffect_id == trigger);
+    if !native_request && frame % 30 != 0 {
+        return;
+    }
+    let empty = clone_count() == 0;
+    if !native_request && !empty {
+        return;
+    }
+    match refresh_setup_archive(empty) {
+        Ok(true) if native_request => {
+            if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
+                if let Some(manager) = spirit::manager_mut(world) {
+                    manager.request_summon_speffect_id = -1;
+                }
+            }
+            schedule_archive_summon(empty);
+        }
+        Err(err) => log::debug!("archive refresh deferred: {err}"),
+        _ => {}
+    }
+}
+
+/// True means the changed archive cannot be applied on this frame.
+fn refresh_setup_archive(can_apply: bool) -> Result<bool, String> {
+    if !CONFIG_DONE.load(Ordering::Acquire) {
+        return Ok(false);
+    }
+    let Some(roster_path) = archive_live::configured_roster(&data_file(CONFIG)) else {
+        return Ok(false);
+    };
+    let directory = roster_path.parent().ok_or("missing archive directory")?;
+    let manifest = directory.join("archive.json");
+    if !manifest.is_file() {
+        return Ok(false);
+    }
+    let revision = archive_live::read_revision(&roster_path)?;
+    if SETUP_ARCHIVE.lock().map_err(|_| "archive state lock")?.as_ref() == Some(&revision) {
+        return Ok(false);
+    }
+    if !can_apply {
+        return Ok(true);
+    }
+    let _lock = match storage::archive_lock(directory) {
+        Ok(lock) => lock,
+        Err(err) if err.raw_os_error() == Some(32) => return Ok(true),
+        Err(err) => return Err(format!("lock archive {}: {err}", directory.display())),
+    };
+    let revision = archive_live::read_revision(&roster_path)?;
+    let (profiles, paths) = archive_live::profiles(&revision)?;
+    let count = profiles.len();
+    *PROFILE.lock().map_err(|_| "profile lock")? = profiles.first().cloned();
+    install_profiles(profiles, paths)?;
+    roster::set_archive_file(roster_path.to_str().ok_or("invalid roster path")?);
+    let friendly_default = CONFIG_DATA.get().is_some_and(|cfg| cfg.friendly_fire);
+    let roster = roster::init(count, friendly_default, revision.roster_revision.clone());
+    if friendly_fire_enabled() != roster.friendly_fire {
+        apply_friendly_fire(roster.friendly_fire);
+    }
+    AUTO_LEVEL.store(false, Ordering::Release);
+    *SETUP_ARCHIVE.lock().map_err(|_| "archive state lock")? = Some(revision);
+    apply_roster_count();
+    sync_teammate_ai();
+    ui::refresh_texts();
+    log::info!("archive reloaded before summon: {} ({count} candidates)", roster_path.display());
+    Ok(false)
+}
+
 // ---------------------------------------------------------------- clone
 
 /// 召唤克隆体（路线 A：Mimic Tear 载体）。
@@ -1808,7 +1960,32 @@ fn summon_plain() -> Result<(), String> {
 /// 和 `summon` 的区别只有两点：请求前后把门禁位全部置真、并把
 /// `player_has_alive_summon` 清掉（否则管理器认为「已经有一个」而丢弃请求）。
 fn summon_force() -> Result<(), String> {
+    summon_force_after_dismiss(true)
+}
+
+fn schedule_archive_summon(empty: bool) {
+    SUMMON_VERIFY_AT.store(0, Ordering::Release);
+    let queued = ARCHIVE_RESUMMON.swap(true, Ordering::AcqRel);
+    if empty {
+        let retry = frame() + 15;
+        RESUMMON_AT.store(retry, Ordering::Release);
+        RESUMMON_DEADLINE.store(retry + 300, Ordering::Release);
+    } else if !queued || RESUMMON_AT.load(Ordering::Acquire) == 0 {
+        start_resummon(60, 90);
+        log::info!("archive changed: waiting for the old squad before summoning");
+    }
+}
+
+fn summon_force_after_dismiss(allow_reschedule: bool) -> Result<(), String> {
     set_op("summon_force");
+    let empty = clone_count() == 0;
+    if refresh_setup_archive(empty)? {
+        if !empty && !allow_reschedule {
+            return Err("previous squad did not clear; archive edit is still queued".into());
+        }
+        schedule_archive_summon(empty);
+        return Ok(());
+    }
     let world = unsafe { WorldChrMan::instance_mut() }.map_err(|_| "WorldChrMan unavailable")?;
     if world.main_player.is_none() {
         return Err("main_player not loaded (still in menu?)".into());
@@ -2190,8 +2367,16 @@ fn apply_stats_to_clones() {
 
 /// 原子写 profile JSON（先写 `.tmp` 再替换，避免半截文件）。
 fn save_profile(path: &str, p: &profile::Profile) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
-    replace_json(std::path::Path::new(path), &text)
+    storage::save(path.as_ref(), storage::Save::Profile(Box::new(p.clone())))
+}
+
+fn save_profile_ai(path: &str, p: &profile::Profile) -> Result<(), String> {
+    let destination = std::path::Path::new(path);
+    if destination.with_file_name("archive.json").is_file() {
+        storage::save(destination, storage::Save::ProfileAi(p.ai))
+    } else {
+        save_profile(path, p)
+    }
 }
 
 fn replace_json(dst: &std::path::Path, text: &str) -> Result<(), String> {
@@ -2255,6 +2440,12 @@ fn auto_apply_clones() {
             .unwrap_or(global_spell_rate);
         let loadout = loadouts.loadout(clone_index, &loadout_source(&paths, index, target));
         let applied = unsafe { kit::apply(p, target, stats, spell_rate, loadout) };
+        if applied.equip > 0
+            && GLOW_OFF.load(Ordering::Acquire)
+            && !SAFE_MODE.load(Ordering::Acquire)
+        {
+            spirit::record_spawn_equipment(p, &applied.readback);
+        }
         equip += applied.equip;
         face += applied.face;
         magic += applied.magic;
@@ -2743,7 +2934,7 @@ fn report_state() {
         "strategy": strategy,
         "events": events,
     });
-    ipc::send_state(&state.to_string());
+    ipc::send_state(state.to_string());
 }
 
 // ---------------------------------------------------------------- 状态 / 探针
@@ -4372,7 +4563,30 @@ fn apply_config_once() {
         return;
     }
 
-    if !cfg.profiles.is_empty() {
+    let archive_roster = archive_live::configured_roster(&data_file(CONFIG));
+    let mut archive_lock = None;
+    let mut revision = None;
+    if let Some(path) = archive_roster.as_ref().filter(|p| p.with_file_name("archive.json").is_file()) {
+        if let Some(directory) = path.parent() {
+            match storage::archive_lock(directory) {
+                Ok(lock) => archive_lock = Some(lock),
+                Err(err) if err.raw_os_error() == Some(32) => return,
+                Err(err) => log::warn!("archive startup lock: {err}"),
+            }
+        }
+        if archive_lock.is_some() {
+            let loaded = archive_live::read_revision(path).and_then(|version| {
+                let (profiles, paths) = archive_live::profiles(&version)?;
+                install_profiles(profiles, paths)?;
+                Ok(version)
+            });
+            match loaded {
+                Ok(version) => revision = Some(version),
+                Err(err) => log::warn!("archive startup: {err}"),
+            }
+        }
+    }
+    if revision.is_none() && !cfg.profiles.is_empty() {
         let mut loaded = Vec::new();
         let mut loaded_paths = Vec::new();
         for path in &cfg.profiles {
@@ -4399,11 +4613,15 @@ fn apply_config_once() {
     }
     // 队伍名单：默认按 ini 里的档案顺序出场；之后由篝火菜单改。
     let profile_count = clone_profiles().len();
-    if let Some(path) = &cfg.archive_roster {
+    if let Some(path) = archive_roster.as_deref().and_then(std::path::Path::to_str)
+        .or(cfg.archive_roster.as_deref())
+    {
         roster::set_archive_file(path);
-        progression::enable(path);
     }
-    roster::init(profile_count, cfg.friendly_fire);
+    let roster_revision = revision.as_ref().and_then(|version| version.roster_revision.clone());
+    *SETUP_ARCHIVE.lock().unwrap() = revision;
+    roster::init(profile_count, cfg.friendly_fire, roster_revision);
+    drop(archive_lock);
     unsafe { roster::clear_flags() };
 
     // 友伤开关：roster 文件里持久化的状态优先（菜单点过就记住）。
@@ -4600,8 +4818,7 @@ fn apply_config_once() {
         log::info!("config: summon_anywhere=on (activation range / cooldown bypassed every frame)");
     }
 
-    // 灵体外观：摘掉 NpcParam 常驻槽里的「骨灰外观」spEffect（295000/295200）。
-    // 之后召唤出来的克隆体就没有白雾虚影；已存在的克隆体由 tick 里的 strip_glow 处理。
+    // 召唤前清除 NpcParam 的灵体外观槽，避免出生时渲染仿身泪滴的银色材质。
     if cfg.no_spirit_glow {
         if let Ok(mut ids) = GLOW_IDS.lock() {
             *ids = cfg.glow_speffects.clone();
@@ -4611,7 +4828,7 @@ fn apply_config_once() {
             if changed.is_empty() {
                 log::warn!("config: NpcParam {npc} has no {:?} in its resident spEffect slots", cfg.glow_speffects);
             } else {
-                log::info!("config: NpcParam {npc} resident spEffect slots {changed:?} -> -1 (no ash glow)");
+                log::info!("config: NpcParam {npc} visual spEffect slots {changed:?} -> -1");
             }
         }
         GLOW_OFF.store(true, Ordering::Release);
@@ -4911,11 +5128,15 @@ impl Config {
                     "autonomy" => cfg.autonomy = parse_bool(value),
                     "auto_loot" => cfg.auto_loot = parse_bool(value),
                     "glow_speffects" => {
-                        let ids: Vec<i32> = value
+                        let mut ids: Vec<i32> = value
                             .split(',')
                             .filter_map(|s| s.trim().parse::<i32>().ok())
                             .collect();
                         if !ids.is_empty() {
+                            // 旧版 INI 已显式指定骨灰着色 ID，仍需去掉出生材质。
+                            if !ids.contains(&spirit::MIMIC_SPAWN_MATERIAL_SPEFFECT) {
+                                ids.push(spirit::MIMIC_SPAWN_MATERIAL_SPEFFECT);
+                            }
                             cfg.glow_speffects = ids;
                         }
                     }

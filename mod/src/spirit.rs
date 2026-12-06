@@ -13,21 +13,18 @@
 
 use eldenring::cs::{
     BuddyStoneParam, CSLuaEventManImp, CSLuaEventProxy, CSNowLoadingHelper, ChrIns, ChrInsExt,
-    NpcParam, PhantomParam, PlayerGameData, SoloParamRepository, SummonBuddyManager, WorldChrMan,
+    ChrLoadStatus, FieldInsHandle, LuaEventControlFlags, NpcParam, PhantomParam, PlayerGameData, PlayerIns,
+    SoloParamRepository, SummonBuddyGroup, SummonBuddyManager, WorldChrMan,
 };
-use fromsoftware_shared::FromStatic;
+use fromsoftware_shared::{FromStatic, Superclass};
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
-/// 赐福/事件控制位的 Debug 文本 —— 诊断「哪些位在动」用。
-pub fn bonfire_flags_debug() -> Option<String> {
+pub fn bonfire_flags() -> Option<LuaEventControlFlags> {
     let man = unsafe { CSLuaEventManImp::instance() }.ok()?;
-    let proxy = man.lua_event_proxy.as_ptr() as usize;
-    if proxy == 0 {
-        return None;
-    }
-    Some(format!("{:?}", unsafe {
-        (*(proxy as *const CSLuaEventProxy)).control_flags
-    }))
+    unsafe { man.lua_event_proxy.as_ptr().as_ref().map(|proxy: &CSLuaEventProxy| proxy.control_flags) }
 }
 
 /// 进入加载画面（传送/世界重置）的次数：每次进加载画面 +1。
@@ -57,12 +54,7 @@ pub fn player_block(world: &WorldChrMan) -> Option<u32> {
 ///   bit8 `bonfire_stand_up_in_progress`。
 /// 用它就能把「召唤」挂到休息流程上：坐下 → 世界重置 → 起身 → 自动召唤。
 pub fn is_sitting_at_grace() -> Option<bool> {
-    let man = unsafe { CSLuaEventManImp::instance() }.ok()?;
-    let ptr = man.lua_event_proxy.as_ptr();
-    if ptr.is_null() {
-        return None;
-    }
-    Some(unsafe { (*ptr).control_flags.bonfire_sitting_loop_active() })
+    bonfire_flags().map(|flags| flags.bonfire_sitting_loop_active())
 }
 
 
@@ -272,8 +264,7 @@ pub fn trim_extra_buddy_groups(
                 continue;
             }
             if !group.disappear_requested || group.disappear_delay_sec != 0.0 {
-                group.disappear_requested = true;
-                group.disappear_delay_sec = 0.0;
+                request_group_dismissal(group, "roster_trim");
                 marked += 1;
             }
         }
@@ -281,6 +272,66 @@ pub fn trim_extra_buddy_groups(
     marked
 }
 
+pub fn dismiss_companion_groups(world: &mut WorldChrMan, rows: &[u32]) {
+    let Some(mgr) = manager_mut(world) else {
+        return;
+    };
+    for pair in mgr.groups.iter_mut() {
+        for group in pair.second.iter_mut() {
+            if rows.contains(&(group.buddy_param_id as u32))
+                && (!group.disappear_requested || group.disappear_delay_sec != 0.0)
+            {
+                request_group_dismissal(group, "dismiss_companions");
+            }
+        }
+    }
+}
+
+// Corpses can remain registered in the summon set long after their death.
+fn defeated_companion(chr: &ChrIns) -> bool {
+    is_clone(chr)
+        && unsafe { chr.modules.as_ref().data.as_ptr().as_ref() }.is_some_and(|d| d.hp <= 0)
+}
+
+pub fn summon_party_counts(world: &WorldChrMan) -> (usize, usize) {
+    let mut present = 0;
+    let mut defeated = 0;
+    for chr in world.summon_buddy_chr_set.characters() {
+        if chr.as_subclass::<PlayerIns>().is_none() {
+            continue;
+        }
+        if defeated_companion(chr) {
+            defeated += 1;
+        } else {
+            present += 1;
+        }
+    }
+    (present, defeated)
+}
+
+pub fn dismiss_wiped_groups(world: &mut WorldChrMan, rows: &[u32], members: &[FieldInsHandle]) {
+    let bodies: Vec<_> = world.summon_buddy_chr_set.characters()
+        .filter(|chr| members.contains(&chr.field_ins_handle) && defeated_companion(chr))
+        .map(|chr| chr as *mut ChrIns)
+        .collect();
+    let Some(mgr) = manager_mut(world) else { return };
+    for pair in mgr.groups.iter_mut() {
+        for group in pair.second.iter_mut() {
+            if rows.contains(&(group.buddy_param_id as u32)) && bodies.contains(&group.chr_ins.as_ptr()) {
+                request_group_dismissal(group, "squad_wipe_recovery");
+            }
+        }
+    }
+}
+
+fn request_group_dismissal(group: &mut SummonBuddyGroup, source: &str) {
+    group.disappear_requested = true;
+    group.disappear_delay_sec = 0.0;
+    log::info!(
+        "summon: frame={} event=group_disappear_requested source={source} buddy_param_id={}",
+        crate::frame(), group.buddy_param_id
+    );
+}
 
 /// 灵体外观「正常化」的一组值：删掉描边/自发光/半透，diffuse 保持中性。
 ///
@@ -513,12 +564,163 @@ pub fn is_clone(chr: &ChrIns) -> bool {
 /// 因此不会连带强化玩家召唤的其它骨灰。
 pub const SUMMON_CORRECTION_SPEFFECTS: &[i32] = &[296000, 20297000];
 
-/// 「骨灰外观」spEffect：295000 = 普通骨灰（白雾虚影），295200 = 傀儡骨灰。
-///
-/// 来源：社区做法是把 `NpcParam` 的 `SpEffect ID` 槽里这两个 id 改成 -1，
-/// 骨灰就按本体材质显示。我们运行时直接把 spEffect 从 chr 身上摘掉（对新召唤
-/// 则是把 NpcParam 行里的槽改成 -1），效果一致且不动 regulation.bin。
-pub const GLOW_SPEFFECTS: &[i32] = &[295000, 295200];
+/// 仿身泪滴人形出生后持续 3 秒的银色材质，来自 NpcParam 的常驻 spEffect 槽。
+pub const MIMIC_SPAWN_MATERIAL_SPEFFECT: i32 = 16316;
+
+/// 骨灰外观 spEffect：295000 = 普通骨灰，295200 = 傀儡，295190 = 灵体着色。
+/// 召唤前清除 NPC 参数中的效果槽，已在场的队友通过 `strip_glow` 摘除。
+pub const GLOW_SPEFFECTS: &[i32] = &[295000, 295200, 295190, MIMIC_SPAWN_MATERIAL_SPEFFECT];
+
+const MAX_SPAWN_HIDE: Duration = Duration::from_secs(8);
+type SpawnIdentity = (FieldInsHandle, usize);
+static SPAWN_VISIBILITY: LazyLock<Mutex<HashMap<SpawnIdentity, SpawnVisibility>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+struct SpawnVisibility {
+    since: Instant,
+    seen: u64,
+    armor: Option<[i32; 4]>,
+    ready_last_frame: bool,
+    revealed: bool,
+    hidden: bool,
+}
+
+impl SpawnVisibility {
+    fn new(frame: u64) -> Self {
+        Self {
+            since: Instant::now(),
+            seen: frame,
+            armor: None,
+            ready_last_frame: false,
+            revealed: false,
+            hidden: false,
+        }
+    }
+}
+
+fn spawn_identity(player: &PlayerIns) -> SpawnIdentity {
+    (player.chr_ins.field_ins_handle, player as *const _ as usize)
+}
+
+pub fn record_spawn_equipment(player: &PlayerIns, ids: &[i32; crate::profile::SLOT_COUNT]) {
+    if !is_clone(&player.chr_ins) {
+        return;
+    }
+    if let Ok(mut entries) = SPAWN_VISIBILITY.lock() {
+        let entry = entries.entry(spawn_identity(player))
+            .or_insert_with(|| SpawnVisibility::new(crate::frame()));
+        let armor = [ids[12], ids[13], ids[14], ids[15]];
+        if !entry.revealed && entry.armor != Some(armor) {
+            entry.armor = Some(armor);
+            entry.ready_last_frame = false;
+        }
+    }
+}
+
+/// 验证防具已由资源队列提交，而且实际渲染的部件已切换到该资源。
+fn spawn_model_ready(player: &PlayerIns, armor: [i32; 4]) -> bool {
+    // PlayerIns 中 ChrAsm 后面的两个指针为 ChrAsmModelRes 和 CSChrAsmModelIns。
+    // 和原生装配代码一样，按头、身、手、腿的顺序比较当前资源与渲染部件。
+    const ASM_MODEL_RES: usize = std::mem::offset_of!(PlayerIns, chr_asm) + 8;
+    const ASM_MODEL_INS: usize = ASM_MODEL_RES + 8;
+    const RESOURCE_ENTRY_SIZE: usize = 0x48;
+    const FIRST_ARMOR_RESOURCE: usize = 0x30 + RESOURCE_ENTRY_SIZE;
+    const FIRST_ARMOR_MODEL: usize = 0x28 + 2 * 8;
+    unsafe {
+        let player = player as *const PlayerIns as *const u8;
+        let resources = player.add(ASM_MODEL_RES).cast::<*const u8>().read();
+        let models = player.add(ASM_MODEL_INS).cast::<*const u8>().read();
+        if resources.is_null()
+            || models.is_null()
+            || resources.add(8).cast::<i32>().read() > 0
+            || !resources.add(0x10).cast::<*const u8>().read().is_null()
+        {
+            return false;
+        }
+        armor.into_iter().enumerate().all(|(slot, expected)| {
+            let entry = resources.add(FIRST_ARMOR_RESOURCE + slot * RESOURCE_ENTRY_SIZE);
+            let loaded = entry.cast::<i32>().read();
+            if loaded != expected && (loaded > 0 || expected > 0) {
+                return false;
+            }
+            let holder = entry.add(8).cast::<*const u8>().read();
+            let part = models.add(FIRST_ARMOR_MODEL + slot * 8).cast::<*const u8>().read();
+            let source = if holder.is_null() {
+                0
+            } else {
+                holder.add(0x90).cast::<usize>().read()
+            };
+            let attached = if part.is_null() {
+                0
+            } else {
+                part.add(0x180).cast::<usize>().read()
+            };
+            attached == source
+        })
+    }
+}
+
+pub fn update_spawn_visibility(
+    world: &mut WorldChrMan,
+    normal: bool,
+    hide_count: usize,
+    frame: u64,
+) {
+    let Ok(mut entries) = SPAWN_VISIBILITY.lock() else {
+        return;
+    };
+    if world.main_player.is_none() {
+        entries.clear();
+        return;
+    }
+    let mut slot = 0;
+    for chr in world.summon_buddy_chr_set.characters().filter(|chr| chr.team_type == 47) {
+        let Some(player) = chr.as_subclass_mut::<PlayerIns>() else {
+            continue;
+        };
+        let eligible = slot < hide_count;
+        slot += 1;
+        if !is_clone(&player.chr_ins) {
+            continue;
+        }
+        let identity = spawn_identity(player);
+        let entry = entries.entry(identity).or_insert_with(|| SpawnVisibility::new(frame));
+        entry.seen = frame;
+        let chr = &player.chr_ins;
+        let status = unsafe { chr.chr_set_entry.as_ref().chr_load_status };
+        if status == ChrLoadStatus::Unloading || chr.base_transparency_modifier < 0.0 {
+            continue;
+        }
+        if eligible && !entry.revealed {
+            // 引擎会等淡入推进才把 ReadyForActivation 切成 Active。隐藏期间两种状态都可检查模型。
+            let ready = matches!(status, ChrLoadStatus::ReadyForActivation | ChrLoadStatus::Active)
+                && entry.armor.is_some_and(|armor| spawn_model_ready(player, armor));
+            let ready_to_reveal = ready && entry.ready_last_frame;
+            let elapsed = entry.since.elapsed();
+            if !ready_to_reveal && elapsed < MAX_SPAWN_HIDE {
+                entry.ready_last_frame = ready;
+                entry.hidden = true;
+                player.chr_ins.base_transparency = 0.0;
+                continue;
+            }
+            if ready_to_reveal {
+                log::info!(
+                    "spawn appearance: {} equipped model ready after {} ms",
+                    identity.0,
+                    elapsed.as_millis(),
+                );
+            } else {
+                log::warn!("spawn appearance: {} model wait timed out", identity.0);
+            }
+        }
+        if entry.hidden || (normal && chr.base_transparency_modifier > 0.0) {
+            player.chr_ins.base_transparency = 1.0;
+        }
+        entry.hidden = false;
+        entry.revealed = true;
+    }
+    entries.retain(|_, entry| entry.seen == frame);
+}
 
 /// 从每个克隆体身上摘掉 `ids` 里的 spEffect。返回 `(处理了几个 chr, 实际摘掉的 id)`。
 pub fn strip_speffects(world: &mut WorldChrMan, ids: &[i32]) -> (usize, Vec<i32>) {

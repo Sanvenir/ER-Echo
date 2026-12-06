@@ -291,8 +291,13 @@ fn effective_pools(target: &Profile) -> Option<Pools> {
             (row.stage_max_val4(), row.stage_max_grow_val4(), row.adj_pt_max_grow_val4()),
         ];
         let current = curve_value(&stages, stat);
+        let previous = curve_value(&stages, previous);
         Some(base.map_or(current, |value| {
-            value.saturating_add(current.saturating_sub(curve_value(&stages, previous)))
+            if current >= previous {
+                value.saturating_add(current - previous)
+            } else {
+                value.saturating_sub(previous - current).max(1)
+            }
         }))
     };
     Some(Pools {

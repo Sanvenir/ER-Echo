@@ -3,8 +3,7 @@
 
 [line]
 
-[center][b][color=#ff6b6b]OFFLINE ONLY.[/color][/b] Use Mod Engine 2 and launch the game without Easy Anti-Cheat.
-Never take a modded save online — that is a soft-ban. Back up your save first.[/center]
+[center][b][color=#ff6b6b]OFFLINE ONLY.[/color][/b] Launch through Mod Engine 2 or me3 with Easy Anti-Cheat disabled. Back up your save before installing.[/center]
 
 [line]
 
@@ -16,14 +15,25 @@ armour and weapons, same level, same memorised spells. The clone fights with the
 Site of Grace, use an Ash, or press a hotkey.
 
 It is a DLL mod for [b]ELDEN RING 1.17.2[/b] and runs under Mod Engine 2 or me3 (vanilla install or Convergence).
-It does not edit your save file. The only game data it ships is one patched copy of the vanilla talk ESD
-(mod\script\talk), which the grace-menu patch needs, plus two JSON parameter-ID tables derived from the
-Convergence regulation (the exporter uses them to validate item IDs). (The optional "root menu fallback" file
-is a different ESD variant - only use it if the default menu entry fails to appear.)
+It reads your save to create companion profiles. The package includes a patched talk ESD for the vanilla grace menu, a companion AI binder based on the game's scripts, and two item-ID tables derived from The Convergence for profile export. The optional root-menu fallback is for installs where the default entry fails to appear.
 
 A one-click installer ([b]ER-Echo-Setup.exe[/b]) does the setup, the character export and the loader config;
 nothing else needs to be edited by hand. A built-in companion ([b]Sanvenir[/b], Lv1) is included, so the mod is
 playable before you export anything.
+
+[b][size=4]What's new in 0.3.0[/size][/b]
+
+[list]
+[*][b]Companion archives in Setup.[/b] Keep separate archives for vanilla and The Convergence. Pick which companions appear in-game, spend their runes to level them up, and equip gear and spells they own. Active companions record runes and equipment you acquire.
+[*][b]Individual loadouts at Sites of Grace.[/b] In the Comrades menu, copy your current weapons, armour or spells to one companion, or restore their saved loadout.
+[*][b]Nearby loot pickup.[/b] Companions walk over to collect map items and enemy drops. This update fixes the recurring stutter caused by item scans.
+[*][b]Cleaner summons.[/b] Companions become visible once their armour is ready and appear in their own colours. They also react to player actions, combat and activity at camp.
+[/list]
+
+[b]Availability[/b]
+
+This description covers 0.3.0. Check the [b]Files[/b] tab for the versions currently available on Nexus Mods.
+[url=https://github.com/Sanvenir/ER-Echo]ER Echo on GitHub[/url] has the source code, build instructions and issue tracker.
 
 [b][size=4]Features[/size][/b]
 
@@ -90,8 +100,7 @@ your .sl2.
    exact build and will not work on other versions.
 [*][b]A mod loader: Mod Engine 2 or me3.[/b] ME2 is what this was developed against (tested with 2.1.0);
    me3 works too, standalone for vanilla or bundled with The Convergence 3.x. Any loader that injects
-   er_echo.dll into eldenring.exe with EAC disabled should work. The installer does not bundle a loader -
-   it links you to the official pages.
+   er_echo.dll into eldenring.exe with EAC disabled should work. Setup can download official portable me3 for vanilla when no compatible loader is available. The Convergence uses its bundled me3.
 [*][b]Windows 10/11 x64.[/b] No VC++ redistributable, no .NET, no Python required for the core mod.
 [*][b]Offline mode.[/b] Launch through a mod loader, never through Steam's Play button (that starts EAC).
 [*][b]Python 3.9+[/b] [i]optional[/i] — only for exporting profiles from a save and for the LLM sidecar.
@@ -99,35 +108,15 @@ your .sl2.
 
 [b][size=4]Installation[/size][/b]
 
-[b]Recommended: one-click installer[/b]
+[b]Using Setup[/b]
 
-1. Back up %APPDATA%\EldenRing\<your SteamID>\ER0000.sl2.
-2. Install a loader. For a vanilla install that is [b]Mod Engine 2[/b] in the game folder
-   (...\ELDEN RING\Game); vanilla + me3 and Convergence + me3 also work. Don't have one? The installer
-   links to the official Mod Engine 2 / me3 pages and lists the steps; no loader files are bundled.
-3. Download the main file ([b]ER-Echo-Setup-0.2.0.zip[/b]), extract it anywhere and run
-   [b]ER-Echo-Setup.exe[/b].
-4. Set the game path — ...\ELDEN RING\Game for vanilla, or
-   ...\Convergence3\ConvergenceER for Convergence/me3 — pick the loader (Auto / Mod Engine 2 / me3) and
-   click [b]Install[/b]. The installer:
-   [list]
-   [*]copies [b]mods\ER-Echo\[/b] (DLL, generated er_echo.ini, talk ESD, tools, docs) and its own
-       [b]config-er-echo.toml[/b]; it adds the er-echo entries to your config_eldenring.toml after a
-       .bak backup - it never replaces the file. For me3 it appends to the .me3 profile instead,
-   [*]exports your character(s) and writes [b]profiles=[/b] in er_echo.ini (the built-in Sanvenir stays at
-       the end of the list),
-   [*]backs up the config files it edits (`.bak-er-echo-*`) and has [b]Uninstall[/b] in the same window.
-   [/list]
-5. Click [b]Launch game[/b] in the same window (the finished-install dialog also offers to start the game).
-   Vanilla runs [b]mods\ER-Echo\launch-er-echo.bat[/b], which passes -p .\eldenring.exe and so works around
-   a Mod Engine 2 2.1.0 launcher crash; Convergence runs its own me3 with the right profile.
+1. Back up your save and exit the game.
+2. Extract the entire [b]ER-Echo-Setup-0.3.0.zip[/b] and run the included [b]ER-Echo-Setup.exe[/b]. Keep the extracted files together.
+3. Select [b]ELDEN RING\Game[/b] for vanilla or [b]ConvergenceER[/b] for The Convergence. If upgrading, select your existing installation. Click [b]Set up ER Echo[/b] to install the mod, configure the loader and scan the matching saves on first import.
+4. Click [b]Launch game[/b] in Setup. At a Site of Grace, open [b]Comrades[/b] to select your party, or press [b]F8[/b] to summon.
 
 [b]Manual install[/b]: use the optional [b]ER Echo - Manual Install[/b] archive instead; unzip it into
 the game folder and follow its README.txt (add external_dlls + mod_loader mods entry yourself).
-
-[b]Mirror:[/b] the same three archives (plus a SHA-256 checksums file) are on
-[url=https://github.com/Sanvenir/ER-Echo/releases/latest]GitHub Releases[/url] if the Nexus download is
-slow or you want to verify the files.
 
 If anything goes wrong, run the bundled self-check first (the path depends on how you installed):
 
@@ -168,7 +157,7 @@ When reporting a crash, attach the last ~50 lines of er_echo.log and the WER ent
 
 [b][size=4]Exporting a character[/size][/b]
 
-The installer does this for you on the Setup tab. The command line (manual install layout shown;
+Setup scans matching saves on first import. For additional exports, use [b]Profiles[/b] under [b]Advanced settings[/b]. The command line (manual install layout shown;
 under the installer the tools live in [b]mods\ER-Echo\tools\[/b]):
 
 [code]
@@ -218,24 +207,24 @@ Menu text follows the game: er_echo.ini → i18n section, language=[b]game[/b] (
 plain-text file (er_echo_i18n.example.ini → er_echo_i18n.ini), so wording can be changed without a recompile.
 See er-echo/docs/i18n.md.
 
-[spoiler][b]简体中文说明[/b]
+[spoiler][b]艾尔登回响 · 简体中文说明[/b]
 
-这个 mod 把「骨灰」变成你自己另一个存档里的角色：外观、体型、装备、等级、法术全部一致，战斗用游戏原生 AI。
+艾尔登回响把「骨灰」变成你自己另一个存档里的角色：外观、体型、装备、等级、法术全部一致，战斗用游戏原生 AI。
 支持一次召 1-3 个、赐福菜单里切换人数和号位、每个号位单独的「队友 AI」、玩家升级时队友跟着升级（并写回
 profile）、队友伤害修正与玩家褪色者一致、敌人生命按出场人数补正、菜单开关友伤
 （队友不会被当成敌人、也不会被锁定）、F12 把选中的装备给队友（没选中则把队友装备/法术恢复成档案原样），
 以及可选的 LLM 战斗导演。随包带一个内置角色 **Sanvenir**（Lv1，彩蛋 / 备用），不导出也能直接玩。
 
+0.3.0 为原版和法魂版提供独立的队友档案。可在 Setup 勾选游戏候选、花费队友自己的卢恩升级，并装备已拥有的物品和法术。实际出战的队友会记录玩家获得的卢恩和装备。赐福「战友」菜单可为单名队友复制玩家当前的武器、防具或法术，也可恢复该队友的档案配置。队友能拾取附近地图道具和敌人掉落，本版修复了拾取扫描引起的周期性卡顿。召唤时会等防具装配完再显形，并移除仿身泪滴的银色材质。
+
+本页介绍 0.3.0。Nexus 上已开放的版本请查看 [b]Files[/b] 标签页。[url=https://github.com/Sanvenir/ER-Echo]GitHub 项目页[/url]提供源码、构建说明和问题反馈入口。
+
 安装（推荐，一键）：
 
-1. 备份 `%APPDATA%\EldenRing\<你的 SteamID>\ER0000.sl2`；
-2. 装好加载器：原版 + Mod Engine 2，或原版 / Convergence 3.x + me3（安装器里有官方下载链接和步骤说明，
-   不打包、不分发加载器本身）；
-3. 解压主文件 `ER-Echo-Setup-0.2.0.zip`，运行 `ER-Echo-Setup.exe`；
-4. 填游戏路径（原版 `...\ELDEN RING\Game`；Convergence 为 `...\Convergence3\ConvergenceER`），
-   选加载器（自动 / Mod Engine 2 / me3），点「一键安装」——它会拷文件、导出存档角色、写 `profiles=`、
-   改加载器配置（都带备份），卸载也在同一页；
-5. 点同一页的「启动游戏」。
+1. 备份存档并退出游戏。
+2. 完整解压 [b]ER-Echo-Setup-0.3.0.zip[/b]，运行包内的 [b]ER-Echo-Setup.exe[/b]。
+3. 选原版 [b]ELDEN RING\Game[/b] 或法魂版 [b]ConvergenceER[/b] 目录。升级时沿用原安装目录，再点「一键配置」。首次导入会扫描对应版本的存档；原版缺少可用加载器时，Setup 可以下载官方便携版 me3。
+4. 点「启动游戏」离线游玩。在赐福打开「战友」选择队伍，或按 [b]F8[/b] 召唤。
 
 手动安装：用可选的「Manual Install」压缩包，解到 `ELDEN RING\Game`，按包内 `README.txt` 自己加
 `external_dlls` 和 `mod_loader` 条目，用包里带的 `launchmod_eldenring.bat` 启动（必须离线、关 EAC）。
@@ -246,7 +235,7 @@ profile）、队友伤害修正与玩家褪色者一致、敌人生命按出场�
 python er-echo\tools\export_profile_from_save.py --slot 2 -o profiles\slot2.json
 [/code]
 
-（安装器布局下工具在 `mods\ER-Echo\tools\`；也可以直接用安装器的「导出档案」页。）
+（安装器布局下工具在 `mods\ER-Echo\tools\`；也可以用 Setup 的「高级设置」→「角色导出」。）
 然后 `er_echo.ini` 里 `profiles=profiles/slot2.json`（可逗号分隔多个；末尾保留
 `profiles/builtin_sanvenir.json` 就还能带内置角色）。菜单语言默认在 i18n 段写 `language=game`
 （跟随游戏文本语言），也可以固定成 `en` / `zh-CN`，安装器「游戏内菜单语言」下拉框会直接写入。
@@ -306,15 +295,7 @@ aborted. Make sure the .bat passes -p ".\eldenring.exe" (the bundled one does).
 screenshots) is not injected into an elevated process. Steam achievements and cloud saves were not re-tested
 in elevated mode — verify on a throwaway save if that matters to you.
 
-[b]My antivirus (or VirusTotal) flags the installer.[/b] The installer is an [b]unsigned[/b] PyInstaller
-bundle (Python + Qt) and the mod DLL is loaded into the game process — both are well-known heuristic
-false-positive triggers; one engine on VirusTotal (Elastic) regularly flags unsigned installers. There is no
-persistence, no service/driver, no outbound network: the DLL talks only to a loopback socket (127.0.0.1:7811)
-for local tools, and the installer writes only into the game folder you choose and has an Uninstall button.
-The source, build scripts and per-build SHA-256 hashes are public:
-[url]https://github.com/Sanvenir/ER-Echo[/url]. If you would rather not run an .exe, use the manual archive.
-A code-signed build is planned; until then a single-engine hit is not a reason to worry — check the other
-engines and the hash.
+[b]My antivirus flags the installer.[/b] Setup is an unsigned PyInstaller bundle with Python and Qt. The mod DLL uses a local loopback socket (127.0.0.1:7811) for tools. Setup can contact GitHub to retrieve the official portable me3 loader when vanilla has no compatible loader. Check the file's status in [b]Files[/b] and report the exact filename, SHA-256, and detection name if you encounter a warning.
 
 [line]
 
@@ -341,9 +322,4 @@ THIRD-PARTY-LICENSES.txt and the LICENSES folder.
 
 [b][size=4]AI disclosure[/size][/b]
 
-This mod's code was written with substantial generative-AI assistance under human direction (design, testing,
-debugging, in-game verification). No AI-generated art, audio, voice or text is included in the mod itself. All
-page screenshots are real in-game captures. Tag: [b]AI-Generated Content[/b].
-
-[b]Do not remove this section[/b] — undisclosed generative-AI use is against Nexus Mods policy (see
-"AI Policy Changes 2026").
+Generative AI contributed to the code under human direction and generated the banner artwork inside Setup. AI also assisted with writing this page. The gameplay screenshots are in-game captures. Tags [b]AI-Generated Content[/b] and [b]AI Media[/b] apply.

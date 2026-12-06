@@ -30,6 +30,7 @@ use crate::i18n;
 
 const BASE_ID: u32 = 69100000;
 pub const MSG_LOADOUT_MENU: i32 = 69100009;
+pub const MSG_WIPE_RECOVERY: i32 = 69100023;
 pub const MSG_LOADOUT_SLOT: i32 = 69100024;
 pub const MSG_LOADOUT_ACTION: i32 = 69100028;
 const ID_COUNT: usize = 256;
@@ -150,6 +151,9 @@ pub fn refresh_texts() {
         ),
     );
     set_text(BASE_ID + 6, &i18n::text("back", &[]));
+    set_text(MSG_WIPE_RECOVERY as u32, &i18n::text(
+        if roster.wipe_recovery { "wipe_recovery_on" } else { "wipe_recovery_off" }, &[]
+    ));
     set_text(MSG_LOADOUT_MENU as u32, &i18n::text("loadout_menu", &[]));
     for (i, key) in ["loadout_reset", "loadout_magic", "loadout_weapons", "loadout_equipment"]
         .into_iter().enumerate()

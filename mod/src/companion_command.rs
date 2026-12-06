@@ -7,6 +7,13 @@ use fromsoftware_shared::FromStatic;
 
 use crate::{dist3, spirit, world_pos};
 
+#[path = "recall_trace.rs"]
+mod recall_trace;
+use recall_trace::RecallTrace;
+#[path = "focus_target.rs"]
+mod focus_target;
+use focus_target::Focus;
+
 // Paired with ai/096720_logic.lua. Shared mode, per-actor fixed point and stall tracking.
 const FORWARD: u32 = 6733;
 const RETURN: u32 = 6734;
@@ -17,6 +24,11 @@ const WARP: i32 = 15452;
 const NATIVE_ACK: u32 = 6736;
 const NATIVE_BATTLE: u32 = 6737;
 const NATIVE_WARP: u32 = 6738;
+const NATIVE_SEARCH_GOAL: u32 = 6802;
+const NATIVE_SEARCH_PAST_END: u32 = 6803;
+const NATIVE_PATH_REJECTED: u32 = 6804;
+const NATIVE_NO_FORWARD_POINT: u32 = 6805;
+const FOCUS: u32 = 6806;
 const HOME: f32 = 3.5;
 const STALL: u64 = 5 * 60;
 pub const LOGIC_ID: i32 = 96720;
@@ -27,6 +39,7 @@ enum Order {
     #[default]
     Idle,
     Search,
+    Attack,
     Return,
 }
 
@@ -58,6 +71,9 @@ struct State {
     seq: bool,
     initialized: bool,
     stalls: HashMap<FieldInsHandle, Progress>,
+    recall: Option<RecallTrace>,
+    focus: Option<Focus>,
+    logged_path_rejection: bool,
 }
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
 
@@ -80,14 +96,28 @@ fn publish(order: Order, seq: bool) -> Result<(), &'static str> {
     bank.set_flag(SEQUENCE, seq);
     bank.set_flag(FORWARD, order == Order::Search);
     bank.set_flag(RETURN, order == Order::Return);
+    bank.set_flag(FOCUS, order == Order::Attack);
     Ok(())
 }
 
-pub fn reset() {
+pub fn reset(world: &WorldChrMan, frame: u64) {
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(trace) = st.recall.take() {
+        trace.close(frame, "command_reset");
+    }
     if st.initialized || st.order != Order::Idle {
         let _ = publish(Order::Idle, false);
+        if let Some(focus) = st.focus.take() {
+            focus.release(world);
+        }
         *st = State::default();
+    }
+}
+
+pub(super) fn world_transition(frame: u64) {
+    let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(trace) = st.recall.take() {
+        trace.close(frame, "world_transition");
     }
 }
 
@@ -135,7 +165,12 @@ fn stop_attack(chr: &mut ChrIns) {
     }
 }
 
-pub fn issue(world: &mut WorldChrMan, recall: bool, frame: u64) -> Result<usize, &'static str> {
+pub fn issue(
+    world: &mut WorldChrMan,
+    recall: bool,
+    frame: u64,
+    source: &str,
+) -> Result<usize, &'static str> {
     if !installed() || crate::SAFE_MODE.load(Ordering::Acquire) {
         return Err("command AI is disabled or its logic binder is missing");
     }
@@ -146,19 +181,45 @@ pub fn issue(world: &mut WorldChrMan, recall: bool, frame: u64) -> Result<usize,
     {
         return Err("no living companion in the field");
     }
-    let order = if recall { Order::Return } else { Order::Search };
+    let target = world.main_player.as_ref()
+        .filter(|p| !recall && p.chr_ins.is_locked_on)
+        .map(|p| p.locked_on_enemy)
+        .filter(|h| focus_target::valid(world, *h));
+    let order = if recall { Order::Return } else if target.is_some() { Order::Attack } else { Order::Search };
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
     let flags = unsafe { CSEventFlagMan::instance_mut() }.map_err(|_| "event flags unavailable")?;
-    for id in [NATIVE_ACK, NATIVE_BATTLE, NATIVE_WARP] {
+    for id in [NATIVE_ACK, NATIVE_BATTLE, NATIVE_WARP, NATIVE_SEARCH_GOAL, NATIVE_SEARCH_PAST_END,
+               NATIVE_PATH_REJECTED, NATIVE_NO_FORWARD_POINT] {
         flags.virtual_memory_flag.set_flag(id, false);
     }
     let seq = !st.seq;
+    if let Some(old) = st.focus.take() {
+        old.release(world);
+    }
+    let mut focus = target.map(Focus::new);
+    if focus.as_mut().is_some_and(|f| !f.bind(world)) {
+        focus.take().unwrap().release(world);
+        publish(Order::Idle, seq)?;
+        st.order = Order::Idle;
+        return Err("could not bind the locked enemy to the companion AI");
+    }
     publish(order, seq)?;
+    let mut trace = st.recall.take();
+    if recall {
+        if let Some(old) = trace.take() {
+            old.close(frame, "next_recall");
+        }
+        trace = Some(RecallTrace::start(world, frame, source, st.order));
+    } else if let Some(trace) = &mut trace {
+        trace.finish(frame, if target.is_some() { "superseded_by_attack" } else { "superseded_by_search" });
+    }
     *st = State {
         order,
         began: frame,
         seq,
         initialized: true,
+        recall: trace,
+        focus,
         ..State::default()
     };
     let mut count = 0;
@@ -174,6 +235,15 @@ pub fn issue(world: &mut WorldChrMan, recall: bool, frame: u64) -> Result<usize,
         count += 1;
     }
     log::info!("gesture: command {order:?} issued to {count} at frame {frame}");
+    if let Some(target) = target {
+        log::info!("gesture: focus frame={frame} source={source} target={target} recipients={count}");
+    } else if !recall {
+        if let Some(player) = world.main_player.as_ref() {
+            let axis = player.chr_ins.chr_ctrl.as_ref().physics_model_matrix.2;
+            log::info!("gesture: search frame={frame} source={source} origin={:?} player_forward_xz=({:.3},{:.3})",
+                world_pos(&player.chr_ins), -axis.0, -axis.2);
+        }
+    }
     Ok(count)
 }
 
@@ -190,8 +260,36 @@ pub fn tick(world: &mut WorldChrMan, frame: u64) {
     if !st.initialized {
         st.initialized = publish(Order::Idle, false).is_ok();
     }
+    if let Some(trace) = &mut st.recall {
+        if !trace.tick(world, frame) {
+            st.recall = None;
+        }
+    }
     if st.order == Order::Idle {
         return;
+    }
+    if let Some(focus) = &mut st.focus {
+        if !focus_target::valid(world, focus.target) || (frame % 15 == 0 && !focus.bind(world)) {
+            log::info!("gesture: focus finished frame={frame} target={}", focus.target);
+            if publish(Order::Idle, false).is_ok() {
+                st.focus.take().unwrap().release(world);
+                st.order = Order::Idle;
+                for chr in world.summon_buddy_chr_set.characters().filter(|c| living(c)) {
+                    chr.apply_speffect(WAKE, true);
+                }
+            }
+            return;
+        }
+    }
+    if st.order == Order::Search && !st.logged_path_rejection {
+        if let Ok(flags) = unsafe { CSEventFlagMan::instance() } {
+            let bank = &flags.virtual_memory_flag;
+            if bank.get_flag(NATIVE_PATH_REJECTED) {
+                st.logged_path_rejection = true;
+                log::info!("gesture: search frame={} forward path rejected; checking nearer points; any_goal={} any_without_point={}",
+                    st.began, bank.get_flag(NATIVE_SEARCH_GOAL), bank.get_flag(NATIVE_NO_FORWARD_POINT));
+            }
+        }
     }
     let Some(player) = world.main_player.as_ref() else {
         return;
@@ -218,7 +316,8 @@ pub fn tick(world: &mut WorldChrMan, frame: u64) {
             st.stalls.remove(&id);
             continue;
         };
-        let home = dist3(pos, anchor) <= HOME;
+        let distance = dist3(pos, anchor);
+        let home = distance <= HOME;
         all_home &= home;
         if home || !can_warp || !grounded(chr) {
             st.stalls.remove(&id);
@@ -229,6 +328,9 @@ pub fn tick(world: &mut WorldChrMan, frame: u64) {
             since: frame,
         });
         if progress.stalled(pos, frame) {
+            if let Some(trace) = &st.recall {
+                trace.warp_request(frame, id, distance);
+            }
             chr.apply_speffect(WARP, true);
             log::info!("gesture: {id} stalled returning; requested individual native warp");
         }
@@ -239,6 +341,14 @@ pub fn tick(world: &mut WorldChrMan, frame: u64) {
         || (st.order == Order::Return && all_home && elapsed >= 60)
     {
         if publish(Order::Idle, false).is_ok() {
+            if let Some(focus) = st.focus.take() {
+                focus.release(world);
+            }
+            if st.order == Order::Return {
+                if let Some(trace) = &mut st.recall {
+                    trace.finish(frame, if count == 0 { "no_living_companions" } else { "arrived" });
+                }
+            }
             st.order = Order::Idle;
             st.stalls.clear();
             log::info!(
@@ -254,10 +364,18 @@ pub fn status() -> serde_json::Value {
     let seen = |id| flags.map(|f| f.virtual_memory_flag.get_flag(id));
     serde_json::json!({
         "mode": format!("{:?}", st.order),
+        "attack_target": st.focus.as_ref().map(|f| f.target.to_string()),
+        "native_attack_target_matches": st.focus.as_ref().map(|f| f.confirmed),
         "installed": installed(),
         "native_ack": seen(NATIVE_ACK),
         "native_battle_goal": seen(NATIVE_BATTLE),
         "native_warp_goal": seen(NATIVE_WARP),
+        "native_search_goal": seen(NATIVE_SEARCH_GOAL),
+        "native_search_past_end": seen(NATIVE_SEARCH_PAST_END),
+        "native_search_path_rejected": seen(NATIVE_PATH_REJECTED),
+        "native_search_no_forward_point": seen(NATIVE_NO_FORWARD_POINT),
+        "search_angle": (st.order == Order::Search).then_some(0),
+        "recall_watch": st.recall.as_ref().map(RecallTrace::status),
     })
 }
 

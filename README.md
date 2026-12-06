@@ -1,4 +1,4 @@
-# ER Echo
+# ER Echo · 艾尔登回响
 
 Summon characters from your own ELDEN RING save files as Spirit Ash companions: same face, body,
 gear, level and spells, driven by the game's native AI. Offline only.
@@ -36,15 +36,15 @@ follow / engage / catch-up / casting behaviour.
 
 | Where | What |
 |---|---|
-| **[Download 0.2.1 Setup](https://github.com/Sanvenir/ER-Echo/releases/download/v0.2.1/ER-Echo-Setup-0.2.1.zip)** | One-click installer for vanilla and The Convergence. See the [0.2.1 release notes](docs/RELEASE-NOTES-0.2.1.md). |
+| **[0.3.0 release notes](docs/RELEASE-NOTES-0.3.0.md)** | Changes in Setup, companion behavior and runtime performance |
 | **Nexus Mods** (main page) | Setup is the main file. Manual installation and the vanilla ESD fallback are optional downloads. |
 | **[GitHub Releases](https://github.com/Sanvenir/ER-Echo/releases/latest)** | Published builds and their checksums |
 
 | File | Purpose |
 |---|---|
-| `ER-Echo-Setup-0.2.1.zip` | **Recommended.** One-click installer: copies the mod, exports a save character, writes `profiles=` and the loader config (all with backups), uninstalls from the same window, launches the game. |
-| `ER-Echo-0.2.1.zip` | Manual install (no `.exe`): unzip into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the `mod_loader` entry yourself). |
-| `ER-Echo-0.2.1-ESD-fallback.zip` | Optional. Root-menu ESD variant, only if the runtime-injected "Comrades" entry never appears. |
+| `ER-Echo-Setup-0.3.0.zip` | **Recommended.** One-click installer: copies the mod, exports a save character, writes `profiles=` and the loader config (all with backups), uninstalls from the same window, launches the game. |
+| `ER-Echo-0.3.0.zip` | Manual install (no `.exe`): unzip into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the `mod_loader` entry yourself). |
+| `ER-Echo-0.3.0-ESD-fallback.zip` | Optional. Root-menu ESD variant, only if the runtime-injected "Comrades" entry never appears. |
 
 Requirements:
 
@@ -57,7 +57,7 @@ Requirements:
 Quick start:
 
 1. Back up your save.
-2. Extract `ER-Echo-Setup-0.2.1.zip` anywhere and run `ER-Echo-Setup.exe`.
+2. Extract `ER-Echo-Setup-0.3.0.zip` anywhere and run `ER-Echo-Setup.exe`.
 3. Set the game path, pick the loader, click **Install**, then **Launch game**.
 4. At a Site of Grace the first entry is **Comrades (n/m)**. `F8` also summons directly.
 
@@ -77,7 +77,7 @@ in this repository; use the manual archive if you prefer not to run an `.exe`.
 | MSYS2 binutils | extracted to `%USERPROFILE%\er-tools\binutils` (provides `mingw64\bin\as.exe`) | GNU linker |
 | Python | 3.11, `python` on PATH | installer and export tools |
 | Python packages | `PySide6`, `PyInstaller`, `Pillow` | installer build; scripts install them into `build\pydeps`, not system Python |
-| Game install | ELDEN RING 1.17.2 (optional) | `doctor.ps1`, copy DLL after build |
+| Game install | ELDEN RING 1.17.2 | payload build, optional Lua binder rebuild and local checks |
 
 The GNU toolchain is used because it ships `rust-lld` + MinGW and does **not** need Visual Studio
 Build Tools, but it lacks `as.exe`, hence MSYS2 binutils.
@@ -88,13 +88,14 @@ Build Tools, but it lacks `as.exe`, hence MSYS2 binutils.
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_all.ps1
 ```
 
-Runs all four steps below, prints the archives, and refreshes `nexus\release-checksums.txt`.
+Builds the current Cargo version, then extracts and tests the release ZIPs. Pass `-RebuildAi`
+when changing the companion Lua source. That step uses the local game installation.
 
 ### Step by step
 
 ```powershell
-# 1) Rust DLL -> mod\target\release\er_echo.dll (also copied to the game folder if one is detected)
-powershell -NoProfile -ExecutionPolicy Bypass -File mod\build.ps1
+# 1) Rust DLL -> mod\target\release\er_echo.dll
+powershell -NoProfile -ExecutionPolicy Bypass -File mod\build.ps1 -BuildOnly
 
 # 2) Installer payload -> build\payload (DLL, docs, launcher bats, talk ESD, licences)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_payload.ps1 -SkipBuild
@@ -102,7 +103,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_payload.ps1 -S
 # 3) Installer -> dist\tools\ER-Echo-Setup\ (PyInstaller onedir; installs PySide6/PyInstaller/Pillow on first run)
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_gui_exe.ps1 -SkipPayload
 
-# 4) Release archives -> dist\nexus\ plus nexus\release-checksums.txt
+# 4) Release archives and SHA-256 manifest -> dist\nexus\<version>\
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_nexus.ps1 -SkipBuild
 ```
 
@@ -112,11 +113,11 @@ Outputs:
 |---|---|---|
 | `er_echo.dll` | `mod\target\release\` | Rust DLL, about 1.6 MB |
 | payload | `build\payload\` | DLL, AI, vanilla grace ESD, edition-specific ID tables and supporting files |
-| `ER-Echo-Setup.exe` + `_internal\` | `dist\tools\ER-Echo-Setup\` | onedir, about 73 MB; ship the whole folder |
-| `ER-Echo-Setup-<ver>.zip` | `dist\nexus\` | main download, about 30 MB |
-| `ER-Echo-<ver>.zip` | `dist\nexus\` | manual install, about 1 MB |
-| `ER-Echo-<ver>-ESD-fallback.zip` | `dist\nexus\` | optional ESD variant |
-| `release-checksums.txt` | `nexus\` | SHA-256 of the three archives and the DLL |
+| `ER-Echo-Setup.exe` + `_internal\` | `dist\tools\ER-Echo-Setup\` | local onedir build |
+| `ER-Echo-Setup-<ver>.zip` | `dist\nexus\<ver>\` | main download with the full Setup runtime |
+| `ER-Echo-<ver>.zip` | `dist\nexus\<ver>\` | manual install |
+| `ER-Echo-<ver>-ESD-fallback.zip` | `dist\nexus\<ver>\` | optional ESD variant |
+| `release-checksums.txt` | `dist\nexus\<ver>\` | SHA-256 of the three archives and the DLL, also copied to `nexus\` |
 
 ### Build notes
 
@@ -205,13 +206,8 @@ python tools\ipc_send.py rebuild_clone --arg mode=model
 
 ## Releasing
 
-1. Bump the version in `mod/Cargo.toml` and keep page / file names in sync.
-2. Build: `powershell -File tools\build_all.ps1`.
-3. Check `nexus\release-checksums.txt`.
-4. **Nexus:** follow [nexus/checklist.md](nexus/checklist.md); if a file is quarantined, use
-   [nexus/nexus-quarantine-appeal.md](nexus/nexus-quarantine-appeal.md).
-5. **GitHub:** `powershell -File tools\publish_github_release.ps1 -DryRun`, then run it without
-   `-DryRun` (or follow [docs/RELEASING.md](docs/RELEASING.md) for the web UI / `gh`).
+Use the [release runbook](docs/RELEASING.md) to build and verify one set of archives for both channels.
+The [Nexus checklist](nexus/checklist.md) covers page fields, file categories and screenshots.
 
 ## Compatibility and known limitations
 

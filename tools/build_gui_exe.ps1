@@ -9,7 +9,7 @@
       dist\tools\ER-Echo-Setup\_internal\payload\...   <- mod files used by the installer
       dist\tools\ER-Echo-Setup-<Version>.zip
 
-  Ship that zip: the user unzips it anywhere, runs the exe, types the game path.
+  The release packager copies that zip unchanged into dist\nexus\<Version>.
 
   Dependencies go to er-echo\build\pydeps (does not touch the system Python).
 
@@ -23,7 +23,7 @@ param(
     [switch]$SkipIcon,
     [switch]$SkipPayload,
     [switch]$Onefile,
-    [string]$Version = '0.2.1'
+    [string]$Version = '0.3.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -52,6 +52,7 @@ if (-not $SkipInstall) {
     if (-not (Has-Module 'PySide6')) { $need += 'PySide6' }
     if (-not (Has-Module 'PyInstaller')) { $need += 'pyinstaller' }
     if (-not (Has-Module 'PIL')) { $need += 'pillow' }
+    if (-not (Has-Module 'zstandard')) { $need += 'zstandard' }
     if ($need.Count -gt 0) {
         Write-Host ("[..] install deps: " + ($need -join ', ')) -ForegroundColor Cyan
         & python -m pip install --disable-pip-version-check --no-input --target $deps @need `
@@ -73,7 +74,7 @@ if (-not (Test-Path (Join-Path $payload 'shared\er_echo.dll'))) {
 }
 
 # ---------------------------------------------------------------- icon
-$icon = Join-Path $repo 'build\icon.ico'
+$icon = Join-Path $tools 'setup_art\echo.ico'
 if (-not $SkipIcon) {
     Write-Host '[..] building icon ...' -ForegroundColor Cyan
     & python (Join-Path $tools 'make_gui_icon.py')
@@ -109,6 +110,11 @@ $pyArgs = @(
     '--workpath', (Join-Path $repo 'build\pyinstaller-onedir'),
     '--specpath', (Join-Path $repo 'build'),
     '--add-data', ($payload + ';payload'),
+    '--add-data', ((Join-Path $tools 'setup_art') + ';setup_art'),
+    '--copy-metadata', 'Pillow',
+    '--copy-metadata', 'zstandard',
+    # Pillow can discover NumPy even though Setup only uses its image APIs.
+    '--exclude-module', 'numpy',
     '--hidden-import', 'er_echo_setup',
     '--hidden-import', 'profile_export_gui',
     '--hidden-import', 'export_profile_from_save'
@@ -131,13 +137,14 @@ $exe = Join-Path $onedir ($name + '.exe')
 if (-not (Test-Path $exe)) { throw "no artifact: $exe" }
 
 # PySide6 的 PyInstaller hook 会把整个 Qt 都装进来；这个安装器只用 Qt Widgets（raster 渲染），
-# Quick/Qml/Pdf/Network 和软件 OpenGL 回退（opengl32sw.dll，约 20 MB）都用不到。
+# Quick/Qml/Pdf 和软件 OpenGL 回退（opengl32sw.dll，约 20 MB）都用不到。
+# QtNetwork 提供单例唤醒用的本地命名管道。
 # 删完下面的 --selftest-setup 会验证 exe 仍能跑；GUI 不依赖这些。
 $trim = @(
     'PySide6\opengl32sw.dll',
     'Qt6Quick.dll', 'Qt6QuickWidgets.dll', 'Qt6QuickControls2.dll', 'Qt6QuickControls2Impl.dll',
     'Qt6Qml.dll', 'Qt6QmlModels.dll', 'Qt6QmlMeta.dll', 'Qt6QmlWorkerScript.dll',
-    'Qt6Pdf.dll', 'Qt6Network.dll'
+    'Qt6Pdf.dll'
 )
 $freed = 0
 foreach ($rel in $trim) {
@@ -153,7 +160,7 @@ Write-Host ("[ok] {0} ({1} MB)" -f $exe, [math]::Round((Get-Item $exe).Length / 
 $readme = Join-Path $dist 'README-Setup.txt'
 # Always regenerate: the instructions ship next to the exe and change with the GUI.
 $text = @"
-ER Echo $Version - installer / profile exporter
+艾尔登回响 / ER Echo $Version - installer / profile exporter
 ============================================
 
 Run ER-Echo-Setup.exe, enter the game path, and click "Set up ER Echo".
@@ -170,6 +177,8 @@ writes <Game>\er-echo.me3 and the Launch button runs `me3 launch -p .\er-echo.me
 After exiting the game, open "Companion archives" to spend companions' runes, edit
 their loadouts, or switch archives. "Refresh appearance" updates the original
 character's appearance. "Scan into new archive" imports current save data again.
+The loadout editor reads item images and descriptions from the selected edition's
+local game files. Choose a slot, browse owned items, then equip and save.
 Use "In-game candidate" to choose which companions appear in the game roster.
 Select one or more companions to remove them from the current archive.
 
@@ -177,16 +186,14 @@ Select one or more companions to remove them from the current archive.
   Convergence 3.x        : ...\Convergence3\ConvergenceER
 
 Advanced settings also exposes the manual character export tab.
+Closing the window keeps Setup in the Windows notification area. Click its icon
+or run ER-Echo-Setup.exe again to reopen the same window. Use Quit from the tray
+menu to exit.
 onedir build: copy the whole folder, not just the exe.
 "@
 [IO.File]::WriteAllText($readme, $text, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath $readme -Destination $onedir -Force
 Copy-Item -LiteralPath (Join-Path $repo "docs\RELEASE-NOTES-$Version.md") -Destination $onedir -Force
-
-$onedirZip = Join-Path $dist ($name + '-' + $Version + '.zip')
-if (Test-Path $onedirZip) { Remove-Item $onedirZip -Force }
-Compress-Archive -Path $onedir -DestinationPath $onedirZip -CompressionLevel Optimal
-Write-Host ("[ok] {0} ({1} MB)" -f $onedirZip, [math]::Round((Get-Item $onedirZip).Length / 1MB, 2)) -ForegroundColor Green
 
 # ---------------------------------------------------------------- frozen selftest
 Write-Host '[..] frozen selftest (--selftest-setup) ...' -ForegroundColor Cyan
@@ -206,6 +213,13 @@ if (Test-Path $probe) {
     throw 'Setup self-test produced no report'
 }
 
+# Pack the tested onedir with the exe at the archive root and portable entry names.
+$archiveBase = Join-Path $dist ($name + '-' + $Version)
+& python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" $archiveBase $onedir
+if ($LASTEXITCODE -ne 0) { throw 'Setup ZIP creation failed' }
+$onedirZip = $archiveBase + '.zip'
+Write-Host ("[ok] {0} ({1} MB)" -f $onedirZip, [math]::Round((Get-Item $onedirZip).Length / 1MB, 2)) -ForegroundColor Green
+
 # ---------------------------------------------------------------- onefile (optional)
 if ($Onefile) {
     Write-Host '[..] packaging onefile (not recommended) ...' -ForegroundColor Cyan
@@ -217,7 +231,11 @@ if ($Onefile) {
         '--distpath', (Join-Path $repo 'build\onefile'),
         '--workpath', (Join-Path $repo 'build\pyinstaller-onefile'),
         '--specpath', (Join-Path $repo 'build'),
-        '--add-data', ($payload + ';payload')
+        '--add-data', ($payload + ';payload'),
+        '--add-data', ((Join-Path $tools 'setup_art') + ';setup_art'),
+        '--copy-metadata', 'Pillow',
+        '--copy-metadata', 'zstandard',
+        '--exclude-module', 'numpy'
     )
     if (Test-Path $icon) { $oneArgs += @('--icon', $icon) }
     if (Test-Path $verFile) { $oneArgs += @('--version-file', $verFile) }

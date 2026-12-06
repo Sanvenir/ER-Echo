@@ -9,6 +9,8 @@ full text is included in THIRD-PARTY-LICENSES.txt and the LICENSES folder.
 
 Paramdex and the wider Elden Ring modding community - parameter names and structure documentation.
 
+SoulsFormats / Smithbox - reference for Elden Ring's regulation and PC texture formats.
+
 ESDLang (thefifthmatt) - esdtool, used to build the optional root-menu ESD fallback.
 
 Mod Engine 2 (Soulsmods) - the loader this mod is developed and tested against.
@@ -47,7 +49,8 @@ Nexus 自 2026-11-03 起强制披露生成式 AI 的使用（缓冲期到 2027-0
 
 - 代码 MIT/Apache：允许他人复用/修改（页面写「with credit」，并给出 GitHub 源码地址）。
 - 发布物（本压缩包）：不允许转到其他站点，链接回本页。
-- 资产：本 mod 不含原创美术资产。**主包和安装器 payload 里都有** talk ESD（赐福菜单挂载点，
+- 资产：Setup 的废墟横幅为内置图像工具生成的原创美术。装备及法术图片和介绍在打开队友编辑器时
+  从玩家本地安装读取，安装包不分发这些物品资源。**主包和安装器 payload 里都有** talk ESD（赐福菜单挂载点，
   改过的游戏数据），fallback 包是同一文件的根菜单变体；两者都只随本 mod 分发，不单独授权再分发。
 - 参数表：`tables\convergence\*.json` 是我们自己的 DLL 从运行中的 regulation dump 出来的**纯数值 ID 表**，
   不含 The Convergence 的文件/代码/美术；页面写明来源即可。
@@ -61,6 +64,12 @@ Nexus 自 2026-11-03 起强制披露生成式 AI 的使用（缓冲期到 2027-0
 > Nexus 的权限字段约束的是**本页发布物（压缩包）**，不是代码许可。代码是 MIT/Apache（可复用、
 > 可改，署名即可），压缩包不经允许不转传——两句话同时成立，页面里已经分开写。
 > 如果审核或用户问起，就按这个口径回答，不用改许可。
+
+### Setup 横幅
+
+横幅文件为 `tools/setup_art/abbey.jpg`，使用内置图像生成工具制作。提示词如下。
+
+> Use case: stylized-concept. Asset: original dark fantasy location painting to use as a wide desktop mod manager masthead. A roofless ruined stone abbey in a rocky valley, seen in near silhouette through a warm amber mist, with scattered low yellow-gold grasses and a faint evening glow behind the ruins. Cinematic, refined painterly realism with fine atmospheric grain and layered depth. Right half contains the silhouettes and light. Left half is charcoal shadow with only a little mist and quiet texture for ivory text to be laid over later. Design the action within a thin horizontal band through the center of the canvas so it still reads cropped as a very wide short masthead. Near black olive with aged brass and restrained amber, never oversaturated. No text, no logos, no characters, no symbols, no overlay, no UI, no watermark. Entirely original, no landmarks or assets from existing games. Landscape aspect ratio.
 
 ## 5. 需要向第三方「申请」吗（结论表）
 

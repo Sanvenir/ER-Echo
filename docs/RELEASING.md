@@ -1,171 +1,52 @@
-# 发布到 GitHub Releases
+# ER Echo 发布手册
 
-仓库有两个分发渠道，**同一批 zip**：
+Nexus Mods 和 GitHub Releases 使用同一批 ZIP。当前候选版是 **0.3.0**，版本目录是 `dist\nexus\0.3.0\`。
 
-| 渠道 | 用途 | 入口 |
-|---|---|---|
-| Nexus Mods | 主要受众、评论/问题都在这边 | `nexus/checklist.md` |
-| GitHub Releases | 备份下载、给「不想用 Nexus / 想核对 hash」的人、给 CI/镜像 | 本文 |
+| 文件 | 用途 | Nexus | GitHub |
+|---|---|---|---|
+| `ER-Echo-Setup-0.3.0.zip` | 一键配置，含 Setup.exe 和完整运行库 | Main files | 上传 |
+| `ER-Echo-0.3.0.zip` | 熟悉加载器配置的玩家手动安装 | Optional files | 上传 |
+| `ER-Echo-0.3.0-ESD-fallback.zip` | 原版赐福未显示「战友」入口时的备用 ESD | Optional files | 上传 |
+| `release-checksums.txt` | 三个 ZIP 的字节数和 SHA-256，以及 DLL 的 SHA-256 | 核对和审核申诉 | 上传 |
 
-GitHub Release 的资产就是 `dist/nexus/` 里那三个 zip（外加 `nexus/release-checksums.txt`）。
-不要传源码 zip —— GitHub 每个 release 会自动附 `Source code (zip/tar.gz)`。
+`dist\tools\` 存放 Setup 构建产物，`build\payload\` 是嵌入安装器的文件，`build\nexus-stage\` 是手动包与 fallback 的暂存目录。旧式平铺包和实验插件包见 `tools\package_release.ps1`、`tools\package_plugin.ps1`，用于本地旧布局和插件测试。
 
----
+此次整理前的 ZIP 按原版本存放在 `dist\nexus\legacy\`，包括上一轮的 `0.3.0` 候选包。正式发布从 `dist\nexus\0.3.0\` 取文件。
 
-## 0. 发之前
+## 本地准备
 
-```powershell
-# 1) 构建（产物在 dist\nexus\，同时会更新 nexus\release-checksums.txt）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_all.ps1
+1. 核对 `mod/Cargo.toml`、`mod/Cargo.lock`、[版本说明](RELEASE-NOTES-0.3.0.md)和 [Nexus 页面字段](../nexus/page-fields.md)。后续版本从 Cargo 版本号派生构建目录，发布时显式传相同版本给上传脚本。
+2. 从仓库根目录运行构建和干跑。Lua 有改动时使用 `-RebuildAi`，其余构建可以省略该参数。
 
-# 2) 确认工作区干净、已 push
-git status
-git push origin main
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_all.ps1 -RebuildAi
+   powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish_github_release.ps1 -Version 0.3.0 -DryRun
+   ```
 
-# 3) 版本号三处一致：mod\Cargo.toml、页面、文件名
-```
+3. 构建会检查三个 ZIP 的完整性，解压 Setup 并运行自检，在原版 ME2 和法魂 me3 临时目标里安装并对比 DLL 与 AI binder。干跑会检查三个 ZIP 的字节数和 SHA-256，并列出四个 GitHub 资产及预计使用的提交。
+4. 按 [Nexus 发布清单](../nexus/checklist.md) 完成剩余验收。确认后固定版本目录里的 ZIP 和清单，发布和审核使用同一份文件。已发布内容有修改时，升版本并生成新的版本目录。
 
-`tools\build_all.ps1` 会按顺序跑：DLL → 安装器 payload → `ER-Echo-Setup.exe` → 三个 zip，并打印
-每个产物的路径/大小。构建细节见 README 的「从源码构建」。
+## 正式发布
 
-> **已经发布的版本不要再跑 `build_all.ps1`**：重新构建会改变 PE 时间戳/zip 内容，hash 与已上传的
-> 资产对不上，Nexus 那边的申诉 hash 也会失效。要改包就升版本号，发新 release。
+收到发布确认后，提交与包对应的源码、版本说明和仓库中的 `nexus/release-checksums.txt`，再将该提交推送到 `origin/main`。保留本地已经验收的 ZIP，提交校验清单后无需重打包。重跑干跑，确认 HEAD、tag、版本和四个资产。若包里的源码或资源有变动，重新构建并验收后再提交。
 
----
+### GitHub Releases
 
-## 1. 打 tag
-
-> **当前状态（2026-11-24）**：`v0.1.0` 已发布在
-> <https://github.com/Sanvenir/ER-Echo/releases/tag/v0.1.0>，tag 指向 `514d7e3`，资产 3 个 zip +
-> `release-checksums.txt`。下面「移动旧 tag」的步骤是首次发布时的一次性历史记录；之后每个版本
-> **新建** tag 即可，不要再 force。
-
-首次发布时 `v0.1.0` 曾打在早期提交 `a3e7fd7` 上，且当时没有任何 release 用过它，所以把 tag 移到
-发布提交（`514d7e3`）是安全的。历史命令（不要再对已发布的版本执行）：
+用具备仓库 Contents 写权限的凭据。脚本依次尝试 `-Token`、`GITHUB_TOKEN`、本机 Git 凭据。
 
 ```powershell
-git tag -f v0.1.0 HEAD
-git push --force origin v0.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish_github_release.ps1 -Version 0.3.0 -Draft
 ```
 
-以后每个版本都换新 tag，不需要 force：
+脚本确认工作区干净且 HEAD 已推送，创建或复用指向同一提交的 `v0.3.0`，并把四个资产上传到草稿。上传中断时，在同一版本和同一草稿下加 `-UpdateExisting` 补传。保留 `-Draft`，核对草稿正文与四个资产后在网页发布。已有同名 tag 指向其他提交时，先核对该 tag 的来源和状态。
 
-```powershell
-git tag v0.2.1
-git push origin v0.2.1
-```
+也可以在 GitHub 网页选择指向发布提交的 `v0.3.0`，标题填 `ER Echo 0.3.0`，正文用 [版本说明](RELEASE-NOTES-0.3.0.md)，并附上版本目录中的四个文件。
 
-> 如果哪天需要撤销：`git tag -f v0.1.0 a3e7fd7; git push --force origin v0.1.0`
-> （发布页已经引用新 tag 时不要这么做）。
+### Nexus Mods
 
----
+按 [发布清单](../nexus/checklist.md) 更新页面。文件类别按上表选择，文件描述用 [file-description.md](../nexus/file-description.md)，更新日志用 [changelog.md](../nexus/changelog.md)。若进入审核申诉，用本次清单里的 SHA-256 和原 ZIP。
 
-## 2. 方式 A：网页操作（一次性最省事）
+## 发布后核对
 
-1. 打开 <https://github.com/Sanvenir/ER-Echo/releases> → **Draft a new release**。
-2. **Choose a tag** 选 `v0.2.1`（已经 push 上去的那个）。
-3. Release title：`ER Echo 0.2.1`。
-4. 描述：把 `docs/RELEASE-NOTES-0.2.1.md` 全文粘进去（或从 `nexus/changelog.md` 的 0.2.1 段复制）。
-5. 拖入 4 个资产（顺序无所谓）：
-   - `dist/nexus/ER-Echo-Setup-0.2.1.zip`（主文件，约 28 MB）
-   - `dist/nexus/ER-Echo-0.2.1.zip`（手动安装）
-   - `dist/nexus/ER-Echo-0.2.1-ESD-fallback.zip`
-   - `nexus/release-checksums.txt`
-6. 勾选 **Set as the latest release**；不要勾 pre-release。
-7. **Publish release**。
-8. 打开 release 页，逐个点资产确认能下载、大小对得上。
-
-> 单文件上限 2 GB，我们这个 30 MB 没问题。GitHub 没有「病毒扫描隔离」流程，但 Windows 用户下载
-> 未签名 exe 仍可能看到 SmartScreen 提示——页面上已经写了说明和 hash。
-
----
-
-## 3. 方式 B：脚本 + token（可重复，推荐）
-
-`tools/publish_github_release.ps1` 走 GitHub REST API：建 tag（必要时移动）→ 建 release →
-逐个上传资产 → 打印 release 和资产 URL。它可以复用本机 `git credential` 里保存的 GitHub 凭据，
-也可以读环境变量。
-
-### 3.1 准备 token（任选一种）
-
-- **复用本机凭据（最方便）**：脚本默认用 `git credential fill` 取 GitHub 的 OAuth token；
-  只要 `git push` 不用输密码，这一步就能过。
-- **自己建 PAT**：GitHub → Settings → Developer settings →
-  - Classic token：勾 **repo**（`repo` 已包含 release 读写）；
-  - 或 Fine-grained token：Repository access 选 `Sanvenir/ER-Echo`，Permissions →
-    **Contents: Read and write**。
-  然后：
-
-  ```powershell
-  $env:GITHUB_TOKEN = 'ghp_xxx'   # 只在当前窗口生效
-  ```
-
-### 3.2 先干跑
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish_github_release.ps1 -DryRun
-```
-
-会打印：将使用的 tag/commit、要上传的 4 个文件及 SHA-256、release 标题。不会改任何东西。
-
-### 3.3 正式发
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\publish_github_release.ps1
-```
-
-常用参数：
-
-| 参数 | 说明 |
-|---|---|
-| `-Version 0.2.1` | 版本号（默认 `0.2.1`），决定 tag `v0.2.1`、release 标题和默认资产名 |
-| `-Tag v0.2.1` | 显式指定 tag |
-| `-Repo Sanvenir/ER-Echo` | 换仓库时用 |
-| `-NotesFile docs\RELEASE-NOTES-0.2.1.md` | release 正文来源（默认按版本号找） |
-| `-Assets <路径...>` | 默认 `dist\nexus\*.zip` + `nexus\release-checksums.txt` |
-| `-MoveTag` | tag 已存在但不在 HEAD 时，强制移动（等于上面的 `git tag -f` + force push） |
-| `-Draft` / `-Prerelease` | 建草稿 / 标预发布 |
-| `-DryRun` | 只打印计划 |
-
-脚本的行为：工作区不干净会**警告**但继续；tag 不存在会自动创建并 push；已存在但不在 HEAD
-且没有 `-MoveTag` 时会停下，避免误移；release 已存在时报错并提示去网页删除或换 tag。
-
----
-
-## 4. 方式 C：GitHub CLI（如果你装了 gh）
-
-```powershell
-winget install --id GitHub.cli -e
-gh auth login
-
-gh release create v0.2.1 `
-  dist/nexus/ER-Echo-Setup-0.2.1.zip `
-  dist/nexus/ER-Echo-0.2.1.zip `
-  dist/nexus/ER-Echo-0.2.1-ESD-fallback.zip `
-  nexus/release-checksums.txt `
-  --title "ER Echo 0.2.1" `
-  --notes-file docs/RELEASE-NOTES-0.2.1.md `
-  --latest
-```
-
----
-
-## 5. 发完之后
-
-1. 在 Nexus 页面/README 里补 GitHub Release 链接（备用下载 + hash 核对）。
-2. 核对 `nexus/release-checksums.txt` 里三个 zip 的 hash 与 release 资产一致。
-3. 记到 `nexus/checklist.md` 的发布记录（日期 / tag / release URL / Nexus 状态）。
-4. 下次发版流程：改 `Cargo.toml` 版本 → `tools\build_all.ps1` → 新 tag → 跑脚本。
-
----
-
-## 6. 常见问题
-
-| 现象 | 处理 |
-|---|---|
-| `401 Bad credentials` | token 过期/没带 `repo`（或 Contents 读写）权限；重新建 PAT 或 `git credential approve` 更新本机凭据 |
-| `403 Forbidden` + `rate limit` | 未认证请求限额；脚本已用 token，确认 header 生效 |
-| `422 Validation Failed`（建 release） | 同名 tag/release 已存在；去网页删掉旧 release，或换版本号 |
-| 上传中途断（`unexpected EOF`） | GitHub 大文件偶发；脚本会重试 3 次，仍失败就重跑（已上传的资产会跳过） |
-| 资产大小不对 | 传之前重新 `tools\build_all.ps1`，不要手工改名 |
-| tag 指错提交 | `git tag -f vX.Y.Z <commit>; git push --force origin vX.Y.Z`，再重建 release |
+1. 核对两个渠道的版本号与文件名。下载三个 ZIP，对照本地版本目录中的 `release-checksums.txt`。
+2. 在 Nexus 页面补上 GitHub 镜像链接，将日期、提交、tag 和两个渠道的链接记入发布记录。

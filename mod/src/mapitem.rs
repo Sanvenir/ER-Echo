@@ -16,90 +16,115 @@
 //!
 //! 安全：逐页 `VirtualQuery`，只拷「已提交且可读」的页；不调用任何游戏函数、不写内存。
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use eldenring::cs::MapItemMan;
 use fromsoftware_shared::FromStatic;
 
 static LAST: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
-// 实测布局（2026-11-29，见 docs/implementation-log.md §36.3 / §37）：
-//   MapItemMan +0xa0 = **上一件**放置物品的 ItemId（滞后一件，不能当「最新放置」用）
-//   管理器里的指针字段指向地面实体，实体有两种同构布局：
-//     A: +0x44 = item param id，+0x20/+0x24/+0x28 = 坐标
-//     B: +0x64 = item param id，+0x40/+0x44/+0x48 = 坐标
-const OBJ_POS_OFF: usize = 0x40;
-const OBJ_ITEM_ID_OFF: usize = 0x64;
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleA(name: *const u8) -> *mut std::ffi::c_void;
+}
 
-/// 一个地面实体（玩家放置的 / 地图上原有的都在里面）。
+pub(crate) const PLAYER_DROPS: usize = 0x20;
+pub(crate) const PICKUP_LISTS: [usize; 3] = [0x30, 0x40, 0x50];
+
+pub(crate) fn lists_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| unsafe {
+        let base = GetModuleHandleA(b"eldenring.exe\0".as_ptr()) as usize;
+        // 1.17.2 native handle lookup: verify the list head and next-pointer loads.
+        base != 0
+            && crate::ezstate::memory_readable(base + 0x564624, 0x117)
+            && [
+                (0x564624, b"\x48\x8b\x5e\x20"),
+                (0x564657, b"\x48\x8b\x5e\x30"),
+                (0x564697, b"\x48\x8b\x5e\x40"),
+                (0x5646d7, b"\x48\x8b\x5e\x50"),
+                (0x564641, b"\x48\x8b\x1b\x48"),
+            ]
+            .into_iter()
+            .all(|(rva, bytes)| {
+                std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) == bytes
+            })
+    })
+}
+
+#[repr(C)]
+pub(crate) struct MapItemNode {
+    next: *const MapItemNode,
+    _unk08: [std::mem::MaybeUninit<u8>; 0x18],
+    pub handle: u32,
+    _unk24: [std::mem::MaybeUninit<u8>; 0x14],
+    pub block: u32,
+    pub local_pos: [f32; 3],
+    _unk48: [std::mem::MaybeUninit<u8>; 0x18],
+    item_count: u32,
+    first_item_id: std::mem::MaybeUninit<u32>,
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(MapItemNode, handle) == 0x20);
+    assert!(std::mem::offset_of!(MapItemNode, block) == 0x38);
+    assert!(std::mem::offset_of!(MapItemNode, local_pos) == 0x3c);
+    assert!(std::mem::offset_of!(MapItemNode, item_count) == 0x60);
+    assert!(std::mem::offset_of!(MapItemNode, first_item_id) == 0x64);
+};
+
+/// Walk a game-owned list during FrameBegin, without probing every node with VirtualQuery.
+///
+/// SAFETY: The game layout must pass `lists_supported`. The manager and list
+/// must be live and unmodified while nodes are borrowed on the game thread.
+pub(crate) unsafe fn nodes(
+    manager: &MapItemMan,
+    head: usize,
+) -> impl Iterator<Item = &MapItemNode> {
+    let base = (manager as *const MapItemMan).cast::<u8>();
+    let mut next = base.add(head).cast::<*const MapItemNode>().read();
+    std::iter::from_fn(move || {
+        let node = next.as_ref()?;
+        next = node.next;
+        Some(node)
+    })
+    .take(512)
+}
+
+/// Ground equipment placed by the player.
 pub(crate) struct GroundEntity {
     pub ptr: usize,
     pub item_id: u32,
     pub pos: Option<(f32, f32, f32)>,
 }
 
-fn read_pos(buf: &[u8], off: usize) -> Option<(f32, f32, f32)> {
-    if buf.len() < off + 12 {
-        return None;
-    }
-    let p = unsafe { (buf.as_ptr().add(off) as *const (f32, f32, f32)).read() };
-    if !p.0.is_finite() || !p.1.is_finite() || !p.2.is_finite() {
-        return None;
-    }
-    if (p.0 == 0.0 && p.1 == 0.0 && p.2 == 0.0) || p.0.abs() > 1e6 || p.1.abs() > 1e6 || p.2.abs() > 1e6 {
-        return None;
-    }
-    Some(p)
-}
-
-/// 扫描管理器里的候选实体：所有「像堆指针」的字段都跟进去看 item id。
-///
-/// 不依赖某个固定偏移的语义（`+0xa0` 实测滞后一件、`+0x20` 在有的存档恒为 0），
-/// 而是把管理器当指针表扫：对象 `+0x44`（坐标 `+0x20`）或 `+0x64`（坐标 `+0x40`）
-/// 里是**带 category 高位的 ItemId**，只接受武器/防具/护符三类（`raw >> 28` 为 0/1/2），
-/// 坐标 float 的高位是 Goods 或更大，天然被挡掉。
 pub(crate) fn scan_ground() -> Vec<GroundEntity> {
-    let mut out = Vec::new();
-    let Ok(man) = (unsafe { MapItemMan::instance() }) else {
-        return out;
-    };
-    let base = man as *const MapItemMan as usize;
-    let buf = read_committed(base, 0x400);
-    for off in (0..buf.len().saturating_sub(8)).step_by(8) {
-        let ptr = u64_at(&buf, off) as usize;
-        if !looks_like_heap_ptr(ptr as u64) {
-            continue;
-        }
-        if out.len() >= 32 {
-            break;
-        }
-        let obj = read_committed(ptr, OBJ_ITEM_ID_OFF + 4);
-        if obj.len() < OBJ_ITEM_ID_OFF + 4 {
-            continue;
-        }
-        for (id_off, pos_off) in [(0x44usize, 0x20usize), (OBJ_ITEM_ID_OFF, OBJ_POS_OFF)] {
-            let raw = u32_at(&obj, id_off);
-            // 实体里存的是**带 category 高位的 ItemId**：武器=0、防具=1、护符=2。
-            // 只接受这三类：坐标 float 的高 4 位通常是 4（Goods）或更大，会被挡掉。
-            // （之前用 `id > 0x0FFFFFFF` 过滤，把防具/护符全误杀了。）
-            if !matches!(raw >> 28, 0 | 1 | 2) {
-                continue;
-            }
-            let item_id = raw & 0x0FFF_FFFF;
-            if item_id == 0 {
-                continue;
-            }
-            if out.iter().any(|e: &GroundEntity| e.ptr == ptr && e.item_id == item_id) {
-                continue;
-            }
-            out.push(GroundEntity {
-                ptr,
-                item_id,
-                pos: read_pos(&obj, pos_off),
-            });
-        }
+    if !lists_supported() {
+        return Vec::new();
     }
-    out
+    let Ok(manager) = (unsafe { MapItemMan::instance() }) else {
+        return Vec::new();
+    };
+    unsafe { nodes(manager, PLAYER_DROPS) }
+        .filter_map(|node| {
+            if node.item_count == 0 {
+                return None;
+            }
+            // Leave creates one item entry, immediately after the node header.
+            let ptr = node as *const MapItemNode;
+            let raw = unsafe { node.first_item_id.assume_init() };
+            let item_id = raw & 0x0FFF_FFFF;
+            if !matches!(raw >> 28, 0..=2) || item_id == 0 {
+                return None;
+            }
+            let [x, y, z] = node.local_pos;
+            Some(GroundEntity {
+                ptr: ptr as usize,
+                item_id,
+                pos: (x.is_finite() && y.is_finite() && z.is_finite()).then_some((x, y, z)),
+            })
+        })
+        .collect()
 }
 
 /// 把 `base` 起 `len` 字节里「可读」的部分拷出来；不可读的页跳过（日志里报）。

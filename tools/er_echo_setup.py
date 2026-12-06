@@ -59,6 +59,8 @@ KIND_ME2 = "me2"
 KIND_ME3 = "me3"
 KIND_UNKNOWN = "unknown"
 
+TARGET_EDITIONS = {KIND_ME2: "vanilla", KIND_ME3: "convergence"}
+
 KIND_LABEL = {
     KIND_ME2: "Mod Engine 2 (原版 / vanilla)",
     KIND_ME3: "Mod Engine 3 (Convergence 3.x)",
@@ -87,6 +89,10 @@ def ui_lang() -> str:
 def tr(zh: str, en: str) -> str:
     """按当前界面语言二选一（日志 / 状态 / 错误用）。"""
     return en if _UI_LANG == "en" else zh
+
+
+def mod_name() -> str:
+    return tr("艾尔登回响", "ER Echo")
 
 
 def kind_label(kind: str) -> str:
@@ -145,6 +151,11 @@ class Target:
     profiles: list[pathlib.Path] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     archive: pathlib.Path | None = None
+    edition_id: str | None = None
+
+    @property
+    def edition(self) -> str:
+        return self.edition_id or TARGET_EDITIONS[self.kind]
 
     @property
     def plugin_dir(self) -> pathlib.Path:
@@ -612,60 +623,90 @@ def loader_status(path: str | pathlib.Path, loader: str = "auto",
 
 # ---------------------------------------------------------------- 存档
 
-def find_saves() -> list[pathlib.Path]:
-    """所有存档主文件，最近的在前。
-
-    原版是 `ER0000.sl2`；Convergence 用 me3 的 `savefile = "ER0000.cnv"`，
-    文件名没有 `.sl2` 后缀（内容还是同一个 SL2 格式），所以不能只找 `*.sl2`。
-    """
-    base = pathlib.Path(os.environ.get("APPDATA", str(pathlib.Path.home()))) / "EldenRing"
-    out: list[pathlib.Path] = []
-    if not base.is_dir():
-        return out
-    for p in base.rglob("*"):
-        if not p.is_file():
-            continue
-        name = p.name.lower()
-        if not name.startswith("er0000"):
-            continue
-        if name.endswith((".bak", ".co2", ".tmp", ".vdf")) or ".bak" in name:
-            continue
-        out.append(p)
-    out.sort(key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True)
-    return out
+# 每个游戏版本声明自己的默认文件名，以及可以覆盖该文件名的启动配置。
+# 支持新模组时为它分配独立的版本 ID（也用于档案和装备表）并在此声明规则。
+SAVE_FILES = {
+    "vanilla": {"er0000.sl2": None},
+    "convergence": {
+        "er0000.cnv": "me3/convergence.me3",
+        "er0000.cnv.co2": "me3/convergence - seamless.me3",
+    },
+}
 
 
-def pick_save(kind: str, override: str | None = None) -> tuple[pathlib.Path | None, str]:
-    """按目标类型挑存档，返回 (路径, 说明)。
+def save_names(target: Target | str) -> set[str]:
+    edition = target.edition if isinstance(target, Target) else TARGET_EDITIONS[target]
+    rules = SAVE_FILES[edition]
+    if not isinstance(target, Target):
+        return set(rules)
+    names = set()
+    other_names = {name for key, files in SAVE_FILES.items() if key != edition for name in files}
+    for default, profile in rules.items():
+        name = default
+        if profile is not None and (path := target.root / profile).is_file():
+            config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+            name = config.get("savefile", default)
+            if (not isinstance(name, str) or not name.strip()
+                    or pathlib.PureWindowsPath(name).name != name
+                    or name.casefold() in other_names
+                    or name.casefold().endswith((".bak", ".tmp", ".vdf"))):
+                raise ValueError(tr(f"{path} 的存档文件名与当前游戏版本不匹配。",
+                                    f"The save filename in {path} does not match this edition."))
+        names.add(name.casefold())
+    return names
 
-    Convergence 用 me3 的 `savefile = "ER0000.cnv"`，存档名多一段 `.cnv`，
-    所以优先它；没有就退回最新的 ER0000*.sl2 并给出提醒。
-    """
+
+def matches_save(path: pathlib.Path, names: set[str], *, allow_backup: bool = False) -> bool:
+    # Check the resolved name too, so a link cannot disguise another edition's save.
+    for candidate in (path, path.resolve()):
+        name = candidate.name.casefold()
+        if allow_backup:
+            name = name.removesuffix(".bak")
+        if name not in names:
+            return False
+    return True
+
+
+def _check_extra_save(path: pathlib.Path, names: set[str]) -> pathlib.Path:
+    if not matches_save(path, names, allow_backup=True):
+        raise ValueError(tr(f"存档 {path.name} 与当前游戏版本不匹配。应选：{', '.join(sorted(names))}",
+                            f"Save {path.name} does not match this edition. Expected: {', '.join(sorted(names))}"))
+    return path.resolve()
+
+
+def find_saves(target: Target | str, extra: pathlib.Path | None = None) -> list[pathlib.Path]:
+    """找出当前版本的所有匹配存档，最近修改的在前。"""
+    names = save_names(target)
+    base = pathlib.Path(os.environ.get("APPDATA") or pathlib.Path.home()) / "EldenRing"
+    folders = [base]
+    found = set()
+    if extra is not None:
+        if extra.is_dir():
+            folders.append(extra)
+        elif not extra.is_file():
+            raise FileNotFoundError(extra)
+        else:
+            found.add(_check_extra_save(extra, names))
+    for folder in folders:
+        for path in folder.rglob("*"):
+            if path.name.casefold() in names and path.is_file() and matches_save(path, names):
+                found.add(path.resolve())
+    return sorted(found, key=lambda path: (-path.stat().st_mtime_ns, str(path).casefold()))
+
+
+def pick_save(kind: Target | str, override: str | None = None) -> tuple[pathlib.Path | None, str]:
     if override:
-        p = pathlib.Path(override)
-        return (p if p.is_file() else None), (
-        tr("指定存档", "given save file") if p.is_file()
-        else tr("指定存档不存在", "given save file does not exist"))
-    saves = find_saves()
-    if not saves:
-        return None, tr("没有找到存档（%APPDATA%\\EldenRing）",
-                        "no save found (%APPDATA%\\EldenRing)")
-    if kind == KIND_ME3:
-        cnv = [p for p in saves if p.suffix.lower() == ".cnv"]
-        if cnv:
-            return cnv[0], tr("Convergence 存档（*.cnv）",
-                          "Convergence save (*.cnv)")
-        vanilla = next((p for p in saves if p.name.lower() == "er0000.sl2"), None)
-        if vanilla is None:
-            return None, tr("没有法魂版或原版存档", "No Convergence or vanilla save")
-        return vanilla, tr(
-            "没找到 *.cnv 存档，暂用最新的原版存档（装备 id 可能与 Convergence 不同）",
-            "no *.cnv save found; using the newest vanilla save "
-            "(item ids may differ from Convergence)")
-    vanilla = next((p for p in saves if p.name.lower() == "er0000.sl2"), None)
-    if vanilla is None:
-        return None, tr("没有原版存档", "No vanilla save")
-    return vanilla, tr("原版存档", "vanilla save")
+        path = pathlib.Path(override)
+        if not path.exists():
+            return None, tr("指定存档不存在", "given save file does not exist")
+        if path.is_file():
+            return _check_extra_save(path, save_names(kind)), tr("指定存档", "given save file")
+        saves = find_saves(kind, path)
+    else:
+        saves = find_saves(kind)
+    if saves:
+        return saves[0], tr("当前游戏版本的存档", "save for the selected edition")
+    return None, tr("未找到当前游戏版本的存档", "no saves found for the selected edition")
 
 
 # ---------------------------------------------------------------- 文件操作
@@ -916,7 +957,8 @@ def apply_ini_language(ini: pathlib.Path, language: str, log=print) -> bool:
 def write_ini(ini: pathlib.Path, profiles: list[pathlib.Path], log,
               legacy: pathlib.Path | None = None,
               language: str | None = None,
-              archive_roster: pathlib.Path | None = None) -> None:
+              archive_roster: pathlib.Path | None = None,
+              clear_archive: bool = False) -> None:
     value = ",".join(str(p.resolve()) for p in profiles) if profiles else ""
     if ini.is_file():
         text = ini.read_text(encoding="utf-8", errors="replace")
@@ -931,10 +973,11 @@ def write_ini(ini: pathlib.Path, profiles: list[pathlib.Path], log,
     else:
         text = INI_TEMPLATE.replace("{{PROFILES}}", value)
     text = _set_profiles(text, value)
+    if clear_archive or archive_roster is not None:
+        text = re.sub(r"(?m)^[ \t]*archive_roster[ \t]*=.*\n?", "", text)
     if archive_roster is not None:
         if any("," in str(path) for path in profiles):
             raise ValueError(tr("档案路径不能含有逗号。", "Archive paths cannot contain commas."))
-        text = re.sub(r"(?m)^[ \t]*archive_roster[ \t]*=.*\n?", "", text)
         setting = "archive_roster=" + str(archive_roster.resolve())
         text, count = re.subn(r"(?m)^(\[clone\])[ \t]*$", lambda m:
                               m[1] + "\n" + setting, text, count=1)
@@ -944,7 +987,7 @@ def write_ini(ini: pathlib.Path, profiles: list[pathlib.Path], log,
     # 没传就保留 ini 里原来的值（沿用旧配置时尤其重要）。
     if language is not None:
         text = set_language(text, language)
-    if archive_roster is None:
+    if archive_roster is None and not clear_archive:
         _write_text(ini, text)
     else:
         from profile_archives import atomic_write
@@ -1124,6 +1167,10 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
 _ME3_MARKER = "# --- ER Echo (added by installer) ---\n"
 _CONV_NATIVE = "[[natives]]\npath = './../er-echo/er_echo.dll'\n"
 _CONV_AI = "[[package]]\nid = \"er-echo-command-ai\"\npath = './../er-echo/command-ai'\n"
+_ME3_INSTALL_ENTRY = re.compile(
+    rf"(?m)^{re.escape(_ME3_MARKER)}(?P<table>"
+    r"[ \t]*\[\[(?P<section>natives|package)\]\][ \t]*\n"
+    r"(?:[ \t]*(?:id|path|enabled)[ \t]*=[^\n]*(?:\n|$))+)(?=^[ \t]*(?:#|\[|$)|\Z)")
 
 
 def _conv_profile_additions(profile: pathlib.Path, text: str, plugin: pathlib.Path) -> str:
@@ -1140,6 +1187,27 @@ def _conv_profile_additions(profile: pathlib.Path, text: str, plugin: pathlib.Pa
                                 f"Conflicting er-echo-command-ai package in {profile}"))
         additions.append("\n" + _ME3_MARKER + block)
     return "".join(additions)
+
+
+def _remove_conv_profile_entries(profile: pathlib.Path, text: str, plugin: pathlib.Path) -> str:
+    def remove(match: re.Match) -> str:
+        section = match["section"]
+        try:
+            entry, = tomllib.loads(match["table"])[section]
+        except (ValueError, KeyError):
+            return match[0]
+        path = entry.get("path")
+        if not isinstance(path, str):
+            return match[0]
+        installed_path = (profile.parent / path).resolve()
+        if section == "natives" and installed_path == (plugin / "er_echo.dll").resolve():
+            return ""
+        if (section == "package" and entry.get("id") == "er-echo-command-ai"
+                and installed_path == (plugin / "command-ai").resolve()):
+            return ""
+        return match[0]
+
+    return _ME3_INSTALL_ENTRY.sub(remove, text)
 
 
 def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log,
@@ -1538,7 +1606,7 @@ def _me2_launch_plan(t: Target, admin: bool) -> LaunchPlan:
                              "not a game folder (no eldenring.exe)"), code="not-game")
     if not (plugin / "er_echo.dll").is_file():
         return LaunchPlan(t.kind, False,
-                          tr("还没安装 ER Echo（先点「一键安装」）",
+                          tr("还没安装艾尔登回响（先点「一键配置」）",
                              "ER Echo is not installed (click Install first)"),
                           code="install-missing")
     if not (root / "modengine2_launcher.exe").is_file():
@@ -1580,7 +1648,7 @@ def _me3_vanilla_launch_plan(t: Target, admin: bool,
                              "not a game folder (no eldenring.exe)"), code="not-game")
     if not (plugin / "er_echo.dll").is_file():
         return LaunchPlan(t.kind, False,
-                          tr("还没安装 ER Echo（先点「一键安装」）",
+                          tr("还没安装艾尔登回响（先点「一键配置」）",
                              "ER Echo is not installed (click Install first)"),
                           code="install-missing")
 
@@ -1646,7 +1714,7 @@ def _me3_launch_plan(t: Target, admin: bool,
                           code="loader-missing", loader="me3")
     if not (conv / ME3_PLUGIN_DIR / "er_echo.dll").is_file():
         return LaunchPlan(t.kind, False,
-                          tr("还没安装 ER Echo（先点「一键安装」）",
+                          tr("还没安装艾尔登回响（先点「一键配置」）",
                              "ER Echo is not installed (click Install first)"),
                           code="install-missing")
 
@@ -1832,7 +1900,7 @@ def install(path: str, save_override: str | None = None, log=print,
         archives.profile_paths(t, t.archive)
         save, why = None, ""
     else:
-        save, why = pick_save(t.kind, save_override)
+        save, why = pick_save(t, save_override)
         log(tr(f"[i] 存档：{save if save else '(无)'}  ({why})",
                f"[i] save: {save if save else '(none)'}  ({why})"))
 
@@ -1910,9 +1978,7 @@ def uninstall(path: str, log=print) -> dict:
             # A 0.2 upgrade backup already contains the 0.1 DLL reference.
             # Remove the installer-owned entries from the current profile so later edits survive.
             text = prof.read_text(encoding="utf-8-sig")
-            cleaned = text
-            for block in (_CONV_AI, _CONV_NATIVE):
-                cleaned = cleaned.replace(_ME3_MARKER + block, "")
+            cleaned = _remove_conv_profile_entries(prof, text, t.plugin_dir)
             if cleaned != text:
                 _write_text(prof, cleaned.rstrip() + "\n")
                 res["restored"].append(str(prof))
@@ -1990,7 +2056,7 @@ def selftest(out_path: str) -> int:
     for c in find_convergence_dirs():
         info["targets"].append(_target_entry(
             KIND_ME3, c, {"profiles": [p.name for p in me3_profiles(c)]}))
-    info["saves"] = [str(s) for s in find_saves()[:5]]
+    info["saves"] = [str(save) for kind in TARGET_EDITIONS for save in find_saves(kind)[:5]]
     pathlib.Path(out_path).write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0 if not info["errors"] else 1
 
@@ -2070,7 +2136,7 @@ def main(argv: list[str] | None = None) -> int:
             cands = find_installed_targets()
             if not cands:
                 raise SystemExit(tr(
-                    "没找到已安装的 ER Echo（原版 mods\\ER-Echo / Convergence er-echo）；"
+                    "没找到已安装的艾尔登回响（原版 mods\\ER-Echo / Convergence er-echo）；"
                     "用 --launch <游戏路径> 指定",
                     "no installed ER Echo found (vanilla mods\\ER-Echo / Convergence er-echo); "
                     "pass --launch <game path>"))

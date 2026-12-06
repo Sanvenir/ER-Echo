@@ -1,7 +1,7 @@
 # Nexus 发布包（素材 + 流程）
 
 这个目录是给 **Nexus Mods 发布**准备的东西，不是 mod 运行需要的文件。运行包在
-`dist\nexus\ER-Echo-<version>.zip`。
+`dist\nexus\<version>\`，与 GitHub 使用同一批 ZIP。
 
 ## 目录内容
 
@@ -89,29 +89,19 @@ Nexus 在 2026 年 4 月换了新版上传表单（[公告](https://www.nexusmod
 
 ## 打包
 
-源码在仓库根目录（不在游戏目录里），按顺序跑：
+在仓库根目录运行。Lua 有改动时使用 `-RebuildAi`。
 
 ```powershell
-# 1) Rust DLL
-powershell -NoProfile -ExecutionPolicy Bypass -File mod\build.ps1
-
-# 2) 安装器 payload（拷 DLL + 文档 + bat + ESD 到 build\payload）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_payload.ps1 -SkipBuild
-
-# 3) 安装器 exe（PyInstaller onedir → dist\tools\ER-Echo-Setup）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_gui_exe.ps1 -SkipPayload
-
-# 4) 三个发布 zip（安装器 + 手动包 + ESD fallback）
-powershell -NoProfile -ExecutionPolicy Bypass -File tools\package_nexus.ps1 -SkipBuild
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_all.ps1 -RebuildAi
 ```
 
 产物：
 
 ```
-dist\nexus\ER-Echo-Setup-0.2.0.zip            ← 传这个当 Main file（一键安装器）
-dist\nexus\ER-Echo-0.2.0.zip                  ← Optional：手动安装（解压 + 改 config）
-dist\nexus\ER-Echo-0.2.0-ESD-fallback.zip     ← Optional：root 菜单退路
+dist\nexus\0.3.0\ER-Echo-Setup-0.3.0.zip         ← Main files（一键安装器）
+dist\nexus\0.3.0\ER-Echo-0.3.0.zip               ← Optional files（手动安装）
+dist\nexus\0.3.0\ER-Echo-0.3.0-ESD-fallback.zip  ← Optional files（备用赐福菜单）
+dist\nexus\0.3.0\release-checksums.txt            ← 校验清单
 ```
 
-打完包核对 `nexus\release-checksums.txt`（三个 zip + DLL 的 SHA256 / 大小），
-上传到 Nexus 后用 `checklist.md` 最后一项对一遍。
+核对同目录清单中的 SHA-256 和大小，按 [发布手册](../docs/RELEASING.md) 和 [Nexus 清单](checklist.md) 继续。

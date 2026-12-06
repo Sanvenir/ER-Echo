@@ -108,16 +108,9 @@ Convergence 的角色存在（注意**没有 `.sl2` 后缀**）：
 %APPDATA%\EldenRing\<SteamID>\ER0000.cnv   28,967,888 字节
 ```
 
-> 同目录里可能还有 `ER0000.mod`、`ER0000.cnv.co2`、甚至一个乱码文件名 —— 那是以前别的
-> mod 整合包留下的同名变体，不是本 mod 产生的，别删也别用。
-
-导出工具以前只找 `*.sl2`，所以**找不到 Convergence 的存档**（会退回原版存档，
-物品 id 对不上、克隆体穿错装备）。已修（2026-11-22）：
-
-* `tools/export_profile_from_save.py::_save_files()` 与 `tools/er_echo_setup.py::find_saves()`
-  改成扫 `ER0000*`（排除 `.bak`/`.co2`/`.tmp`/`.vdf`）；
-* 安装器按目标挑存档：Convergence 优先 `*.cnv`，原版优先 `ER0000.sl2`；
-* Convergence 目标重装时会删掉之前用**原版存档**导出的旧 profile（id 不同，会穿错）。
+Setup 按所选游戏目录扫描。法魂使用 `ER0000.cnv` 和 Seamless Coop 的 `ER0000.cnv.co2`，
+也支持这两份法魂启动配置通过 `savefile` 指定的文件名。原版使用 `ER0000.sl2`。
+额外存档目录也按同一规则筛选。找不到当前版本的存档时，新档案会加入内置队友。
 
 ### 3.1 参数 id 表（`er_echo_equip.json` / `er_echo_magic.json`）
 
@@ -139,12 +132,6 @@ Convergence 的角色存在（注意**没有 `.sl2` 后缀**）：
 
 > 表跟着**当前 `regulation.bin`** 走：Convergence 存档要在 Convergence 里 dump，
 > 原版存档要在原版（ME2）里 dump。两者 id 不一样，别混用。
-
-安装器按目标类型挑存档：
-
-* Convergence：优先最新 `*.cnv` 存档；没有就退回最新原版存档，并在日志里提醒
-  「装备 id 可能与 Convergence 不同」。
-* 原版：优先 `ER0000.sl2`。
 
 > **重要**：Convergence 改了 `regulation.bin`，物品 id 和原版不完全一样。
 > 想让自己在 Convergence 里的角色当克隆体，就该用 **Convergence 存档**导出

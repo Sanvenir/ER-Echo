@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import struct
 import sys
 
@@ -34,6 +35,7 @@ SLOT_COUNT = 22
 STAT_KEYS = ["vigor", "mind", "endurance", "strength",
              "dexterity", "intelligence", "faith", "arcane"]
 DEFAULT_SAVE_DIR = pathlib.Path.home() / "AppData" / "Roaming" / "EldenRing"
+PGD_STATS = re.compile(rb"(?=(?:[\x01-\x63]\x00{3}){8})")
 
 
 # ------------------------------------------------------------------ BND4
@@ -81,10 +83,13 @@ def find_pgd(data: bytes) -> dict | None:
     这个约束能把绝大多数「一串小整数」的误报排除掉。
     """
     n = len(data) - 0x300
-    for x in range(0, n):
+    # The lookahead retains overlapping and unaligned candidates, while skipping
+    # empty slots and other non-matching regions in the byte buffer.
+    for match in PGD_STATS.finditer(data):
+        x = match.start()
+        if x >= n:
+            break
         stats = struct.unpack_from("<8I", data, x)
-        if any(v < 1 or v > 99 for v in stats):
-            continue
         level = sum(stats) - 79
         if level < 1 or level > 713:
             continue

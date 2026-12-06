@@ -87,7 +87,11 @@ class Entry:
 
 
 def aes_ecb_decrypt(data: bytes, key: bytes) -> bytes:
-    """AES-128-ECB decrypt through Windows CNG (no external Python deps)."""
+    return aes_decrypt(data, key)
+
+
+def aes_decrypt(data: bytes, key: bytes, iv: bytes | None = None) -> bytes:
+    """Decrypt block-aligned AES data through Windows CNG."""
     import ctypes
     from ctypes import wintypes
 
@@ -139,7 +143,7 @@ def aes_ecb_decrypt(data: bytes, key: bytes) -> bytes:
     if status != 0:
         raise OSError(f"BCryptOpenAlgorithmProvider: {status:#x}")
     try:
-        mode = "ChainingModeECB".encode("utf-16-le") + b"\0\0"
+        mode = ("ChainingModeCBC" if iv is not None else "ChainingModeECB").encode("utf-16-le") + b"\0\0"
         status = bcrypt.BCryptSetProperty(
             alg, "ChainingMode", mode, len(mode), 0
         )
@@ -152,13 +156,15 @@ def aes_ecb_decrypt(data: bytes, key: bytes) -> bytes:
             raise OSError(f"BCryptGenerateSymmetricKey: {status:#x}")
         out = ctypes.create_string_buffer(len(data))
         out_len = wintypes.ULONG()
+        # CNG modifies its IV buffer.
+        iv_buffer = ctypes.create_string_buffer(iv, len(iv)) if iv is not None else None
         status = bcrypt.BCryptDecrypt(
             key_handle,
             data,
             len(data),
             None,
-            None,
-            0,
+            iv_buffer,
+            len(iv) if iv is not None else 0,
             out,
             len(data),
             ctypes.byref(out_len),
@@ -291,6 +297,9 @@ def decompress_dcx(data: bytes, game_dir=None) -> bytes:
         out = zlib.decompress(body)
     elif kind == b"KRAK":
         out = oodle_decompress(body, uncompressed, game_dir)
+    elif kind == b"ZSTD":
+        import zstandard
+        out = zstandard.ZstdDecompressor().decompress(body, max_output_size=uncompressed)
     else:
         raise ValueError(f"unsupported DCX compression {kind!r}")
     if len(out) != uncompressed:

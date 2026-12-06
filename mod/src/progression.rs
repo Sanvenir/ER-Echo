@@ -1,8 +1,8 @@
 //! Record the player's gains for the profiles currently represented by living companions.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 
 use eldenring::cs::{
     EquipParamGoods, EquipParamProtector, EquipParamWeapon, ItemCategory, ItemId, Magic,
@@ -13,25 +13,13 @@ use fromsoftware_shared::{FromStatic, Superclass};
 type Inventory = HashMap<ItemId, u32>;
 
 #[derive(Default)]
-struct Reward {
-    runes: u64,
-    items: BTreeMap<String, BTreeSet<i32>>,
-}
-
-#[derive(Default)]
 struct State {
     player: Option<(usize, [u16; 17])>,
     runes: Option<u32>,
     inventory: Option<Inventory>,
-    pending: HashMap<String, Reward>,
 }
 
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::default()));
-static ARCHIVE: OnceLock<String> = OnceLock::new();
-
-pub(crate) fn enable(roster_path: &str) {
-    let _ = ARCHIVE.set(roster_path.to_owned());
-}
 
 fn inventory(pgd: &PlayerGameData) -> Inventory {
     let mut result = Inventory::new();
@@ -104,7 +92,7 @@ fn recipients(world: &WorldChrMan, paths: &[Option<String>], archive: &Path) -> 
 }
 
 pub(crate) fn tick(frame: u64) {
-    let Some(archive) = ARCHIVE.get() else { return };
+    let Some(archive) = crate::roster::archive_file() else { return };
     let Ok(mut state) = STATE.lock() else { return };
     let player = if crate::world_busy() {
         None
@@ -113,7 +101,6 @@ pub(crate) fn tick(frame: u64) {
             .ok()
             .and_then(|world| world.main_player.as_ref().map(|player| (world, player)))
     };
-    let mut observed_reward = false;
     if let Some((world, player)) = player {
         let pgd = unsafe { player.player_game_data.as_ref() };
         let key = (
@@ -145,14 +132,13 @@ pub(crate) fn tick(frame: u64) {
         }
         if runes > 0 || !equipment.is_empty() {
             let paths = crate::profile_paths();
-            for index in recipients(world, &paths, Path::new(archive)) {
+            for index in recipients(world, &paths, &archive) {
                 let path = paths[index].as_ref().expect("recipient has a profile path");
-                let reward = state.pending.entry(path.clone()).or_default();
-                reward.runes = reward.runes.saturating_add(u64::from(runes));
+                let mut reward = crate::storage::Reward { runes: u64::from(runes), ..Default::default() };
                 for (kind, id) in &equipment {
                     reward.items.entry((*kind).into()).or_default().insert(*id);
                 }
-                observed_reward = true;
+                crate::storage::add_reward(Path::new(path), reward);
             }
         }
     } else {
@@ -160,54 +146,4 @@ pub(crate) fn tick(frame: u64) {
         state.runes = None;
         state.inventory = None;
     }
-    if (observed_reward || frame % 15 == 0) && !state.pending.is_empty() {
-        persist(&mut state.pending);
-    }
-}
-
-fn persist(pending: &mut HashMap<String, Reward>) {
-    let Ok(mut profiles) = crate::CLONE_PROFILES.lock() else {
-        return;
-    };
-    let paths = crate::profile_paths();
-    pending.retain(|path, reward| {
-        let current = paths
-            .iter()
-            .position(|candidate| candidate.as_ref() == Some(path))
-            .and_then(|index| profiles.get_mut(index));
-        let mut updated = match current
-            .as_deref()
-            .cloned()
-            .map_or_else(|| crate::profile::Profile::load(path), Ok)
-        {
-            Ok(profile) => profile,
-            Err(err) => {
-                log::warn!("progression: {err}");
-                return true;
-            }
-        };
-        updated.runes = updated.runes.saturating_add(reward.runes);
-        let mut new_items = 0;
-        for (kind, items) in &reward.items {
-            let owned = updated.owned.entry(kind.clone()).or_default();
-            let previous = owned.len();
-            owned.extend(items);
-            new_items += owned.len() - previous;
-        }
-        if reward.runes != 0 || new_items != 0 {
-            if let Err(err) = crate::save_profile(path, &updated) {
-                log::warn!("progression: {err}");
-                return true;
-            }
-            log::info!(
-                "progression: '{}' +{} runes, +{new_items} equipment/spell entries",
-                updated.name,
-                reward.runes
-            );
-        }
-        if let Some(current) = current {
-            *current = updated;
-        }
-        false
-    });
 }

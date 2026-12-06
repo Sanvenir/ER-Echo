@@ -3,6 +3,10 @@
 local function order(ai)
     if ai:GetTeamType(TARGET_SELF) ~= 47 then return 0 end
     if ai:IsEventFlag(6734) then return 2 end
+    if ai:IsEventFlag(6806) then
+        if ai:IsEventFlag(6735) then return 5 end
+        return 4
+    end
     if ai:IsEventFlag(6733) then
         if ai:IsEventFlag(6735) then return 3 end
         return 1
@@ -39,7 +43,7 @@ local function canLoot(ai, mode)
         and ai:GetStringIndexedNumber("EchoGestureInput") == 0
 end
 
-local function readLootNumber(ai, first, width)
+local function readFlagNumber(ai, first, width)
     local number = 0
     for bit = 0, width - 1 do
         if ai:IsEventFlag(first + bit) then number = number + 2 ^ bit end
@@ -132,7 +136,6 @@ local function retaliationAttack(ai)
     if ai:GetWeaponBothHandState(TARGET_SELF) == ARM_L then hand = ARM_L end
     local weapon = ai:GetCurrentEquipWeaponId(TARGET_SELF, hand)
     local behavior = ai:GetWeaponBehaviorVarID(weapon)
-    -- This is the native NPC weapon table's staff/seal behavior range.
     if behavior >= 3300 and behavior < 3700 then
         for slot = 0, 13 do
             local spell = ai:GetEquipMagicId(TARGET_SELF, slot)
@@ -142,7 +145,7 @@ local function retaliationAttack(ai)
                 return
             end
         end
-        ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_HOSTPLAYER)
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
         return
     end
     ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 1, NPC_ATK_R1, TARGET_HOSTPLAYER, 999, 0, 0)
@@ -162,7 +165,7 @@ local function autonomy(ai)
             return false
         end
         if ai:IsEventFlag(6751) then
-            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_SELF)
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
         elseif ai:GetTimer(RETALIATION_TIMER) > 0 then
             if ai:GetDist(TARGET_HOSTPLAYER) > 2 then
                 ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 1.5, TARGET_HOSTPLAYER, false, -1)
@@ -202,9 +205,27 @@ local function autonomy(ai)
     else
         ai:SetStringIndexedNumber("EchoRandomActive", 1)
         randomDelay(ai, 6, 12)
-        ai:AddTopGoal(GOAL_COMMON_Wait, ai:GetRandam_Float(2, 4), TARGET_HOSTPLAYER)
+        ai:AddTopGoal(GOAL_COMMON_Wait, ai:GetRandam_Float(2, 4), TARGET_NONE)
         return true
     end
+end
+
+local function setSearchDestination(ai)
+    -- The ground ray alone does not guarantee a route from this companion.
+    -- In particular a gate can admit the ray while the path ends on this side.
+    local ray = ai:GetExistMeshOnLineDistSpecifyAngle(TARGET_HOSTPLAYER, 0, 30, AI_SPA_DIR_TYPE_TargetF)
+    local reach = math.min(ray, 30)
+    while reach > 2 do
+        ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_HOSTPLAYER, 0, reach, AI_SPA_DIR_TYPE_TargetF)
+        if ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0) then
+            return reach
+        end
+        ai:SetEventFlag(6804, true)
+        if reach <= 3 then break end
+        reach = math.max(3, reach - 3)
+    end
+    ai:SetEventFlag(6805, true)
+    return 0
 end
 
 function erEcho96720_Logic(ai)
@@ -238,7 +259,7 @@ function erEcho96720_Logic(ai)
         if mode == 0 and ai:HasSpecialEffectId(TARGET_SELF, 14010) then
             -- Let HKS keep the pose. An ordinary follow or combat replan can
             -- otherwise send movement input and make this actor stand early.
-            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_SELF)
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
             return
         end
         ai:SetStringIndexedNumber("EchoGestureHolding", 0)
@@ -248,8 +269,8 @@ function erEcho96720_Logic(ai)
     if ownsLoot(ai) and canLoot(ai, mode) then
         if ai:GetStringIndexedNumber("EchoLootPlan") == 1 then
             ai:SetStringIndexedNumber("EchoLootPlan", 0)
-            local angle = readLootNumber(ai, 6775, 9) - 180
-            local distance = readLootNumber(ai, 6784, 8) / 10
+            local angle = readFlagNumber(ai, 6775, 9) - 180
+            local distance = readFlagNumber(ai, 6784, 8) / 10
             ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF, angle, distance, AI_SPA_DIR_TYPE_TargetF)
         end
         if ai:IsEventFlag(6773) then
@@ -262,7 +283,11 @@ function erEcho96720_Logic(ai)
     end
     if ownsLoot(ai) then ai:SetEventFlag(6774, false) end
     ai:SetStringIndexedNumber("EchoLootTicket", 0)
-    if weaponChange(ai) then return end
+    if changed then
+        ai:SetStringIndexedNumber("EchoWeaponPending", 0)
+    elseif weaponChange(ai) then
+        return
+    end
     if mode ~= 0 then
         ai:SetStringIndexedNumber("EchoRetaliating", 0)
         ai:SetStringIndexedNumber("EchoRandomActive", 0)
@@ -275,17 +300,51 @@ function erEcho96720_Logic(ai)
     end
 
     if changed then ai:SetEventFlag(6736, true) end
+    if mode == 4 or mode == 5 then
+        ai:SetStringIndexedNumber("EchoEngaged", 1)
+        if ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping() then
+            COMMON_EasySetup_Initial(ai)
+        elseif ai:IsSearchTarget(TARGET_ENE_0) and ai:GetHp(TARGET_ENE_0) > 0 then
+            if ai:GetDist(TARGET_ENE_0) > 18 then
+                ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_ENE_0, 14, TARGET_ENE_0, false, -1)
+            else
+                ai:SetEventFlag(6737, true)
+                ai:AddTopGoal(ai:GetExcelParam(AI_EXCEL_THINK_PARAM_TYPE__battleGoalID), -1)
+            end
+        else
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.2, TARGET_NONE)
+        end
+        return
+    end
     if mode ~= 2 and changed then
         ai:SetStringIndexedNumber("EchoEngaged", 0)
-        -- This point stays fixed when the host subsequently turns or walks.
-        local reach = ai:GetExistMeshOnLineDistSpecifyAngle(TARGET_HOSTPLAYER, 0, 30, AI_SPA_DIR_TYPE_TargetF)
-        reach = math.max(0, math.min(reach, 30))
-        ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_HOSTPLAYER, 0, reach, AI_SPA_DIR_TYPE_TargetF)
+        -- TargetF at zero degrees is the host character's forward. Sample it
+        -- once for this order so subsequent turns do not steer the fixed point.
+        local reach = setSearchDestination(ai)
+        if reach > 2 then
+            -- With an obtuse angle at the endpoint, this companion has already
+            -- passed it along the command ray. Walking to it would reverse course.
+            local hostToEnd = ai:GetDistAtoB(TARGET_HOSTPLAYER, POINT_AI_FIXED_POS)
+            local selfToEnd = ai:GetDistAtoB(TARGET_SELF, POINT_AI_FIXED_POS)
+            local hostToSelf = ai:GetDistAtoB(TARGET_HOSTPLAYER, TARGET_SELF)
+            if hostToEnd > 0 and selfToEnd >= 0 and hostToSelf >= 0
+                and hostToSelf ^ 2 > hostToEnd ^ 2 + selfToEnd ^ 2 then
+                reach = 0
+                ai:SetEventFlag(6803, true)
+            else
+                ai:SetEventFlag(6802, true)
+            end
+        end
         ai:SetStringIndexedNumber("EchoReach", reach)
     end
     if ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping() then
         COMMON_EasySetup_Initial(ai)
         return
+    end
+    local reach = ai:GetStringIndexedNumber("EchoReach")
+    local enemyOffset = -1
+    if mode ~= 2 and reach > 2 and ai:IsSearchTarget(TARGET_ENE_0) then
+        enemyOffset = ai:GetDistAtoB(TARGET_ENE_0, POINT_AI_FIXED_POS)
     end
     if mode == 2 then
         if ai:GetStringIndexedNumber("EchoWarp") == 1 then
@@ -299,10 +358,12 @@ function erEcho96720_Logic(ai)
         if ai:GetDist(TARGET_HOSTPLAYER) > 2 then
             ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 2, TARGET_HOSTPLAYER, 2, TARGET_SELF, false, -1)
         else
-            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_HOSTPLAYER)
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
         end
-    elseif ai:IsSearchTarget(TARGET_ENE_0)
-        and ai:GetDistAtoB(TARGET_ENE_0, POINT_AI_FIXED_POS) <= ai:GetStringIndexedNumber("EchoReach") then
+    elseif reach <= 2 then
+        -- No forward destination for this companion on this order.
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
+    elseif enemyOffset >= 0 and enemyOffset <= reach then
         if ai:GetStringIndexedNumber("EchoEngaged") == 0 then
             if ai:GetDist(TARGET_ENE_0) > 2 then
                 ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_ENE_0, 1.5, TARGET_ENE_0, false, -1)
@@ -323,12 +384,13 @@ function erEcho96720_Logic(ai)
         ai:SetStringIndexedNumber("EchoEngaged", 0)
         ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, POINT_AI_FIXED_POS, 1.5, TARGET_SELF, false, -1)
     else
-        ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_SELF)
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
     end
 end
 
 function erEcho96720_Interupt(ai, goal)
     local mode = order(ai)
+    local changed = mode ~= ai:GetStringIndexedNumber("EchoOrder")
     local activation = ai:IsInterupt(INTERUPT_ActivateSpecialEffect)
     local warp = mode == 2 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
     local wake = activation and ai:GetSpecialEffectActivateInterruptId(15502)
@@ -351,7 +413,7 @@ function erEcho96720_Interupt(ai, goal)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
         and ai:GetTimer(IDLE_TIMER) <= 0
-    local weaponDue = wake and not retaliation and planWeaponChange(ai, mode)
+    local weaponDue = wake and not changed and not retaliation and planWeaponChange(ai, mode)
     local gesture = 0
     if activation and ai:GetTeamType(TARGET_SELF) == 47 then
         if ai:GetSpecialEffectActivateInterruptId(15514) and ai:IsEventFlag(6750) then
@@ -375,7 +437,7 @@ function erEcho96720_Interupt(ai, goal)
         end
     end
     if warp or lootStart or lootInterrupted or retaliation or retaliationCancelled or randomInterrupted or idleDue or weaponDue
-        or gesture ~= 0 or mode ~= ai:GetStringIndexedNumber("EchoOrder") then
+        or gesture ~= 0 or changed then
         ai:SetStringIndexedNumber("EchoWeaponPending", weaponDue and 1 or 0)
         if gesture ~= 0 then ai:SetStringIndexedNumber("EchoGestureInput", gesture) end
         if retaliation then

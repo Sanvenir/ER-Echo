@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
 import os
 import pathlib
 import re
@@ -44,7 +45,7 @@ import profile_archives as archives  # noqa: E402
 
 STRINGS: dict[str, dict[str, str]] = {
     "zh": {
-        "title": "ER Echo — 安装 / 导出",
+        "title": "艾尔登回响 · 安装器",
         "save_label": "存档（ER0000*）：",
         "auto": "自动检测",
         "browse": "浏览…",
@@ -70,7 +71,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "menu_lang_hint": "推荐「跟随游戏文本」：自动和游戏当前文本语言一致（不会出现方块）。改完立即写进 er_echo.ini，重启游戏生效。",
         "menu_lang_game": "跟随游戏文本（推荐）",
         "menu_lang_os": "跟随 Windows 显示语言",
-        "menu_lang_no_ini": "[i] 还没装 ER Echo：菜单语言先记下，点「一键安装」时会写进 er_echo.ini。",
+        "menu_lang_no_ini": "[i] 还没装艾尔登回响。点击「一键配置」时会将所选语言写进 er_echo.ini。",
         "log_setup_path_stale": "[i] 上次记录的游戏路径不可用（{p}），已自动重新检测。",
         "log_permission_hint": "[!] 没有写权限：游戏装在 Program Files 下时，请关掉安装器，右键 ER-Echo-Setup.exe →「以管理员身份运行」再试。",
         "menu_lang_denied_title": "没有写入权限",
@@ -130,7 +131,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "uninstalling": "卸载中…",
         "confirm_title": "确认安装",
         "confirm_msg": "目标：{kind}\n加载器：{loader}\n目录：{path}\n\n会写入 mod 文件，并自动备份、修改加载器配置。继续？",
-        "confirm_uninstall_msg": "从 {p} 卸载 ER Echo？\n\n会删除装进去的文件，并把改过的配置恢复成备份版本。",
+        "confirm_uninstall_msg": "从 {p} 卸载艾尔登回响？\n\n会删除装进去的文件，并把改过的配置恢复成备份版本。",
         "install_done_title": "安装完成",
         "install_done_msg": "{kind}\n加载器：{loader}\n装到：{plugin}\n角色档案：{n} 个\n\n手动启动：\n{launch}",
         "uninstall_done_title": "已卸载",
@@ -195,7 +196,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "loader_open_me3": "打开 me3 发布页",
         "loader_open_conv": "打开 Convergence 页",
         "loader_missing_title": "还没装加载器",
-        "loader_missing_msg": "没有检测到 {loader}。\n\n安装器只装 ER Echo 文件，不包含也不分发加载器（许可证原因）。要打开官方发布页吗？原版用 ME2；Convergence 自带 me3，独立的 me3 可以用另一个按钮打开。\n\n装好加载器后回到本页重新点「一键安装」。",
+        "loader_missing_msg": "没有检测到 {loader}。\n\n要打开加载器的官方发布页吗？装好后回到本页，点击「一键配置」安装艾尔登回响。",
         "loader_missing_launch_msg": "启动需要 {loader}，但没有检测到。\n\n打开官方发布页下载，装好后重新点「一键启动游戏」；也可以先看「加载器安装步骤…」。",
         "loader_open_page": "打开下载页",
         "install_anyway": "仍然安装文件",
@@ -203,7 +204,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "log_open_url": "[i] 已打开 {u}",
         "log_loader_missing": "[!] 没检测到 {loader}：装好加载器再启动。",
         "loader_guide_html": """<h2>安装加载器（Mod Engine 2 / me3）</h2>
-<p>ER Echo 只是被加载器注入的 DLL。<b>本安装器不包含、也不分发</b> Mod Engine 2、me3
+<p>艾尔登回响通过加载器注入 DLL。<b>本安装器不包含、也不分发</b> Mod Engine 2、me3
 或 Convergence 的任何文件；请从下面的官方页面下载，并遵守各自的许可证。</p>
 <p>三种组合都支持「一键安装 + 一键启动」：<b>原版 + ME2</b>、<b>原版 + me3</b>、
 <b>Convergence + 自带 me3</b>。</p>
@@ -239,13 +240,13 @@ STRINGS: dict[str, dict[str, str]] = {
 </ol>
 <h3>合规与安全</h3>
 <ul>
-<li>安装器不打包、不分发 ME2 / me3 / Convergence 的文件，只写 ER Echo 自己的文件并追加
+<li>安装器不打包、不分发 ME2 / me3 / Convergence 的文件，只写艾尔登回响自己的文件并追加
 配置引用（全部带备份）。</li>
 <li>只离线使用；带 mod 存档上线有被隔离 / soft-ban 的风险。</li>
 </ul>""",
     },
     "en": {
-        "title": "ER Echo - Setup / Profiles",
+        "title": "ER Echo Setup",
         "save_label": "Save (ER0000*):",
         "auto": "Auto-detect",
         "browse": "Browse...",
@@ -682,13 +683,17 @@ def cli_paths(out_path: str) -> int:
 
 def run_gui(start_lang: str | None = None) -> int:
     from archive_gui import ProfileEditor
-    from item_names import read_names
+    from item_art import ART_ERRORS, ItemArt
+    from item_names import read_text
+    from setup_desktop import SetupInstance, SetupTray
+    import setup_permissions as permissions
+    import setup_theme as theme
     from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal as pyqtSignal
     from PySide6.QtGui import QFont
     from PySide6.QtWidgets import (
         QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
         QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox,
-        QPlainTextEdit, QPushButton, QTabWidget, QTableWidget, QTableWidgetItem,
+        QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QTabWidget, QTableWidget, QTableWidgetItem,
         QTextBrowser, QVBoxLayout, QWidget,
     )
 
@@ -729,6 +734,8 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.failed.emit(traceback.format_exc())
 
     class Window(QMainWindow):
+        archive_scan_step = pyqtSignal(int, int, str)
+
         def __init__(self):
             super().__init__()
             self.lang = lang
@@ -736,27 +743,42 @@ def run_gui(start_lang: str | None = None) -> int:
             self.written: list[pathlib.Path] = []
             self._worker = None
             self._busy = False
+            self._exit_requested = False
             self.current_target = None
+            self.low_integrity = permissions.is_low_integrity()
+            self.blocked_install = None
+            self.blocked_archives = False
             self._settings = settings
-            self.resize(1020, 680)
+            self.resize(1056, 720)
 
             central = QWidget()
+            central.setObjectName("SetupSurface")
             self.setCentralWidget(central)
             outer = QVBoxLayout(central)
+            outer.setContentsMargins(0, 0, 0, 0)
+            outer.setSpacing(0)
+            self.masthead = theme.Masthead()
+            outer.addWidget(self.masthead)
+            self.permission_notice = theme.panel("PermissionNotice")
+            permission_row = QHBoxLayout(self.permission_notice)
+            permission_row.setContentsMargins(20, 6, 20, 6)
+            self.permission_text = theme.label("PermissionText")
+            self.permission_text.setWordWrap(True)
+            permission_row.addWidget(self.permission_text, 1)
+            self.permission_help = theme.HelpButton(self.permission_help_content)
+            permission_row.addWidget(self.permission_help)
+            self.permission_notice.hide()
+            outer.addWidget(self.permission_notice)
             root = QVBoxLayout()          # 导出页主体（下面所有 row 都加到这里）
+            root.setContentsMargins(20, 16, 20, 16)
 
             # 语言
-            row0 = QHBoxLayout()
-            self.lang_label = QLabel()
-            row0.addWidget(self.lang_label)
             self.lang_box = QComboBox()
             self.lang_box.addItem("中文", "zh")
             self.lang_box.addItem("English", "en")
             self.lang_box.setCurrentIndex(0 if self.lang == "zh" else 1)
             self.lang_box.currentIndexChanged.connect(self.on_lang_changed)
-            row0.addWidget(self.lang_box)
-            row0.addStretch(1)
-            outer.addLayout(row0)
+            self.masthead.controls.addWidget(self.lang_box)
 
             # 存档
             row1 = QHBoxLayout()
@@ -781,7 +803,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self.table.setSelectionBehavior(QTableWidget.SelectRows)
             self.table.setSelectionMode(QTableWidget.ExtendedSelection)
             self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-            self.table.verticalHeader().setVisible(False)
+            self.style_table(self.table)
             header = self.table.horizontalHeader()
             header.setSectionResizeMode(6, QHeaderView.Stretch)
             for i in range(6):
@@ -831,12 +853,37 @@ def run_gui(start_lang: str | None = None) -> int:
             root.addWidget(self.log_view, 0)
 
             # ---------------- 安装/配置页（输入游戏路径 -> 自动装好一切）
-            self.setup_tab = QWidget()
-            st = QVBoxLayout(self.setup_tab)
+            self.setup_tab = QScrollArea()
+            self.setup_tab.setWidgetResizable(True)
+            setup_body = QWidget()
+            self.setup_tab.setWidget(setup_body)
+            st = QVBoxLayout(setup_body)
+            st.setContentsMargins(20, 18, 20, 16)
+            st.setSpacing(13)
+
+            tr = setup_core.tr
+            connection_panel = theme.panel()
+            connection = QVBoxLayout(connection_panel)
+            connection.setContentsMargins(20, 16, 20, 18)
+            connection.setSpacing(12)
+            target_row = QHBoxLayout()
+            self.path_label = theme.label("Section")
+            target_row.addWidget(self.path_label)
+            self.kind_label = theme.label("Gold")
+            target_row.addStretch(1)
+            target_row.addWidget(self.kind_label)
+            self.setup_help = theme.HelpButton(lambda: (
+                tr("配置与启动", "Setup and launch"),
+                tr("原版请选择 Steam 安装中的 ELDEN RING\\Game，法魂版请选择 ConvergenceER。"
+                   "首次配置会扫描该版本的存档，并在需要时安装加载器。以后可从此处直接离线启动。",
+                   "Choose ELDEN RING\\Game from Steam for vanilla, or ConvergenceER for the mod. "
+                   "The first setup scans that edition's saves and installs a loader if needed. "
+                   "Use Launch game for subsequent offline sessions.")
+                + (f"\n\n{self.launch_label.toolTip()}" if self.launch_label.toolTip() else "")))
+            target_row.addWidget(self.setup_help)
+            connection.addLayout(target_row)
 
             srow1 = QHBoxLayout()
-            self.path_label = QLabel()
-            srow1.addWidget(self.path_label)
             self.path_edit = QLineEdit()
             self.path_edit.editingFinished.connect(self.update_kind)
             srow1.addWidget(self.path_edit, 1)
@@ -846,28 +893,32 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_path = QPushButton()
             self.btn_path.clicked.connect(self.setup_browse)
             srow1.addWidget(self.btn_path)
-            st.addLayout(srow1)
+            connection.addLayout(srow1)
+            st.addWidget(connection_panel)
 
-            self.kind_label = QLabel()
-            self.kind_label.setWordWrap(True)
-            st.addWidget(self.kind_label)
-
+            launch_panel = theme.panel()
+            launch = QVBoxLayout(launch_panel)
+            launch.setContentsMargins(20, 16, 20, 18)
+            launch.setSpacing(12)
+            self.launch_title = theme.label("Section")
+            launch.addWidget(self.launch_title)
+            self.launch_label = theme.label("Muted")
+            self.launch_label.setWordWrap(True)
+            launch.addWidget(self.launch_label)
             actions = QHBoxLayout()
             self.btn_install = QPushButton()
+            self.btn_install.setObjectName("Primary")
             self.btn_install.setDefault(True)
             self.btn_install.clicked.connect(self.setup_install)
             actions.addWidget(self.btn_install, 1)
             self.btn_launch = QPushButton()
             self.btn_launch.clicked.connect(self.setup_launch)
             actions.addWidget(self.btn_launch, 1)
-            st.addLayout(actions)
-
-            self.launch_label = QLabel()
-            self.launch_label.setWordWrap(True)
-            st.addWidget(self.launch_label)
+            launch.addLayout(actions)
+            st.addWidget(launch_panel)
             self.advanced_toggle = QCheckBox()
             st.addWidget(self.advanced_toggle)
-            self.advanced_panel = QWidget()
+            self.advanced_panel = theme.panel()
             advanced = QVBoxLayout(self.advanced_panel)
             self.advanced_panel.hide()
             st.addWidget(self.advanced_panel)
@@ -906,9 +957,10 @@ def run_gui(start_lang: str | None = None) -> int:
             self.menu_lang_box.currentIndexChanged.connect(self.on_menu_lang_changed)
             mrow.addWidget(self.menu_lang_label)
             mrow.addWidget(self.menu_lang_box)
-            self.menu_lang_hint = QLabel()
-            self.menu_lang_hint.setWordWrap(True)
-            mrow.addWidget(self.menu_lang_hint, 1)
+            self.menu_help = theme.HelpButton(lambda: (self.t("menu_lang_label").rstrip("：:"),
+                                                       self.t("menu_lang_hint")))
+            mrow.addWidget(self.menu_help)
+            mrow.addStretch(1)
             advanced.addLayout(mrow)
 
             lrow = QHBoxLayout()
@@ -919,6 +971,8 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_get_me3.clicked.connect(lambda: self.open_loader_page("me3"))
             lrow.addWidget(self.btn_get_me3)
             self.btn_loader_guide = QPushButton()
+            self.btn_loader_guide.setObjectName("Help")
+            self.btn_loader_guide.setFixedSize(24, 24)
             self.btn_loader_guide.clicked.connect(self.show_loader_guide)
             lrow.addWidget(self.btn_loader_guide)
             lrow.addStretch(1)
@@ -964,45 +1018,89 @@ def run_gui(start_lang: str | None = None) -> int:
 
             self.archive_tab = QWidget()
             archive_view = QVBoxLayout(self.archive_tab)
+            archive_view.setContentsMargins(20, 18, 20, 16)
+            archive_view.setSpacing(12)
+            archive_panel = theme.panel()
+            archive_head = QVBoxLayout(archive_panel)
+            archive_head.setContentsMargins(16, 12, 16, 14)
+            archive_head.setSpacing(10)
+            archive_title = QHBoxLayout()
+            self.archive_status = theme.label("Gold")
+            self.archive_status.setWordWrap(True)
+            archive_title.addWidget(self.archive_status, 1)
+            self.archive_help = theme.HelpButton(lambda: (
+                tr("队友档案", "Companion archives"),
+                tr("每个档案单独保存队友、成长与候选名单。勾选「游戏候选」即可让该队友出现在赐福菜单。"
+                   "「仅刷新外观」保留现有等级和装备。要重新读取存档数据，请新建档案。"
+                   "要移除整份档案，请用档案列表旁的「删除档案」。"
+                   "按住 Ctrl 或 Shift 可多选队友后删除。",
+                   "Each archive stores its own companions, progress and roster. Check a companion to include "
+                   "them in the Site of Grace menu. Refresh appearance preserves levels and loadouts. "
+                   "Scan into a new archive to reimport save data. Use Delete archive next to the archive list "
+                   "to remove an entire archive. Hold Ctrl or Shift to select multiple companions.")))
+            archive_title.addWidget(self.archive_help)
+            archive_head.addLayout(archive_title)
+            self.archive_progress = QProgressBar()
+            self.archive_progress.setTextVisible(False)
+            self.archive_progress.hide()
+            archive_head.addWidget(self.archive_progress)
+            self.archive_scan_step.connect(self.show_archive_scan_step, Qt.ConnectionType.QueuedConnection)
             archive_actions = QHBoxLayout()
             self.archive_box = QComboBox()
             self.archive_box.currentIndexChanged.connect(self.show_archive)
             archive_actions.addWidget(self.archive_box, 1)
+            self.btn_rename_archive = QPushButton()
+            self.btn_rename_archive.clicked.connect(self.rename_archive)
+            archive_actions.addWidget(self.btn_rename_archive)
             self.btn_new_archive = QPushButton()
             self.btn_new_archive.clicked.connect(self.create_archive)
             archive_actions.addWidget(self.btn_new_archive)
-            self.btn_activate_archive = QPushButton()
-            self.btn_activate_archive.clicked.connect(self.activate_archive)
-            archive_actions.addWidget(self.btn_activate_archive)
             self.btn_refresh_faces = QPushButton()
             self.btn_refresh_faces.clicked.connect(self.refresh_faces)
             archive_actions.addWidget(self.btn_refresh_faces)
-            archive_view.addLayout(archive_actions)
-            self.archive_status = QLabel()
-            self.archive_status.setWordWrap(True)
-            archive_view.addWidget(self.archive_status)
+            self.btn_delete_archive = QPushButton()
+            self.btn_delete_archive.setObjectName("Danger")
+            self.btn_delete_archive.clicked.connect(self.delete_archive)
+            archive_actions.addWidget(self.btn_delete_archive)
+            archive_head.addLayout(archive_actions)
+            archive_view.addWidget(archive_panel)
             self.archive_table = QTableWidget(0, 4)
             self.archive_table.setSelectionBehavior(QTableWidget.SelectRows)
             self.archive_table.setSelectionMode(QTableWidget.ExtendedSelection)
             self.archive_table.setEditTriggers(QTableWidget.NoEditTriggers)
-            self.archive_table.verticalHeader().hide()
-            self.archive_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-            self.archive_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
+            self.style_table(self.archive_table)
+            archive_header = self.archive_table.horizontalHeader()
+            archive_header.setSectionResizeMode(0, QHeaderView.Stretch)
+            for column, width in ((1, 86), (2, 106), (3, 172)):
+                archive_header.setSectionResizeMode(column, QHeaderView.Fixed)
+                self.archive_table.setColumnWidth(column, width)
+            self.candidate_all = QCheckBox(archive_header.viewport())
+            self.candidate_all.clicked.connect(self.toggle_all_candidates)
+            archive_header.geometriesChanged.connect(self.position_candidate_checkbox)
+            archive_header.sectionResized.connect(self.position_candidate_checkbox)
+            self.archive_table.horizontalScrollBar().valueChanged.connect(self.position_candidate_checkbox)
             self.archive_table.itemDoubleClicked.connect(self.edit_companion)
             self.archive_table.itemSelectionChanged.connect(self.archive_actions_changed)
             self.archive_table.itemChanged.connect(self.candidate_changed)
             archive_view.addWidget(self.archive_table, 1)
             self.btn_edit_companion = QPushButton()
+            self.btn_edit_companion.setObjectName("Primary")
             self.btn_edit_companion.clicked.connect(self.edit_companion)
             self.btn_delete_companions = QPushButton()
+            self.btn_delete_companions.setObjectName("Danger")
             self.btn_delete_companions.clicked.connect(self.delete_companions)
             profile_actions = QHBoxLayout()
             profile_actions.addWidget(self.btn_edit_companion)
             profile_actions.addWidget(self.btn_delete_companions)
             profile_actions.addStretch(1)
+            self.btn_activate_archive = QPushButton()
+            self.btn_activate_archive.setObjectName("Primary")
+            self.btn_activate_archive.clicked.connect(self.activate_archive)
+            profile_actions.addWidget(self.btn_activate_archive)
             archive_view.addLayout(profile_actions)
 
             self.tabs = QTabWidget()
+            self.tabs.setDocumentMode(True)
             export_tab = QWidget()
             export_tab.setLayout(root)
             self.tabs.addTab(self.setup_tab, "")
@@ -1015,6 +1113,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self.tabs.setCurrentIndex(0)
 
             self.statusBar()
+            self.tray = SetupTray(self, self.show_window, self.quit_from_tray)
             self.retranslate()
 
             # 用户改动 → 500ms 防抖写入 QSettings；关闭窗口时再强制写一次。
@@ -1025,6 +1124,13 @@ def run_gui(start_lang: str | None = None) -> int:
             self._restore_window_state()
 
             self._restore_settings()
+
+        @staticmethod
+        def style_table(table):
+            table.verticalHeader().hide()
+            table.verticalHeader().setDefaultSectionSize(36)
+            table.setAlternatingRowColors(True)
+            table.setShowGrid(False)
 
         # ---------------- 持久化（QSettings / 注册表）
         def _saved(self, key: str, default: str = "") -> str:
@@ -1041,6 +1147,25 @@ def run_gui(start_lang: str | None = None) -> int:
             if getattr(self, "_save_timer", None) is not None:
                 self._save_timer.start(500)
 
+        @staticmethod
+        def _extra_save_key(target):
+            if target is None or target.kind == setup_core.KIND_UNKNOWN:
+                return None
+            root = os.path.normcase(str(target.root.resolve()))
+            return f"setup_saves/{target.edition}/{sha256(root.encode('utf-8')).hexdigest()}"
+
+        def _store_extra_save(self, key):
+            if key is not None:
+                self._settings.setValue(key, self.save2_edit.text().strip())
+
+        def _set_save_target(self, target):
+            previous_key = self._extra_save_key(self.current_target)
+            key = self._extra_save_key(target)
+            self.current_target = target
+            if previous_key != key:
+                self._store_extra_save(previous_key)
+                self.save2_edit.setText(self._saved(key) if key else "")
+
         def _save_settings(self):
             self._settings.setValue("lang", self.lang)
             self._settings.setValue("menu_lang", self._menu_lang())
@@ -1054,7 +1179,7 @@ def run_gui(start_lang: str | None = None) -> int:
                     and target.kind != setup_core.KIND_UNKNOWN
                     and pathlib.Path(self.path_edit.text().strip()).is_dir()):
                 self._settings.setValue("setup_path", self.path_edit.text().strip())
-            self._settings.setValue("setup_save", self.save2_edit.text().strip())
+            self._store_extra_save(self._extra_save_key(target))
             self._settings.setValue("launch_admin", self.chk_admin.isChecked())
             self._settings.setValue("loader", self._loader_choice())
             self._settings.setValue("me3_path", self.me3_edit.text().strip())
@@ -1091,7 +1216,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self._set_loader_choice(self._saved("loader") or "auto")
             self.me3_edit.setText(self._saved("me3_path"))
 
-            # 安装/配置页：上次的游戏路径 + 存档（没有/失效才自动探测）。
+            # 安装/配置页：恢复上次的游戏目录及该目录的额外存档。
             saved_path = self._saved("setup_path")
             usable = bool(saved_path) and pathlib.Path(saved_path).is_dir()
             if usable:
@@ -1105,10 +1230,20 @@ def run_gui(start_lang: str | None = None) -> int:
                     self.setup_log(self.t("log_setup_path_stale").format(p=saved_path))
                 self.path_edit.clear()
                 self.setup_autostart()
-            else:
-                saved_save2 = self._saved("setup_save")
-                if saved_save2 and pathlib.Path(saved_save2).exists():
-                    self.save2_edit.setText(saved_save2)
+            elif self._settings.contains("setup_save"):
+                # 旧版只有一个全局路径。仅将适用的值迁移到上次选择的游戏目录。
+                key = self._extra_save_key(self.current_target)
+                legacy = self._saved("setup_save")
+                if legacy and not self._settings.contains(key):
+                    path = pathlib.Path(legacy)
+                    try:
+                        compatible = path.is_dir() or (path.is_file() and setup_core.matches_save(
+                            path, setup_core.save_names(self.current_target), allow_backup=True))
+                    except (OSError, ValueError):
+                        compatible = False
+                    if compatible:
+                        self.save2_edit.setText(legacy)
+                self._settings.remove("setup_save")
 
             # 游戏内菜单语言：已装的 ini 里写的是什么就以它为准（真实生效值），
             # 否则沿用上次在界面上选的。不要用信号触发写盘。
@@ -1247,27 +1382,83 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.setup_log(self.t("menu_lang_admin_failed").format(e=exc2))
 
         def closeEvent(self, event):
-            # 关闭前把当前所有输入框/页签/窗口位置落盘，避免下次回到默认值。
+            app = QApplication.instance()
+            if self.work_in_progress() and not app.isSavingSession():
+                self.statusBar().showMessage(setup_core.tr(
+                    "当前操作仍在运行，请等它完成。", "Wait for the current operation to finish."))
+                event.ignore()
+                return
             self._save_settings()
+            if self.tray.can_hide() and not self._exit_requested and not app.isSavingSession():
+                self.hide()
+                event.ignore()
+                return
+            self.tray.hide()
             super().closeEvent(event)
+
+        def work_in_progress(self):
+            return self._busy or (self._worker is not None and self._worker.isRunning())
+
+        def show_window(self):
+            self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+            self.show()
+            front = QApplication.activeModalWidget() or self
+            front.raise_()
+            front.activateWindow()
+
+        def quit_from_tray(self):
+            if QApplication.activeModalWidget():
+                self.show_window()
+                return
+            self._exit_requested = True
+            if self.close():
+                QApplication.quit()
+            else:
+                self._exit_requested = False
+                self.show_window()
 
         def retranslate(self):
             tr = setup_core.tr
-            self.setWindowTitle("ER Echo Setup")
-            self.lang_label.setText(self.t("lang_label"))
+            name = setup_core.mod_name()
+            self.setWindowTitle(self.t("title"))
+            theme.set_language(QApplication.instance(), self.lang)
+            self.masthead.set_brand(name, self.lang)
+            self.tray.retranslate()
+            self.masthead.subtitle.setText(tr("模组安装与队友管理", "Setup & companions"))
+            self.archive_progress.setAccessibleName(tr("存档扫描进度", "Save scan progress"))
+            self.permission_help.setAccessibleName(tr("查看权限问题的解决办法", "Help with permission problems"))
+            self.permission_help.setToolTip(self.permission_help.accessibleName())
+            self.lang_box.setAccessibleName(self.t("lang_label"))
             self.tabs.setTabText(0, self.t("tab_setup"))
             self.tabs.setTabText(1, tr("队友档案", "Companion archives"))
             self.tabs.setTabText(2, self.t("tab_export"))
             self.advanced_toggle.setText(tr("高级设置", "Advanced settings"))
+            self.btn_rename_archive.setText(tr("重命名…", "Rename…"))
+            self.btn_rename_archive.setAccessibleName(tr("重命名档案", "Rename archive"))
             self.btn_new_archive.setText(tr("新建并扫描存档", "Scan into new archive"))
             self.btn_activate_archive.setText(tr("使用此档案", "Use this archive"))
             self.btn_refresh_faces.setText(tr("仅刷新外观", "Refresh appearance"))
+            self.btn_delete_archive.setText(tr("删除档案…", "Delete archive…"))
             self.btn_edit_companion.setText(tr("编辑所选队友", "Edit selected companion"))
             self.btn_delete_companions.setText(tr("删除所选队友…", "Delete selected companions…"))
             self.archive_table.setHorizontalHeaderLabels([
                 tr("队友", "Companion"), tr("等级", "Level"), tr("卢恩", "Runes"),
                 tr("游戏候选", "In-game candidate")])
-            self.path_label.setText(self.t("path_label"))
+            for column in (0, 3):
+                self.archive_table.horizontalHeaderItem(column).setTextAlignment(
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self.candidate_all.setAccessibleName(tr("全选或取消全部游戏候选", "Select or clear all in-game candidates"))
+            self.candidate_all.setToolTip(self.candidate_all.accessibleName())
+            self.path_label.setText(tr("游戏安装位置", "Game installation"))
+            self.path_edit.setAccessibleName(self.path_label.text())
+            self.launch_title.setText(tr("离线游戏", "Offline play"))
+            for button, name in (
+                (self.setup_help, tr("配置与启动帮助", "Setup and launch help")),
+                (self.archive_help, tr("队友档案帮助", "Companion archive help")),
+                (self.menu_help, tr("游戏语言帮助", "Game language help")),
+            ):
+                button.setAccessibleName(name)
+                button.setToolTip(name)
             self.path_edit.setPlaceholderText(self.t("path_hint"))
             self.btn_detect.setText(self.t("detect"))
             self.btn_path.setText(self.t("browse"))
@@ -1283,13 +1474,14 @@ def run_gui(start_lang: str | None = None) -> int:
             self.chk_admin.setText(self.t("launch_admin"))
             self.btn_get_me2.setText(self.t("loader_get_me2"))
             self.btn_get_me3.setText(self.t("loader_get_me3"))
-            self.btn_loader_guide.setText(self.t("loader_guide"))
+            self.btn_loader_guide.setText("?")
+            self.btn_loader_guide.setAccessibleName(self.t("loader_guide"))
+            self.btn_loader_guide.setToolTip(self.t("loader_guide"))
             self.loader_title.setText(self.t("loader_title"))
             self.me3_path_label.setText(self.t("loader_me3_path"))
             self.me3_edit.setPlaceholderText(self.t("loader_me3_hint"))
             self.btn_me3_browse.setText(self.t("browse"))
             self.menu_lang_label.setText(self.t("menu_lang_label"))
-            self.menu_lang_hint.setText(self.t("menu_lang_hint"))
             self._populate_menu_lang_box()
             self._populate_loader_box()
             self.update_kind()
@@ -1339,6 +1531,7 @@ def run_gui(start_lang: str | None = None) -> int:
                       self.btn_save2, self.btn_save_folder, self.lang_box, self.archive_box):
                 b.setEnabled(not on)
             if not on:
+                self.archive_progress.hide()
                 self.update_kind()
             self._update_ini_button()
             self.archive_actions_changed()
@@ -1367,11 +1560,52 @@ def run_gui(start_lang: str | None = None) -> int:
         def setup_log(self, text: str):
             self.setup_log_view.appendPlainText(text)
 
+        def update_permission_notice(self):
+            tr = setup_core.tr
+            target = self.current_target
+            valid = target and target.kind != setup_core.KIND_UNKNOWN
+            self.blocked_install = permissions.blocked_install_path(target) if valid else None
+            self.blocked_archives = bool(valid and permissions.archive_storage_denied(archives.archive_roots(target)))
+            warnings = []
+            if self.low_integrity:
+                warnings.append(tr("Setup 正在以低完整性运行。", "Setup is running at low integrity."))
+            if self.blocked_install:
+                warnings.append(tr("游戏配置位置拒绝写入。", "Windows denied write access to the game setup location."))
+            if self.blocked_archives:
+                warnings.append(tr("队友档案没有可写的保存位置。", "Windows denied write access to all archive locations."))
+            self.permission_text.setText(" ".join(warnings))
+            self.permission_notice.setVisible(bool(warnings))
+
+        def permission_help_content(self):
+            tr = setup_core.tr
+            steps = []
+            if self.low_integrity:
+                steps.append(tr(
+                    "在 Windows 托盘右键 Setup 图标，选择「退出」。把完整 ZIP 安装包重新解压到当前账号可写的普通"
+                    "文件夹，例如「文档」下的新文件夹，再运行新文件夹里的 ER-Echo-Setup.exe。",
+                    "Right-click the Setup icon in the Windows tray and choose Quit. Extract the full Setup ZIP "
+                    "to a regular folder your account can write to, such as a new folder under Documents, "
+                    "then run ER-Echo-Setup.exe from that folder."))
+            if self.blocked_install:
+                steps.append(tr(
+                    f"检查此位置的写入权限\n{self.blocked_install}\n"
+                    "请选择当前账号可写的游戏安装位置。受管理的电脑可联系管理员。",
+                    f"Check write access here\n{self.blocked_install}\n"
+                    "Select a game installation your account can write to. On a managed PC, contact your administrator."))
+            if self.blocked_archives:
+                steps.append(tr(
+                    "请检查当前账号是否可以写入 AppData 中的 ER-Echo 文件夹。受管理的电脑可联系管理员。",
+                    "Check that your account can write to the ER-Echo folders under AppData. "
+                    "On a managed PC, contact your administrator."))
+            return tr("权限检查", "Permission check"), "\n\n".join(steps)
+
         def update_kind(self):
             text = self.path_edit.text().strip()
             if not text:
-                self.current_target = None
-                self.kind_label.setText(self.t("kind_empty"))
+                self._set_save_target(None)
+                self.update_permission_notice()
+                self.kind_label.setText(setup_core.tr("请选择路径", "Choose a path"))
+                self.kind_label.setToolTip("")
                 self.btn_install.setEnabled(False)
                 self.btn_uninstall.setEnabled(False)
                 self.update_launch_state()
@@ -1381,19 +1615,28 @@ def run_gui(start_lang: str | None = None) -> int:
             try:
                 target = setup_core.probe(text)
             except Exception as exc:  # noqa: BLE001
-                self.kind_label.setText(str(exc))
+                self._set_save_target(None)
+                self.update_permission_notice()
+                self.kind_label.setText(setup_core.tr("检测失败", "Detection failed"))
+                self.kind_label.setToolTip(str(exc))
+                self.btn_install.setEnabled(False)
+                self.btn_uninstall.setEnabled(False)
                 self.update_launch_state()
                 self.update_loader_state()
+                self.load_archives()
                 return
-            self.current_target = target
+            self._set_save_target(target)
+            self.update_permission_notice()
             if target.kind == setup_core.KIND_UNKNOWN:
-                self.kind_label.setText(target.describe() + "\n" + self.t("kind_unknown_hint"))
+                self.kind_label.setText(setup_core.tr("未识别游戏", "Game not found"))
+                self.kind_label.setToolTip(self.t("kind_unknown_hint"))
                 self.btn_install.setEnabled(False)
                 self.btn_uninstall.setEnabled(False)
             else:
                 version = (setup_core.tr("原版", "Vanilla") if target.kind == setup_core.KIND_ME2
                            else setup_core.tr("法魂版", "Convergence"))
                 self.kind_label.setText(version)
+                self.kind_label.setToolTip("")
                 self.btn_install.setEnabled(True)
                 self.btn_uninstall.setEnabled(True)
             self.update_launch_state()
@@ -1429,15 +1672,29 @@ def run_gui(start_lang: str | None = None) -> int:
             value = self.archive_box.currentData()
             return pathlib.Path(value) if value else None
 
+        def position_candidate_checkbox(self):
+            header = self.archive_table.horizontalHeader()
+            size = self.candidate_all.sizeHint()
+            right = header.sectionViewportPosition(3) + header.sectionSize(3)
+            self.candidate_all.setGeometry(right - size.width() - 10,
+                                           (header.height() - size.height()) // 2,
+                                           size.width(), size.height())
+
         def show_archive(self, _index=None, *, select_row=0):
             tr = setup_core.tr
             self.archive_rows = []
+            self.candidate_all.setTristate(False)
+            self.candidate_all.setCheckState(Qt.CheckState.Unchecked)
             self.archive_table.blockSignals(True)
             self.archive_table.setRowCount(0)
             archive = self.selected_archive()
             if archive is None:
-                self.archive_status.setText(tr("配置游戏后可在这里编辑队友，或从存档新建档案。",
-                                               "Set up the game to edit companions here, or scan saves into a new archive."))
+                if self.current_target and self.current_target.kind != setup_core.KIND_UNKNOWN:
+                    self.archive_status.setText(tr("当前游戏暂无队友档案。可从存档新建一份。",
+                                                   "No companion archives for this game. Scan saves to create one."))
+                else:
+                    self.archive_status.setText(tr("请先在配置页选择游戏目录。",
+                                                   "Choose a game installation on the Setup tab."))
             else:
                 try:
                     for path, candidate in archives.profile_candidates(self.current_target, archive).items():
@@ -1450,7 +1707,10 @@ def run_gui(start_lang: str | None = None) -> int:
                 for row, (_, profile, candidate) in enumerate(self.archive_rows):
                     for col, value in enumerate((profile["name"], profile["level"],
                                                  f"{profile.get('runes', 0):,}")):
-                        self.archive_table.setItem(row, col, QTableWidgetItem(str(value)))
+                        item = QTableWidgetItem(str(value))
+                        if col:
+                            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                        self.archive_table.setItem(row, col, item)
                     checkbox = QTableWidgetItem()
                     checkbox.setCheckState(Qt.CheckState.Checked if candidate else Qt.CheckState.Unchecked)
                     self.archive_table.setItem(row, 3, checkbox)
@@ -1463,6 +1723,10 @@ def run_gui(start_lang: str | None = None) -> int:
             tr = setup_core.tr
             count = len(self.archive_rows)
             candidates = sum(candidate for _, _, candidate in self.archive_rows)
+            partial = 0 < candidates < count
+            self.candidate_all.setTristate(partial)
+            self.candidate_all.setCheckState(Qt.CheckState.PartiallyChecked if partial else
+                                             Qt.CheckState.Checked if candidates else Qt.CheckState.Unchecked)
             edition = (tr("原版", "Vanilla") if self.current_target.kind == setup_core.KIND_ME2
                        else tr("法魂版", "Convergence"))
             self.archive_status.setText(tr(f"{edition} · {count} 名队友 · {candidates} 名游戏候选",
@@ -1472,15 +1736,30 @@ def run_gui(start_lang: str | None = None) -> int:
             target = self.current_target
             valid = bool(target and target.kind != setup_core.KIND_UNKNOWN and not self._busy)
             selected = self.selected_archive()
+            self.btn_rename_archive.setEnabled(valid and selected is not None)
             self.btn_new_archive.setEnabled(valid)
             self.btn_activate_archive.setEnabled(valid and selected is not None
-                                                  and self.active_archive is not None
+                                                  and target.ini_path.is_file()
                                                   and selected != self.active_archive)
             self.btn_refresh_faces.setEnabled(valid and selected is not None)
+            self.btn_delete_archive.setEnabled(valid and selected is not None)
             selected_rows = self.archive_table.selectionModel().selectedRows()
             self.archive_table.setEnabled(not self._busy)
+            self.candidate_all.setEnabled(valid and bool(self.archive_rows))
             self.btn_edit_companion.setEnabled(valid and len(selected_rows) == 1)
             self.btn_delete_companions.setEnabled(valid and bool(selected_rows))
+
+        def toggle_all_candidates(self, checked):
+            if not self.can_edit_archive():
+                self.show_candidate_count()
+                return
+            try:
+                archives.update_candidates(self.current_target, self.selected_archive(),
+                                           [path for path, _, _ in self.archive_rows], checked)
+            except (OSError, ValueError, KeyError) as exc:
+                self.on_failed(str(exc))
+                return
+            self.show_archive()
 
         def candidate_changed(self, item):
             if item.column() != 3:
@@ -1490,7 +1769,7 @@ def run_gui(start_lang: str | None = None) -> int:
             candidate = item.checkState() == Qt.CheckState.Checked
             if previous == candidate:
                 return
-            if self.offline():
+            if self.can_edit_archive():
                 try:
                     archives.update_candidates(self.current_target, self.selected_archive(), [path], candidate)
                 except (OSError, ValueError, KeyError) as exc:
@@ -1508,7 +1787,7 @@ def run_gui(start_lang: str | None = None) -> int:
 
         def delete_companions(self):
             rows = sorted(index.row() for index in self.archive_table.selectionModel().selectedRows())
-            if not rows or not self.offline():
+            if not rows or not self.can_edit_archive():
                 return
             tr = setup_core.tr
             count = len(rows)
@@ -1522,7 +1801,7 @@ def run_gui(start_lang: str | None = None) -> int:
                 self, tr("删除队友", "Delete companions"), message,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel)
-            if answer != QMessageBox.StandardButton.Yes or not self.offline():
+            if answer != QMessageBox.StandardButton.Yes or not self.can_edit_archive():
                 return
             try:
                 archives.update_candidates(self.current_target, self.selected_archive(),
@@ -1536,10 +1815,79 @@ def run_gui(start_lang: str | None = None) -> int:
             if self._busy:
                 return False
             if setup_core.game_running():
-                QMessageBox.warning(self, "ER Echo", setup_core.tr(
+                QMessageBox.warning(self, setup_core.mod_name(), setup_core.tr(
                     "退出游戏后，Setup 才能修改队友档案。", "Exit the game to change companion archives."))
                 return False
             return True
+
+        def can_edit_archive(self):
+            if self._busy:
+                return False
+            if not setup_core.game_running():
+                return True
+            try:
+                installed = self.current_target.plugin_dir / "er_echo.dll"
+                bundled = setup_core.payload_dir() / "shared" / installed.name
+                if installed.read_bytes() == bundled.read_bytes():
+                    return True
+            except (OSError, SystemExit):
+                pass
+            QMessageBox.warning(self, setup_core.mod_name(), setup_core.tr(
+                "在线编辑需要更新游戏内模组。请退出游戏后用本版 Setup 一键配置，再启动游戏。",
+                "Editing while the game runs requires an updated mod. Close the game, set up ER Echo "
+                "using this installer, then launch again."))
+            return False
+
+        def rename_archive(self):
+            target = self.current_target
+            archive = self.selected_archive()
+            if archive is None or self._busy:
+                return
+            tr = setup_core.tr
+            try:
+                name = archives.read_json(archive)["name"]
+                label, accepted = QInputDialog.getText(
+                    self, tr("重命名档案", "Rename archive"), tr("档案名称", "Archive name"), text=name)
+                if not accepted:
+                    return
+                archives.rename_archive(target, archive, label)
+            except (OSError, ValueError, KeyError) as exc:
+                self.on_failed(str(exc))
+                return
+            self.load_archives(archive)
+            label = label.strip()
+            self.statusBar().showMessage(tr(f"档案已重命名为「{label}」。", f"Renamed archive to {label}."), 8000)
+
+        def delete_archive(self):
+            target = self.current_target
+            archive = self.selected_archive()
+            if archive is None or not self.offline():
+                return
+            tr = setup_core.tr
+            name = self.archive_box.currentText()
+            active = archive == self.active_archive
+            if active:
+                name = name.removesuffix(tr(" · 使用中", " · Active"))
+            message = tr(
+                f"永久删除「{name}」及其中的队友、成长记录和出战名单？",
+                f"Permanently delete {name} and its companions, progress, and roster?")
+            if active:
+                message += "\n\n" + tr(
+                    "这是当前使用的档案。删除后可选择其他档案，或从存档新建一份。",
+                    "This archive is active. After deleting it, you can use another archive or scan saves to create one.")
+            answer = QMessageBox.question(
+                self, tr("删除档案", "Delete archive"), message,
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel)
+            if answer != QMessageBox.StandardButton.Yes or not self.offline():
+                return
+            try:
+                archives.delete_archive(target, archive)
+            except (OSError, ValueError, KeyError) as exc:
+                self.on_failed(str(exc))
+                return
+            self.load_archives()
+            self.statusBar().showMessage(tr(f"已删除「{name}」。", f"Deleted {name}."), 8000)
 
         def create_archive(self):
             if not self.offline():
@@ -1547,17 +1895,41 @@ def run_gui(start_lang: str | None = None) -> int:
             tr = setup_core.tr
             target = self.current_target
             label, accepted = QInputDialog.getText(
-                self, tr("新建档案", "New archive"), tr("档案名称", "Archive name"))
-            if not accepted or not label.strip():
+                self, tr("新建档案", "New archive"),
+                tr("档案名称（留空时自动命名）", "Archive name (leave blank to name automatically)"))
+            if not accepted:
                 return
             extra = self.save2_edit.text().strip()
-            self.busy(True, tr("正在扫描存档…", "Scanning saves…"))
+            preparing = tr("正在查找存档并准备档案…", "Finding saves and preparing the archive…")
+            self.busy(True, preparing)
+            self.archive_status.setText(preparing)
+            self.archive_progress.setRange(0, 0)
+            self.archive_progress.show()
+
+            def done(path):
+                self.load_archives(path)
+                count = len(self.archive_rows)
+                name = self.archive_box.currentText()
+                self.statusBar().showMessage(tr(
+                    f"已新建「{name}」，共 {count} 名队友。",
+                    f"Created {name} with {count} companions."), 8000)
+
             self.run_worker(lambda log: archives.create_archive(
-                target, label.strip(), pathlib.Path(extra) if extra else None, log=log),
-                self.load_archives, logger=self.setup_log)
+                target, label, pathlib.Path(extra) if extra else None, log=log,
+                on_scan=self.archive_scan_step.emit), done, logger=self.setup_log)
+
+        def show_archive_scan_step(self, current, total, filename):
+            if not self.archive_progress.isVisibleTo(self.archive_tab):
+                return
+            tr = setup_core.tr
+            self.archive_progress.setRange(0, total)
+            self.archive_progress.setValue(current - 1)
+            self.archive_status.setText(tr(
+                f"正在扫描存档 {current}/{total} · {filename}",
+                f"Scanning save {current}/{total} · {filename}"))
 
         def activate_archive(self):
-            if not self.offline():
+            if not self.can_edit_archive():
                 return
             archive = self.selected_archive()
             try:
@@ -1567,6 +1939,8 @@ def run_gui(start_lang: str | None = None) -> int:
                 return
             self.load_archives(archive)
             self.update_launch_state()
+            self.statusBar().showMessage(setup_core.tr("已切换档案，下次召唤生效。",
+                                                      "Archive selected for the next summon."), 6000)
 
         def refresh_faces(self):
             if not self.offline():
@@ -1590,7 +1964,7 @@ def run_gui(start_lang: str | None = None) -> int:
             selected_rows = self.archive_table.selectionModel().selectedRows()
             row = item.row() if isinstance(item, QTableWidgetItem) else (
                 selected_rows[0].row() if len(selected_rows) == 1 else -1)
-            if not (0 <= row < len(self.archive_rows)) or not self.offline():
+            if not (0 <= row < len(self.archive_rows)) or not self.can_edit_archive():
                 return
             path = self.archive_rows[row][0]
             target = self.current_target
@@ -1600,25 +1974,33 @@ def run_gui(start_lang: str | None = None) -> int:
 
             def load(log):
                 try:
-                    names = read_names(game, mod, language)
-                except (OSError, ValueError, AssertionError) as exc:
-                    log(setup_core.tr(f"无法读取物品名称，改用栏位编号（{exc}）。",
-                                      f"Could not load item names. Showing item IDs ({exc})."))
-                    names = {}
-                return archives.read_json(path), names
+                    texts = read_text(game, mod, language)
+                except ART_ERRORS as exc:
+                    log(setup_core.tr(f"无法读取物品文本（{exc}）。",
+                                      f"Could not load item text ({exc})."))
+                    texts = {}
+                try:
+                    art = ItemArt(game, mod)
+                except ART_ERRORS as exc:
+                    log(setup_core.tr(f"无法读取物品图片索引（{exc}）。",
+                                      f"Could not load the item art index ({exc})."))
+                    art = None
+                return archives.read_json(path), texts, art
 
             def edit(data):
                 try:
-                    profile, names = data
-                    editor = ProfileEditor(self, profile, names)
-                    if editor.exec() and self.offline():
+                    profile, texts, art = data
+                    editor = ProfileEditor(self, profile, texts, art)
+                    if editor.exec() and self.can_edit_archive():
                         archives.update_profile(path, profile, editor.profile)
                         self.show_archive()
+                        self.statusBar().showMessage(setup_core.tr("已保存，下次召唤生效。",
+                                                                  "Saved for the next summon."), 6000)
                     self.archive_table.selectRow(row)
                 except (OSError, ValueError, KeyError) as exc:
                     self.on_failed(str(exc))
 
-            self.busy(True, setup_core.tr("正在读取装备名称…", "Loading equipment names…"))
+            self.busy(True, setup_core.tr("正在读取物品资料…", "Loading item data…"))
             self.run_worker(load, edit, logger=self.setup_log)
 
         def _loader_choice(self) -> str:
@@ -1671,6 +2053,7 @@ def run_gui(start_lang: str | None = None) -> int:
         def update_loader_state(self):
             """显示加载器状态（ME2 / 独立 me3 / Convergence 自带 me3）；只检测，不安装。"""
             text = self.path_edit.text().strip()
+            self.loader_label.setToolTip("")
             if not text:
                 self.loader_label.setText(self.t("loader_empty"))
                 self._set_loader_enabled(False)
@@ -1679,15 +2062,16 @@ def run_gui(start_lang: str | None = None) -> int:
                 status = setup_core.loader_status(
                     text, loader=self._loader_choice(), me3_path=self._me3_override())
             except Exception as exc:  # noqa: BLE001
-                self.loader_label.setText(f"{self.t('loader_guide_title')}: {exc}")
+                self.loader_label.setText(setup_core.tr("无法检测加载器", "Loader check failed"))
+                self.loader_label.setToolTip(str(exc))
                 return
             kind = status["kind"]
             if kind == setup_core.KIND_ME2:
                 self._set_loader_enabled(True)
             elif kind == setup_core.KIND_ME3:
                 self._set_loader_enabled(False)
-                self.loader_label.setText(self.t("loader_conv_ok").format(
-                    p=status.get("me3_path") or "?"))
+                self.loader_label.setText(setup_core.tr("使用法魂版自带的 me3", "Using bundled me3"))
+                self.loader_label.setToolTip(str(status.get("me3_path") or ""))
                 return
             else:
                 self._set_loader_enabled(False)
@@ -1697,16 +2081,15 @@ def run_gui(start_lang: str | None = None) -> int:
             preferred = status.get("preferred") or "me2"
             if preferred == "me3":
                 if status.get("me3"):
-                    label = self.t("loader_will_ok").format(
-                        loader="me3",
-                        p=self.t("loader_path_paren").format(p=status["me3_path"]))
+                    label = self.t("loader_will_ok").format(loader="me3", p="")
+                    self.loader_label.setToolTip(str(status["me3_path"]))
                 else:
-                    label = self.t("loader_will_missing").format(loader="me3")
+                    label = setup_core.tr("未找到 me3", "me3 unavailable")
             else:
                 if status.get("me2"):
                     label = self.t("loader_will_ok").format(loader="Mod Engine 2", p="")
                 else:
-                    label = self.t("loader_will_missing").format(loader="Mod Engine 2")
+                    label = setup_core.tr("未找到 Mod Engine 2", "Mod Engine 2 unavailable")
             if status.get("missing") and self._loader_choice() in ("auto", "me3") and not self._me3_override():
                 label = setup_core.tr("配置时自动下载官方便携版 me3。",
                                       "Setup will download the official portable me3.")
@@ -1718,7 +2101,8 @@ def run_gui(start_lang: str | None = None) -> int:
                     installed_name = "me3" if installed == "me3" else "Mod Engine 2"
                     label += self.t("loader_installed_suffix").format(loader=installed_name)
                     if installed != preferred:
-                        label += self.t("loader_switch_hint")
+                        self.loader_label.setToolTip("\n".join(filter(None, (
+                            self.loader_label.toolTip(), self.t("loader_switch_hint").strip()))))
             self.loader_label.setText(label)
 
         def open_loader_page(self, which: str):
@@ -1739,8 +2123,12 @@ def run_gui(start_lang: str | None = None) -> int:
             """详细安装步骤（ME2 / me3 / Convergence）——只跳转发布页，不打包加载器。"""
             dlg = QDialog(self)
             dlg.setWindowTitle(self.t("loader_guide_title"))
-            dlg.resize(820, 640)
+            dlg.resize(680, 500)
             lay = QVBoxLayout(dlg)
+            if details := self.loader_label.toolTip():
+                info = theme.label("Muted", details)
+                info.setWordWrap(True)
+                lay.addWidget(info)
             view = QTextBrowser(dlg)
             view.setOpenExternalLinks(True)
             view.setHtml(self.t("loader_guide_html").format(
@@ -1802,21 +2190,28 @@ def run_gui(start_lang: str | None = None) -> int:
 
         def update_launch_state(self):
             """按当前路径/目标类型刷新「一键启动」按钮和说明（原版 vs Convergence）。"""
+            def allow_launch(enabled):
+                self.btn_launch.setEnabled(enabled)
+                theme.primary(self.btn_launch, enabled)
+                theme.primary(self.btn_install, not enabled)
+
             text = self.path_edit.text().strip()
+            self.launch_label.setToolTip("")
             if not text:
-                self.launch_label.setText(self.t("launch_hint_empty"))
-                self.btn_launch.setEnabled(False)
+                self.launch_label.setText(setup_core.tr("请先选择游戏目录。", "Choose a game folder to begin."))
+                allow_launch(False)
                 self.btn_launch.setToolTip("")
                 return
             try:
                 plan = setup_core.plan_launch(
                     text, admin=self.chk_admin.isChecked(), me3_path=self._me3_override())
             except Exception as exc:  # noqa: BLE001
-                self.launch_label.setText(self.t("launch_hint_blocked").format(why=exc))
-                self.btn_launch.setEnabled(False)
+                self.launch_label.setText(setup_core.tr("暂时无法启动。", "Launch unavailable."))
+                self.launch_label.setToolTip(str(exc))
+                allow_launch(False)
                 self.btn_launch.setToolTip("")
                 return
-            self.btn_launch.setEnabled(plan.ok)
+            allow_launch(plan.ok)
             self.btn_launch.setToolTip("" if plan.ok else plan.reason)
             if not plan.ok:
                 if plan.code == "install-missing":
@@ -1824,17 +2219,16 @@ def run_gui(start_lang: str | None = None) -> int:
                         "点击「一键配置」扫描存档并启用启动按钮。",
                         "Set up ER Echo to scan saves and enable launch."))
                 else:
-                    self.launch_label.setText(self.t("launch_hint_blocked").format(why=plan.reason))
+                    self.launch_label.setText(setup_core.tr(
+                        "启动不可用，请检查高级设置中的加载器。",
+                        "Launch unavailable. Check the loader in Advanced settings."))
+                    self.launch_label.setToolTip(plan.reason)
                 return
-            if plan.method == "me3":
-                self.launch_label.setText(self.t("launch_hint_me3").format(
-                    p=plan.summary,
-                    seamless=self.t("launch_seamless") if plan.seamless else ""))
-            elif plan.method == "me3-vanilla":
-                self.launch_label.setText(
-                    self.t("launch_hint_me3_vanilla").format(p=plan.summary))
-            else:
-                self.launch_label.setText(self.t("launch_hint_me2").format(p=plan.summary))
+            loader = "me3" if plan.method.startswith("me3") else "Mod Engine 2"
+            mode = (" · Seamless Coop" if plan.seamless else "")
+            self.launch_label.setText(setup_core.tr(
+                f"可以启动 · {loader}{mode}", f"Ready to launch · {loader}{mode}"))
+            self.launch_label.setToolTip(plan.summary)
 
         def on_admin_toggled(self, _checked: bool):
             self._schedule_save()
@@ -1924,9 +2318,10 @@ def run_gui(start_lang: str | None = None) -> int:
             if not text:
                 QMessageBox.warning(self, self.t("install"), self.t("path_missing_msg"))
                 return
-            target = setup_core.probe(text)
-            if target.kind == setup_core.KIND_UNKNOWN:
-                QMessageBox.warning(self, self.t("install"), target.describe())
+            self.update_kind()
+            target = self.current_target
+            if target is None or target.kind == setup_core.KIND_UNKNOWN:
+                QMessageBox.warning(self, self.t("install"), self.kind_label.toolTip())
                 return
             if not self.offline():
                 return
@@ -1939,7 +2334,7 @@ def run_gui(start_lang: str | None = None) -> int:
                     return
             save = self.save2_edit.text().strip() or None
             archive = archives.active_archive(target)
-            if archive is None and not target.ini_path.is_file():
+            if archive is None and not save and not target.ini_path.is_file():
                 archive = self.selected_archive()
             menu_language = self._menu_lang()
             self.busy(True, self.t("installing"))
@@ -2203,9 +2598,21 @@ def run_gui(start_lang: str | None = None) -> int:
         if _value is not None:
             QApplication.setAttribute(_value, True)
     app = QApplication(sys.argv)
-    win = Window()
-    win.show()
-    return app.exec()
+    theme.install(app, lang)
+    try:
+        instance = SetupInstance()
+        if not instance.claim():
+            return 0
+    except OSError as exc:
+        QMessageBox.warning(None, setup_core.mod_name(), str(exc))
+        return 1
+    try:
+        win = Window()
+        instance.show_requested.connect(win.show_window)
+        win.show()
+        return app.exec()
+    finally:
+        instance.release()
 
 
 # ------------------------------------------------------------------ 入口
@@ -2266,7 +2673,7 @@ if __name__ == "__main__":
             cands = setup_core.find_installed_targets()
             if not cands:
                 raise SystemExit(
-                    "没找到已安装的 ER Echo（原版 mods\\ER-Echo / Convergence er-echo）；"
+                    "没找到已安装的艾尔登回响（原版 mods\\ER-Echo / Convergence er-echo）；"
                     "用 --launch <游戏路径> 指定")
             path = str(cands[0].root)
         res = setup_core.launch(path, admin=admin, dry_run=dry_run, log=_safe_print,
@@ -2318,7 +2725,8 @@ if __name__ == "__main__":
         try:
             from PySide6.QtWidgets import QApplication, QMessageBox
             app = QApplication.instance() or QApplication([])
-            QMessageBox.critical(None, "ER Echo", f"Startup failed. Log: {log}")
+            QMessageBox.critical(None, setup_core.mod_name(), setup_core.tr(
+                f"启动失败。日志位于 {log}", f"Startup failed. Log: {log}"))
         except Exception:
             pass
         raise

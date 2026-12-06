@@ -9,6 +9,7 @@ use eldenring::cs::{CSEventFlagMan, ChrIns, ChrInsExt, FieldInsHandle, MapItemMa
 use fromsoftware_shared::FromStatic;
 
 use crate::companion_command::{self, grounded, living};
+use crate::mapitem::{self, MapItemNode, PICKUP_LISTS};
 use crate::{dist3, world_pos};
 
 type Position = (f32, f32, f32);
@@ -31,6 +32,9 @@ fn native() -> Option<&'static Native> {
     static NATIVE: OnceLock<Option<Native>> = OnceLock::new();
     NATIVE
         .get_or_init(|| unsafe {
+            if !mapitem::lists_supported() {
+                return None;
+            }
             let base = GetModuleHandleA(std::ptr::null()) as usize;
             // 1.17.2 (WW 2.7.2.0). Check all entry points before using this layout.
             let address = |rva: usize, signature: &[u8]| {
@@ -78,44 +82,40 @@ struct Item {
 }
 
 impl Native {
+    fn nearby_item(&self, node: &MapItemNode, player: Position, radius: f32) -> Option<Item> {
+        if !matches!(node.handle & 0xf, 2..=5) {
+            return None;
+        }
+        let mut pos = [0.0; 3];
+        let converted = unsafe {
+            (self.to_world)(&mut pos, node.local_pos.as_ptr().cast(), (&node.block as *const u32).cast())
+        };
+        let pos = (pos[0], pos[1], pos[2]);
+        let distance = dist3(pos, player);
+        if !converted || !distance.is_finite() || distance > radius {
+            return None;
+        }
+        let ptr = (node as *const MapItemNode).cast::<u8>();
+        unsafe { (self.is_available)(ptr.add(0x20)) }.then_some(Item {
+            key: ItemKey { node: ptr as usize, handle: node.handle },
+            pos,
+        })
+    }
+
     fn nearby(&self, manager: *mut MapItemMan, player: Position, radius: f32) -> Vec<Item> {
-        let base = manager.cast::<u8>();
-        let mut nearby = Vec::new();
-        if !crate::ezstate::memory_readable(base as usize, 0x58) {
-            return nearby;
-        }
-        // The native handle lookup follows intrusive lists at +20/+30/+40/+50.
-        // +20 is also where the player's Leave action puts equipment for gift.rs.
-        // +60 contains resource action buttons, which have their own interaction.
-        for head in [0x30, 0x40, 0x50] {
-            let mut node = unsafe { base.add(head).cast::<*const u8>().read() };
-            for _ in 0..512 {
-                if node.is_null() || !crate::ezstate::memory_readable(node as usize, 0x54) {
-                    break;
-                }
-                let record = unsafe { node.add(0x20) };
-                let handle = unsafe { record.cast::<u32>().read() };
-                let next = unsafe { node.cast::<*const u8>().read() };
-                if matches!(handle & 0xf, 2..=5) && unsafe { (self.is_available)(record) } {
-                    let mut pos = [0.0; 3];
-                    // Same local-to-current-world position conversion as native pickup.
-                    if unsafe { (self.to_world)(&mut pos, node.add(0x3c), node.add(0x38)) } {
-                        let pos = (pos[0], pos[1], pos[2]);
-                        if dist3(pos, player) <= radius {
-                            nearby.push(Item {
-                                key: ItemKey {
-                                    node: node as usize,
-                                    handle,
-                                },
-                                pos,
-                            });
-                        }
-                    }
-                }
-                node = next;
-            }
-        }
-        nearby
+        // Native only exists after the list layout has been checked. The
+        // FrameBegin callback consumes these borrows before collecting anything.
+        PICKUP_LISTS.into_iter()
+            .flat_map(|head| unsafe { mapitem::nodes(&*manager, head) })
+            .filter_map(|node| self.nearby_item(node, player, radius))
+            .collect()
+    }
+
+    fn find_nearby(&self, manager: *mut MapItemMan, key: ItemKey, player: Position) -> Option<Item> {
+        let node = PICKUP_LISTS.into_iter()
+            .flat_map(|head| unsafe { mapitem::nodes(&*manager, head) })
+            .find(|node| *node as *const MapItemNode as usize == key.node && node.handle == key.handle)?;
+        self.nearby_item(node, player, RADIUS)
     }
 }
 
@@ -234,7 +234,8 @@ pub(crate) fn tick(frame: u64) {
             .and_then(|p| world_pos(&p.chr_ins));
         let allowed = ENABLED.load(Ordering::Acquire)
             && !crate::movement::menu_open()
-            && !companion_command::active();
+            && !companion_command::active()
+            && world.summon_buddy_chr_set.characters().any(|chr| free(chr));
         if let (Some(manager), Some(player)) = (manager, player) {
             if allowed {
                 update(&mut state, bank, native, manager, world, player, frame);
@@ -279,14 +280,12 @@ fn update(
                     Progress::Collect => {
                         // A player may have picked it up, left the area, or changed its
                         // state during the animation. Resolve the live entry again.
-                        if native
-                            .nearby(manager, player, RADIUS)
-                            .iter()
-                            .any(|i| i.key == task.key && within_reach(chr, i.pos))
+                        if native.find_nearby(manager, task.key, player)
+                            .is_some_and(|item| within_reach(chr, item.pos))
                         {
                             unsafe { (native.collect)(manager, task.key.handle) };
-                            state.nearby = native.nearby(manager, player, RADIUS);
-                            if state.nearby.iter().all(|i| i.key != task.key) {
+                            if native.find_nearby(manager, task.key, player).is_none() {
+                                state.nearby.retain(|item| item.key != task.key);
                                 state.collected += 1;
                                 log::info!(
                                     "loot: {} picked up map item {:#x}",

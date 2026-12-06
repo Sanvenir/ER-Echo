@@ -1,4 +1,5 @@
 import os
+from copy import deepcopy
 from pathlib import Path
 import tempfile
 import unittest
@@ -31,6 +32,9 @@ class ArchiveTests(unittest.TestCase):
         env = patch.dict(os.environ, LOCALAPPDATA=str(local), APPDATA=str(saves.parent))
         env.start()
         self.addCleanup(env.stop)
+        low_appdata = patch("profile_archives._local_low_appdata", return_value=None)
+        low_appdata.start()
+        self.addCleanup(low_appdata.stop)
         self.sl2 = saves / "first" / "ER0000.sl2"
         self.second = saves / "second" / "ER0000.sl2"
         self.cnv = saves / "first" / "ER0000.cnv"
@@ -43,11 +47,11 @@ class ArchiveTests(unittest.TestCase):
         payload_patch.start()
         self.addCleanup(payload_patch.stop)
 
-    def create(self, target, label):
+    def create(self, target, label, **kwargs):
         with patch("profile_export_gui.scan_save") as scan:
             scan.side_effect = lambda save: [{"slot": 0, "ch": character(save.parent.name),
                                                "payload": bytes(303)}]
-            path = archives.create_archive(target, label, log=lambda _: None)
+            path = archives.create_archive(target, label, log=lambda _: None, **kwargs)
         return path
 
     def test_imports_both_accounts_and_switches_whole_archives(self):
@@ -66,6 +70,144 @@ class ArchiveTests(unittest.TestCase):
         self.assertNotIn(str(first.parent), self.vanilla.ini_path.read_text(encoding="utf-8"))
         with self.assertRaises(ValueError):
             archives.activate(self.vanilla, conv)
+
+    def test_archive_rename_changes_only_the_manifest_name(self):
+        archive = self.create(self.vanilla, "Original")
+        profiles = archives.activate(self.vanilla, archive)
+        roster = archive.with_name("roster.json")
+        archives.write_json(roster, {"v": 1, "count": 1, "slots": [1, 0, -1]})
+        before = archives.read_json(archive)
+        files = [self.vanilla.ini_path, roster, *profiles]
+        contents = [path.read_bytes() for path in files]
+
+        with self.assertRaises(ValueError):
+            archives.rename_archive(self.vanilla, archive, "   ")
+        self.assertEqual(archives.read_json(archive), before)
+        archives.rename_archive(self.vanilla, archive, "  新旅程  ")
+        self.assertEqual(archives.read_json(archive), dict(before, name="新旅程"))
+        self.assertEqual(archives.active_archive(self.vanilla), archive)
+        self.assertEqual([path.read_bytes() for path in files], contents)
+
+    def test_blank_archive_names_are_localized_and_skip_taken_numbers(self):
+        self.addCleanup(setup.set_ui_lang, setup.ui_lang())
+        setup.set_ui_lang("zh")
+        first = self.create(self.vanilla, "")
+        self.assertEqual(archives.read_json(first)["name"], "档案#1")
+
+        setup.set_ui_lang("en")
+        second = self.create(self.vanilla, "   ")
+        self.assertEqual(archives.read_json(second)["name"], "Archive #2")
+
+        setup.set_ui_lang("zh")
+        third = self.create(self.vanilla, "")
+        self.assertEqual(archives.read_json(third)["name"], "档案#3")
+        other_edition = self.create(self.conv, "")
+        self.assertEqual(archives.read_json(other_edition)["name"], "档案#1")
+
+    def test_save_selection_filters_a_mixed_folder_and_explicit_files(self):
+        extra = self.root / "extra"
+        extra.mkdir()
+        vanilla, seamless, other, backup = (
+            extra / name for name in
+            ("ER0000.SL2", "ER0000.cnv.co2", "ER0000.mod", "ER0000.cnv.bak"))
+        for path in (vanilla, seamless, other, backup):
+            path.touch()
+        self.assertCountEqual(archives.discover_saves(self.vanilla, extra),
+                              [self.sl2, self.second, vanilla])
+        self.assertCountEqual(archives.discover_saves(self.conv, extra), [self.cnv, seamless])
+        self.assertIn(backup, archives.discover_saves(self.conv, backup))
+        for target, wrong_save in ((self.vanilla, self.cnv), (self.conv, self.sl2),
+                                   (self.conv, other)):
+            with self.subTest(edition=target.edition, save=wrong_save.name):
+                with self.assertRaises(ValueError):
+                    archives.discover_saves(target, wrong_save)
+                with self.assertRaises(ValueError):
+                    setup.pick_save(target, str(wrong_save))
+        self.cnv.unlink()
+        self.assertEqual(archives.discover_saves(self.conv), [])
+        self.assertIsNone(setup.pick_save(self.conv)[0])
+
+    def test_only_the_current_editions_launch_profiles_can_name_custom_saves(self):
+        profiles = self.conv.root / "me3"
+        profiles.mkdir(parents=True)
+        normal = profiles / "convergence.me3"
+        custom = self.cnv.with_name("Campaign.sl2")
+        custom.touch()
+        normal.write_text("savefile = 'Campaign.sl2'\n", encoding="utf-8-sig")
+        (profiles / "unrelated.me3").write_text('savefile = "ER0000.sl2"\n', encoding="utf-8")
+        self.assertEqual(archives.discover_saves(self.conv), [custom])
+        self.assertEqual(setup.pick_save(self.conv)[0], custom)
+        self.assertCountEqual(archives.discover_saves(self.vanilla), [self.sl2, self.second])
+        normal.write_text('savefile = "ER0000.sl2"\n', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            archives.discover_saves(self.conv)
+
+    def test_another_mod_can_share_the_loader_with_its_own_save_and_archive_rules(self):
+        other = setup.Target(setup.KIND_ME3, self.root / "other-mod", edition_id="other-mod")
+        save = self.cnv.with_name("ER0000.mod")
+        save.touch()
+        with patch.dict(setup.SAVE_FILES, {"other-mod": {"er0000.mod": None}}):
+            self.assertEqual(archives.discover_saves(other), [save])
+            self.assertEqual(archives.discover_saves(self.conv), [self.cnv])
+            self.assertEqual(archives.archive_roots(other)[0].name, "other-mod")
+
+    @patch("er_echo_setup.find_installed_targets", return_value=[])
+    def test_delete_inactive_archive_leaves_active_archive_and_save_files_intact(self, _installed):
+        active = self.create(self.vanilla, "First")
+        deleted = self.create(self.vanilla, "Second")
+        conv = self.create(self.conv, "Convergence")
+        archives.activate(self.vanilla, active)
+        ini = self.vanilla.ini_path.read_bytes()
+
+        archives.delete_archive(self.vanilla, deleted)
+
+        self.assertFalse(deleted.parent.exists())
+        self.assertEqual(archives.archive_list(self.vanilla), [active])
+        self.assertEqual(archives.archive_list(self.conv), [conv])
+        self.assertEqual(self.vanilla.ini_path.read_bytes(), ini)
+        self.assertTrue(self.sl2.is_file())
+        self.assertTrue(self.second.is_file())
+
+    @patch("er_echo_setup.find_installed_targets", return_value=[])
+    def test_delete_active_archive_clears_config_and_can_activate_another(self, _installed):
+        active = self.create(self.vanilla, "First")
+        replacement = self.create(self.vanilla, "Second")
+        archives.activate(self.vanilla, active)
+        archives.write_json(active.with_name("roster.json"), {"count": 1, "slots": [0, -1, -1]})
+        setup.apply_ini_language(self.vanilla.ini_path, "ja", log=lambda _: None)
+
+        archives.delete_archive(self.vanilla, active)
+
+        self.assertFalse(active.parent.exists())
+        self.assertIsNone(archives.active_archive(self.vanilla))
+        ini = self.vanilla.ini_path.read_text(encoding="utf-8")
+        self.assertIn("profiles=\n", ini)
+        self.assertNotIn("archive_roster", ini)
+        self.assertEqual(setup.ini_language(self.vanilla.ini_path), "ja")
+        archives.activate(self.vanilla, replacement)
+        self.assertEqual(archives.active_archive(self.vanilla), replacement)
+
+    @patch("er_echo_setup.find_installed_targets", return_value=[])
+    def test_delete_rolls_back_when_clearing_the_config_fails(self, _installed):
+        active = self.create(self.vanilla, "First")
+        archives.activate(self.vanilla, active)
+        ini = self.vanilla.ini_path.read_bytes()
+        with patch("er_echo_setup.write_ini", side_effect=PermissionError("Access denied")):
+            with self.assertRaises(PermissionError):
+                archives.delete_archive(self.vanilla, active)
+        self.assertEqual(archives.archive_list(self.vanilla), [active])
+        self.assertEqual(archives.active_archive(self.vanilla), active)
+        self.assertEqual(self.vanilla.ini_path.read_bytes(), ini)
+
+    def test_delete_protects_an_archive_in_use_at_another_installation(self):
+        other = setup.Target(setup.KIND_ME2, self.root / "other-install")
+        archive = self.create(self.vanilla, "Shared")
+        archives.activate(other, archive)
+        with patch("er_echo_setup.find_installed_targets", return_value=[other]):
+            with self.assertRaises(ValueError):
+                archives.delete_archive(self.vanilla, archive)
+        self.assertTrue(archive.is_file())
+        self.assertEqual(archives.active_archive(other), archive)
 
     def test_setup_falls_back_when_local_appdata_is_not_writable(self):
         local, roaming, beside_game = archives.archive_roots(self.vanilla)
@@ -96,6 +238,65 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(fallback.parent.parent, beside_game)
         archives.activate(self.vanilla, fallback)
         self.assertEqual(archives.active_archive(self.vanilla), fallback)
+
+    def test_existing_archive_root_denies_staging_directory(self):
+        local, roaming, _ = archives.archive_roots(self.vanilla)
+        local.mkdir(parents=True)
+        original_mkdir = Path.mkdir
+        denied = []
+        progress = []
+
+        def deny_child(path, *args, **kwargs):
+            if path.parent == local and path.name.startswith(".import-"):
+                denied.append(path)
+                raise PermissionError("Cannot create directories inside the archive root")
+            return original_mkdir(path, *args, **kwargs)
+
+        with patch.object(Path, "mkdir", deny_child):
+            archive = self.create(self.vanilla, "Fallback",
+                                  on_scan=lambda *step: progress.append(step))
+        self.assertEqual(len(denied), 1)
+        self.assertEqual(archive.parent.parent, roaming)
+        self.assertEqual(progress, [(1, 2, self.sl2.name), (2, 2, self.second.name)])
+        self.assertEqual(list(roaming.iterdir()), [archive.parent])
+
+    def test_convergence_archive_can_be_created_and_reopened_in_local_low(self):
+        low = self.root / "low"
+        original_mkdir = Path.mkdir
+
+        with patch("profile_archives._local_low_appdata", return_value=low):
+            local, roaming, fallback, _ = archives.archive_roots(self.conv)
+
+            def deny_normal_appdata(path, *args, **kwargs):
+                if path in (local, roaming):
+                    raise PermissionError("Low integrity process cannot write here")
+                return original_mkdir(path, *args, **kwargs)
+
+            with patch.object(Path, "mkdir", deny_normal_appdata):
+                path = self.create(self.conv, "Restricted process")
+            self.assertEqual(path.parent.parent, fallback)
+            self.assertEqual(archives.archive_list(self.conv), [path])
+            self.assertEqual(len(archives.profile_paths(self.conv, path)), 1)
+    def test_saving_profile_merges_rewards_recorded_while_editor_was_open(self):
+        archive = self.create(self.vanilla, "Concurrent edit")
+        path = archives.profile_paths(self.vanilla, archive)[0]
+        before = archives.read_json(path)
+        changed = deepcopy(before)
+        archives.level_up(changed, "vigor")
+        latest = deepcopy(before)
+        latest["runes"] += 1234
+        latest["owned"]["head"] = [100000]
+        archives.write_json(path, latest)
+
+        archives.update_profile(path, before, changed)
+
+        saved = archives.read_json(path)
+        self.assertEqual(saved["runes"], changed["runes"] + 1234)
+        self.assertEqual(saved["owned"]["head"], [100000])
+        self.assertEqual(saved["stats"]["vigor"], changed["stats"]["vigor"])
+        manifest = archives.read_json(archive)
+        self.assertIn("setup_revision", manifest)
+        self.assertNotIn("roster_revision", manifest)
 
     def test_refresh_only_updates_appearance_of_original_character(self):
         archive = self.create(self.vanilla, "Campaign")
@@ -131,6 +332,33 @@ class ArchiveTests(unittest.TestCase):
             archives.level_up(profile, "mind")
         self.assertEqual(profile["stats"]["mind"], 10)
 
+    def test_offline_downgrade_refunds_previous_cost_and_preserves_pool_baseline(self):
+        profile = character("Companion")
+        profile.update(level=20, runes=0, pools={"hp": 414, "fp": 78, "stamina": 92})
+        refund = archives.level_cost(19)
+        archives.level_down(profile, "vigor")
+        self.assertEqual((profile["level"], profile["stats"]["vigor"], profile["runes"]),
+                         (19, 9, refund))
+        self.assertEqual(profile["pool_stats"], [10, 10, 10])
+        self.assertEqual(profile["pools"], {"hp": 414, "fp": 78, "stamina": 92})
+        archives.level_up(profile, "vigor")
+        self.assertEqual((profile["level"], profile["stats"]["vigor"], profile["runes"]),
+                         (20, 10, 0))
+        self.assertEqual(profile["pool_stats"], [10, 10, 10])
+
+    def test_offline_downgrade_checks_attribute_and_level_floors(self):
+        profile = character("Companion")
+        with self.assertRaises(ValueError):
+            archives.level_down(profile, "vigor")
+        self.assertEqual(profile, character("Companion"))
+
+        profile["level"] = 2
+        profile["stats"]["mind"] = 1
+        with self.assertRaises(ValueError):
+            archives.level_down(profile, "mind")
+        self.assertEqual((profile["level"], profile["stats"]["mind"], profile["runes"]),
+                         (2, 1, 3000))
+
     def test_candidate_toggle_and_delete_keep_remaining_roster_assignment(self):
         archive = self.create(self.vanilla, "Campaign")
         first, second = archives.activate(self.vanilla, archive)
@@ -165,6 +393,19 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.vanilla.ini_path.read_bytes(), before)
         self.assertEqual(archives.activate(self.vanilla, new), [second])
         self.assertNotIn(str(first), self.vanilla.ini_path.read_text(encoding="utf-8"))
+
+    def test_bulk_candidate_toggle_updates_active_archive(self):
+        archive = self.create(self.vanilla, "Campaign")
+        profiles = archives.activate(self.vanilla, archive)
+        archives.update_candidates(self.vanilla, archive, profiles, False)
+        self.assertEqual(archives.profile_candidates(self.vanilla, archive), dict.fromkeys(profiles, False))
+        self.assertEqual(archives.profile_paths(self.vanilla, archive), profiles)
+        self.assertIn("profiles=\n", self.vanilla.ini_path.read_text(encoding="utf-8"))
+
+        archives.update_candidates(self.vanilla, archive, profiles, True)
+        self.assertEqual(archives.profile_paths(self.vanilla, archive, candidates_only=True), profiles)
+        self.assertIn("profiles=" + ",".join(map(str, profiles)),
+                      self.vanilla.ini_path.read_text(encoding="utf-8"))
 
     def test_candidate_edit_rolls_back_when_activating_fails(self):
         archive = self.create(self.vanilla, "Campaign")

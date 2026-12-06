@@ -50,7 +50,7 @@ class LoaderConfigTests(unittest.TestCase):
             profile = root / "me3/convergence.me3"
             original = ('profileVersion = "v1"\nsavefile = "ER0000.cnv"\n'
                         '[[package]]\nid = "convergence-er"\npath = "./../mod"\n')
-            old_install = original + "\n# --- ER Echo (added by installer) ---\n[[natives]]\npath = './../er-echo/er_echo.dll'\n"
+            old_install = original + '\n# --- ER Echo (added by installer) ---\n[[natives]]\npath = "../er-echo/er_echo.dll"\n'
             upgraded = old_install + setup._conv_profile_additions(profile, old_install, plugin)
             self.assertEqual(setup._conv_profile_additions(profile, upgraded, plugin), "")
             cfg = tomllib.loads(upgraded)

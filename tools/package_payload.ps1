@@ -30,7 +30,7 @@
 param(
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Version = '0.2.1'
+    [string]$Version = '0.3.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -108,7 +108,7 @@ Copy-One (Join-Path $repo 'install\er_echo_i18n.example.ini') $shared
 $toolExclude = @(
     'live_*.ps1', 'restart_and_test*.ps1', 'restart_and_probe.ps1', 'restart_with_new_dll.ps1',
     '_probe_magic*.py', 'analyze_dump.py', 'profile.*.json', '_inspect_regulation.mjs',
-    'package_release.ps1', 'package_nexus.ps1', 'package_payload.ps1', 'package_plugin.ps1', 'build_all.ps1', 'publish_github_release.ps1',
+    'package_release.ps1', 'package_nexus.ps1', 'package_payload.ps1', 'package_plugin.ps1', 'build_all.ps1', 'publish_github_release.ps1', 'verify_release.py',
     'from_save', 'from_save_account', '__pycache__', '*.pyc', 'Setup',
     # 开发/自动化脚本：不随发布包分发（换 DLL、模拟按键、抓图、ESD 构建、打包脚本）。
     'auto_start.ps1', 'enter_game.ps1', 'focus_game.ps1', 'press_key.ps1', 'sit_grace.ps1',
@@ -160,8 +160,8 @@ if (Test-Path -LiteralPath $thirdParty) {
 Copy-One (Join-Path $repo 'nexus\THIRD-PARTY-LICENSES.txt') $shared
 
 $readme = @'
-ER Echo 0.2.1
-=============
+艾尔登回响 · ER Echo 0.3.0
+========================
 
 安装（不用手动放文件、不用改 ini）
   ER-Echo-Setup.exe -> 「安装 / Setup」页 -> 游戏路径 填或选：
@@ -205,7 +205,7 @@ Install (nothing to copy by hand, no ini editing)
   * 卸载：setup exe -> 「卸载 / Uninstall」，会自动恢复改过的配置。
 '@
 # 版本号只从 -Version 参数来（build_gui_exe.ps1 会把它传下来）
-$readme = $readme -replace '(?m)^ER Echo \d+\.\d+\.\d+', ("ER Echo " + $Version)
+$readme = $readme -replace '(?m)ER Echo \d+\.\d+\.\d+(?=\r?$)', ("ER Echo " + $Version)
 Write-Crlf (Join-Path $shared 'README-PLUGIN.txt') $readme
 
 # ---------------------------------------------------------------- 3) ME2

@@ -97,6 +97,14 @@ pub struct Stats {
 
 impl Profile {
     pub fn load(path: &str) -> Result<Self, String> {
+        if let Some(profile) = crate::storage::pending_profile(path.as_ref()) {
+            profile.validate()?;
+            return Ok(profile);
+        }
+        Self::load_disk(path)
+    }
+
+    pub(crate) fn load_disk(path: &str) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
         let profile: Profile = serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))?;
         profile.validate()?;

@@ -1,4 +1,4 @@
-# 安装 · 跨机器生效检查（ER Echo）
+# 艾尔登回响 · 安装与排查
 
 > **最省事的装法**：运行发布包里的 `ER-Echo-Setup.exe` → 「安装 / 配置」页 →
 > 游戏路径填 `...\ELDEN RING\Game`（原版）或 `...\Convergence3\ConvergenceER`（Convergence）→

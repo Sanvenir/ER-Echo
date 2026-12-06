@@ -564,7 +564,7 @@ fn build_inject() -> *mut Inject {
 
     // 6 个 callback state：SetEventFlag(...) → 回二级菜单。
     // 选项下标（AddTalkListData 的 index）必须和这里 push 的顺序一致：
-    // 1=人数、2..4=号位、5=队友 AI、6=立即重召、7=友伤、8=装备配置、99=返回。
+    // 1=人数、2..4=号位、5=队友 AI、6=立即重召、7=友伤、8=装备配置、9=阵亡补召、99=返回。
     let mut option_transitions: Vec<*mut Transition> = Vec::new();
     option_transitions.push(transition(
         callback_state(roster::FLAG_COUNT_CYCLE, menu_state),
@@ -586,6 +586,10 @@ fn build_inject() -> *mut Inject {
         talk_result_expr(7),
     ));
     option_transitions.push(transition(loadout_menu, talk_result_expr(8)));
+    option_transitions.push(transition(
+        callback_state(roster::FLAG_WIPE_RECOVERY, menu_state),
+        talk_result_expr(9),
+    ));
     option_transitions.push(return_transition);
     unsafe {
         (*branch_state).transitions = transitions_of(option_transitions);
@@ -604,6 +608,7 @@ fn build_inject() -> *mut Inject {
             add_talk(6, MSG_RESUMMON),
             add_talk(7, MSG_FRIENDLY),
             add_talk(8, crate::ui::MSG_LOADOUT_MENU),
+            add_talk(9, crate::ui::MSG_WIPE_RECOVERY),
             add_talk(99, MSG_BACK),
             // TalkOptionsType::Regular = 1（原版赐福菜单同款）
             event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]),

@@ -7,18 +7,22 @@
 use fromsoftware_shared::FromStatic;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-use std::{path::Path, sync::OnceLock};
+use std::path::PathBuf;
 
 pub const MAX_SLOTS: usize = 3;
 const ROSTER_FILE: &str = "er_echo_roster.json";
-static ARCHIVE_ROSTER: OnceLock<String> = OnceLock::new();
+static ARCHIVE_ROSTER: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn set_archive_file(path: &str) {
-    let _ = ARCHIVE_ROSTER.set(path.to_owned());
+    *ARCHIVE_ROSTER.lock().unwrap() = Some(path.into());
 }
 
-fn roster_file() -> &'static Path {
-    Path::new(ARCHIVE_ROSTER.get().map(String::as_str).unwrap_or(ROSTER_FILE))
+pub(crate) fn archive_file() -> Option<PathBuf> {
+    ARCHIVE_ROSTER.lock().ok()?.clone()
+}
+
+fn roster_file() -> PathBuf {
+    archive_file().unwrap_or_else(|| ROSTER_FILE.into())
 }
 
 /// 菜单 → DLL 的事件标志（ESD 只置位，DLL 读完立刻清零）。
@@ -41,6 +45,7 @@ pub const FLAG_APPLY: u32 = 6727;
 pub const FLAG_COUNT_CYCLE: u32 = 6728;
 /// 「友伤」开关项：点一次开/关。
 pub const FLAG_FRIENDLY_FIRE: u32 = 6729;
+pub const FLAG_WIPE_RECOVERY: u32 = 6739;
 /// 三级菜单「队友 AI」：1/2/3 号位各一个，点一次切到下一个预设。
 pub const FLAG_AI_SLOT: [u32; MAX_SLOTS] = [6730, 6731, 6732];
 
@@ -62,7 +67,7 @@ impl LoadoutAction {
     }
 }
 
-pub const ALL_FLAGS: [u32; 13] = [
+pub const ALL_FLAGS: [u32; 14] = [
     FLAG_COUNT_0,
     FLAG_COUNT_1,
     FLAG_COUNT_2,
@@ -76,6 +81,7 @@ pub const ALL_FLAGS: [u32; 13] = [
     FLAG_AI_SLOT[0],
     FLAG_AI_SLOT[1],
     FLAG_AI_SLOT[2],
+    FLAG_WIPE_RECOVERY,
 ];
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -96,6 +102,8 @@ pub struct Roster {
     #[serde(default)]
     pub friendly_fire: bool,
     #[serde(default)]
+    pub wipe_recovery: bool,
+    #[serde(default)]
     pub loadouts: [Loadout; MAX_SLOTS],
     /// 所用档案的来源，避免在原版/法魂版共用 roster 时混用装备参数。
     #[serde(default)]
@@ -104,6 +112,8 @@ pub struct Roster {
     temporary_sources: [Option<String>; MAX_SLOTS],
     #[serde(skip)]
     temporary_equipment: [[Option<i32>; crate::profile::SLOT_COUNT]; MAX_SLOTS],
+    #[serde(skip)]
+    setup_revision: Option<String>,
 }
 
 impl Default for Roster {
@@ -113,10 +123,12 @@ impl Default for Roster {
             count: 0,
             slots: [-1; MAX_SLOTS],
             friendly_fire: false,
+            wipe_recovery: false,
             loadouts: Default::default(),
             loadout_sources: Default::default(),
             temporary_sources: Default::default(),
             temporary_equipment: Default::default(),
+            setup_revision: None,
         }
     }
 }
@@ -150,8 +162,12 @@ fn normalize(mut r: Roster, profile_count: usize) -> Roster {
 ///
 /// 旧版本的 `er_echo_roster.json` 没有这个字段；这时应该用 ini 里的默认值，
 /// 而不是把 serde 的 `false` 当成玩家显式关掉了友伤。
-fn load_file_with_meta() -> Option<(Roster, bool)> {
-    let text = std::fs::read_to_string(roster_file()).ok()?;
+fn load_file_with_meta(revision: &Option<String>) -> Option<(Roster, bool)> {
+    let path = roster_file();
+    if let Some(pending) = crate::storage::pending_roster(&path, revision) {
+        return Some((pending, true));
+    }
+    let text = std::fs::read_to_string(path).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     let has_field = value.get("friendly_fire").is_some();
     let roster = serde_json::from_value(value).ok()?;
@@ -165,16 +181,16 @@ pub fn save_file(r: &Roster) {
 }
 
 fn write_file(r: &Roster) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(r).map_err(|err| err.to_string())?;
-    crate::replace_json(roster_file(), &text)
+    crate::storage::save(&roster_file(),
+                         crate::storage::Save::Roster(Box::new(r.clone()), r.setup_revision.clone()))
 }
 
 /// 启动时初始化：有 `er_echo_roster.json` 就用它，否则按 ini 档案数生成默认值。
 ///
 /// `default_friendly_fire` 只在**没有 roster 文件**或旧文件里没有该字段时生效；
 /// 文件里已有开关状态时以文件为准（玩家在赐福菜单里点过的状态不会被 ini 每次启动覆盖）。
-pub fn init(profile_count: usize, default_friendly_fire: bool) -> Roster {
-    let loaded = load_file_with_meta();
+pub fn init(profile_count: usize, default_friendly_fire: bool, setup_revision: Option<String>) -> Roster {
+    let loaded = load_file_with_meta(&setup_revision);
     let has_friendly_field = loaded.as_ref().map(|(_, has)| *has).unwrap_or(false);
     let mut r = loaded.map(|(r, _)| r).unwrap_or_else(|| Roster {
         v: 1,
@@ -187,6 +203,7 @@ pub fn init(profile_count: usize, default_friendly_fire: bool) -> Roster {
         // 老 roster 文件没有这个字段：用 ini 的默认值补上并写回。
         r.friendly_fire = default_friendly_fire;
     }
+    r.setup_revision = setup_revision;
     r = normalize(r, profile_count);
     save_file(&r);
     if let Ok(mut g) = ROSTER.lock() {
@@ -314,6 +331,20 @@ pub fn toggle_friendly_fire() -> bool {
     }
     log::info!("roster: friendly_fire -> {}", r.friendly_fire);
     r.friendly_fire
+}
+
+pub fn wipe_recovery_count() -> Option<usize> {
+    let roster = ROSTER.lock().ok()?;
+    let roster = roster.as_ref().filter(|r| r.wipe_recovery)?;
+    Some(roster.count as usize)
+}
+
+pub fn toggle_wipe_recovery() -> bool {
+    let mut roster = ROSTER.lock().unwrap_or_else(|e| e.into_inner());
+    let state = roster.get_or_insert_with(Roster::default);
+    state.wipe_recovery = !state.wipe_recovery;
+    save_file(state);
+    state.wipe_recovery
 }
 
 /// 显式设置友伤开关（IPC 用），持久化。

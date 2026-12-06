@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0 — 2026-12-05
+
+This release fixes recurring stutter from companion auto-loot and adds companion archives.
+
+- Companions still walk to and collect nearby map items and enemy drops. Item scans use the game's native item lists, and logging, roster saves and profile saves run in the background.
+- Setup manages separate companion archives for vanilla and The Convergence. Switch archives, choose in-game candidates, refresh appearances, spend companion runes to level up, and browse or equip owned gear and spells. Active companions record runes and equipment the player acquires.
+- Use the Comrades menu at a Site of Grace to copy the player's current weapons, armour or spells to one companion, or restore that companion's profile loadout.
+- Companions appear without the Mimic Tear's silver material once their armour models are ready. They also react to player actions, combat and camp activity.
+- Closing Setup keeps it available in the system tray. The Convergence uninstall recognises older Setup-managed me3 entries after changes to their quoting.
+
 ## 0.2.1 — 2026-11-29
 
 - Fixed a `bad escape \G` error when Setup writes exported characters to `er_echo.ini` and keeps a built-in companion with a Windows path.

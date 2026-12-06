@@ -1,7 +1,7 @@
 ﻿#requires -Version 5.1
 <#
 .SYNOPSIS
-  把 dist\nexus\ 的发布 zip 传到 GitHub Releases：建/移动 tag、建 release、上传资产、打印链接。
+  把 dist\nexus\<Version> 的发布文件传到 GitHub Releases。
 
 .DESCRIPTION
   走 GitHub REST API（不依赖 gh CLI）。token 解析顺序：
@@ -9,11 +9,10 @@
       2) $env:GITHUB_TOKEN
       3) 本机 git credential（只要 git push 不用输密码，这一步就能过）
 
-  release 正文默认取 docs\RELEASE-NOTES-<Version>.md；资产默认是三个 zip +
-  nexus\release-checksums.txt。
+  默认使用 docs\RELEASE-NOTES-<Version>.md；三个 ZIP 与 SHA-256 清单取自同一版本目录。
 
 .PARAMETER Version
-  版本号，默认 0.2.1。决定默认 tag（v0.2.1）、release 标题和资产文件名。
+  版本号，默认 0.3.0。决定默认 tag（v0.3.0）、release 标题和资产文件名。
 
 .PARAMETER Tag
   显式 tag。默认 v<Version>。
@@ -25,7 +24,7 @@
   release 正文（Markdown）。默认 docs\RELEASE-NOTES-<Version>.md。
 
 .PARAMETER Assets
-  要上传的文件。默认三个 zip + nexus\release-checksums.txt。
+  要上传的文件。默认是 dist\nexus\<Version> 里的三个 ZIP 和 release-checksums.txt。
 
 .PARAMETER Token
   GitHub token（classic 需 repo；fine-grained 需 Contents: Read and write）。不给就读环境变量/凭据。
@@ -53,7 +52,8 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.2.1',
+    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [string]$Version = '0.3.0',
     [string]$Tag,
     [string]$Repo = 'Sanvenir/ER-Echo',
     [string]$NotesFile,
@@ -73,37 +73,56 @@ if (-not $Tag) { $Tag = "v$Version" }
 if (-not $NotesFile) { $NotesFile = Join-Path $repoRoot ('docs\RELEASE-NOTES-' + $Version + '.md') }
 if (-not (Test-Path -LiteralPath $NotesFile)) { throw "找不到 release 正文: $NotesFile" }
 
-if (-not $Assets -or $Assets.Count -eq 0) {
+$defaultAssets = -not $Assets
+if ($defaultAssets) {
+    $releaseDir = Join-Path $repoRoot "dist\nexus\$Version"
     $Assets = @(
-        (Join-Path $repoRoot ('dist\nexus\ER-Echo-Setup-' + $Version + '.zip')),
-        (Join-Path $repoRoot ('dist\nexus\ER-Echo-' + $Version + '.zip')),
-        (Join-Path $repoRoot ('dist\nexus\ER-Echo-' + $Version + '-ESD-fallback.zip')),
-        (Join-Path $repoRoot 'nexus\release-checksums.txt')
+        (Join-Path $releaseDir "ER-Echo-Setup-$Version.zip"),
+        (Join-Path $releaseDir "ER-Echo-$Version.zip"),
+        (Join-Path $releaseDir "ER-Echo-$Version-ESD-fallback.zip"),
+        (Join-Path $releaseDir 'release-checksums.txt')
     )
 }
 $Assets = @($Assets | ForEach-Object { [IO.Path]::GetFullPath($_) })
-foreach ($a in $Assets) {
-    if (-not (Test-Path -LiteralPath $a)) { throw "缺少资产: $a" }
-    if ((Get-Item -LiteralPath $a).Length -gt 2GB) { throw "资产超过 GitHub 2 GB 限制: $a" }
+$assetInfo = foreach ($a in $Assets) {
+    if (-not (Test-Path -LiteralPath $a -PathType Leaf)) { throw "缺少资产: $a" }
+    $file = Get-Item -LiteralPath $a
+    if ($file.Length -gt 2GB) { throw "资产超过 GitHub 2 GB 限制: $a" }
+    [pscustomobject]@{ Name = $file.Name; Length = $file.Length; Hash = (Get-FileHash -LiteralPath $a).Hash }
+}
+if ($defaultAssets) {
+    $manifest = Get-Content -LiteralPath $Assets[-1] -Encoding utf8
+    if ($manifest[0] -ne "ER Echo $Version - Nexus release artifacts") {
+        throw "Release checksum manifest version mismatch: $Version"
+    }
+    foreach ($asset in $assetInfo[0..2]) {
+        $expected = '{0}  {1} bytes  SHA256 {2}' -f $asset.Name, $asset.Length, $asset.Hash
+        if ($manifest -notcontains $expected) { throw "Checksum mismatch in release manifest: $($asset.Name)" }
+    }
 }
 
 # ---------------------------------------------------------------- git 状态
 $head = (& git -C $repoRoot rev-parse HEAD).Trim()
 $dirty = @(& git -C $repoRoot status --porcelain)
 if ($dirty.Count -gt 0) {
-    Write-Warning ("工作区有 {0} 处未提交改动；release 仍然只包含已提交的 {1}" -f $dirty.Count, $head.Substring(0, 7))
+    $message = "工作区有 $($dirty.Count) 处未提交改动。正式发布前请提交与包对应的源码和清单。"
+    if (-not $DryRun) { throw $message }
+    Write-Warning $message
 }
 
-try {
+if (-not $DryRun) {
     & git -C $repoRoot fetch origin main --quiet 2>$null | Out-Null
-    & git -C $repoRoot merge-base --is-ancestor HEAD origin/main 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'not ancestor' }
-} catch {
-    Write-Warning '无法确认 HEAD 已在 origin/main（网络或未 push）；tag push 可能失败，必要时先 git push origin main'
+    if ($LASTEXITCODE -ne 0) { throw 'git fetch origin main failed' }
+}
+& git -C $repoRoot merge-base --is-ancestor $head origin/main 2>$null
+if ($LASTEXITCODE -ne 0) {
+    $message = '当前 HEAD 尚未确认在 origin/main 上。正式发布前请推送对应提交。'
+    if (-not $DryRun) { throw $message }
+    Write-Warning $message
 }
 
 $tagSha = $null
-$probe = & git -C $repoRoot rev-parse -q --verify ("refs/tags/" + $Tag) 2>$null
+$probe = & git -C $repoRoot rev-parse -q --verify ("refs/tags/" + $Tag + '^{commit}') 2>$null
 if ($LASTEXITCODE -eq 0 -and $probe) { $tagSha = $probe.Trim() }
 
 $tagAction = 'create'
@@ -127,10 +146,8 @@ Write-Host ("commit  : {0}" -f $head)
 Write-Host ("notes   : {0}" -f $NotesFile)
 Write-Host ("draft   : {0}   prerelease: {1}" -f [bool]$Draft, [bool]$Prerelease)
 Write-Host 'assets  :'
-foreach ($a in $Assets) {
-    $len = (Get-Item -LiteralPath $a).Length
-    $sha = (Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash
-    Write-Host ("  {0,-34} {1,12:N0} bytes  {2}" -f (Split-Path -Leaf $a), $len, $sha)
+foreach ($asset in $assetInfo) {
+    Write-Host ("  {0,-34} {1,12:N0} bytes  {2}" -f $asset.Name, $asset.Length, $asset.Hash)
 }
 
 if ($DryRun) {
@@ -172,6 +189,9 @@ if ($tagAction -eq 'create') {
     & git -C $repoRoot push --force origin $Tag
     if ($LASTEXITCODE -ne 0) { throw "git push --force origin $Tag 失败" }
     Write-Host ("[ok] tag {0} moved -> {1}（已 force push）" -f $Tag, $head.Substring(0, 7)) -ForegroundColor Green
+} else {
+    & git -C $repoRoot push origin $Tag
+    if ($LASTEXITCODE -ne 0) { throw "git push origin $Tag 失败" }
 }
 
 # ---------------------------------------------------------------- release
@@ -249,7 +269,7 @@ foreach ($file in $Assets) {
     if ($ok) {
         Write-Host ("[ok] uploaded {0}" -f $name) -ForegroundColor Green
     } else {
-        Write-Warning ("{0} 未上传成功；重跑脚本会跳过已上传的资产" -f $name)
+        throw "$name 未上传成功。可用 -UpdateExisting 重试缺失资产。"
     }
 }
 
