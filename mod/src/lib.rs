@@ -210,6 +210,11 @@ fn dismiss_now() {
 /// 解散 → 隔 `summon_after` 帧重召。
 fn start_resummon(dismiss_for: u64, summon_after: u64) {
     let now = frame();
+    if let Ok(world) = unsafe { WorldChrMan::instance() } {
+        companion_command::reset(world, now);
+    }
+    SUMMON_AT.store(0, Ordering::Release);
+    SUMMON_VERIFY_AT.store(0, Ordering::Release);
     DISMISS_AT.store(now + dismiss_for, Ordering::Release);
     RESUMMON_AT.store(now + summon_after, Ordering::Release);
     RESUMMON_DEADLINE.store(now + summon_after + 300, Ordering::Release);
@@ -389,7 +394,7 @@ static ARCHIVE_RESUMMON: AtomicBool = AtomicBool::new(false);
 /// 它每帧把 `disappear_requested` 置回 false，否则请求消失永远不生效
 /// （实测：`resummon` 日志说「request sent」，场上克隆体一个没少）。
 static DISMISS_AT: AtomicU64 = AtomicU64::new(0);
-/// 重召的**绝对**截止帧：等不到 manager 清干净就在这里强制补一队。
+/// 等待上一队退场的绝对截止帧。
 /// （不能拿 `RESUMMON_AT` 自己当截止 —— 每次「再等 30 帧」都会把窗口一起推后，永远等不到。）
 static RESUMMON_DEADLINE: AtomicU64 = AtomicU64::new(0);
 /// 掉队保底：全体克隆体都远到一定程度之后，从哪一帧开始算。
@@ -1234,7 +1239,7 @@ fn tick(_task: &FD4TaskData) {
         .unwrap_or(false);
     if ON_EVENTS.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire) {
         detect_summon_events(in_game);
-        if !ARCHIVE_RESUMMON.load(Ordering::Acquire) {
+        if RESUMMON_AT.load(Ordering::Acquire) == 0 {
             run_scheduled_summon();
             run_summon_verify();
         }
@@ -1244,19 +1249,8 @@ fn tick(_task: &FD4TaskData) {
     // ---- 解散后重召（掉队保底 / `resummon` 命令）----
     let resummon_at = RESUMMON_AT.load(Ordering::Acquire);
     if resummon_at != 0 && frame >= resummon_at && !world_busy() {
-        // 等「上一队」彻底清掉再请求：manager 的 active id 还是 232000 时再写
-        // request，引擎会直接丢掉（实测：request -1->-1、chrs 不涨）。
-        let archive_reload = ARCHIVE_RESUMMON.load(Ordering::Acquire);
-        let settled = if archive_reload {
-            // Group dismissal can leave the previous trigger active after its entities are gone.
-            clone_count() == 0
-        } else {
-            unsafe { WorldChrMan::instance() }
-                .ok()
-                .and_then(spirit::manager)
-                .is_some_and(|m| m.active_summon_speffect_id <= 0
-                    && m.request_summon_speffect_id <= 0 && !m.player_has_alive_summon)
-        };
+        // Group dismissal can leave the trigger active after its actors have gone.
+        let settled = clone_count() == 0;
         if !settled && frame < RESUMMON_DEADLINE.load(Ordering::Acquire) {
             RESUMMON_AT.store(frame + 30, Ordering::Release);
             if frame % 120 < 30 {
@@ -1265,18 +1259,20 @@ fn tick(_task: &FD4TaskData) {
         } else {
             RESUMMON_AT.store(0, Ordering::Release);
             ARCHIVE_RESUMMON.store(false, Ordering::Release);
-            if !settled && !archive_reload {
-                // 引擎在某些状态下会忽略 `disappear_requested`（实测：8 秒都没消失）。
-                // 因为开了 `multi_summon`（会清 player_has_alive_summon），直接补一队也能成功。
-                log::warn!(
-                    "resummon: previous squad still alive ({} clone) — dismiss ignored, summoning an extra squad",
-                    clone_count()
-                );
-            }
-            set_op("resummon");
-            match summon_force_after_dismiss(settled) {
-                Ok(()) => log::info!("resummon: request sent (settled={settled})"),
-                Err(err) => log::warn!("resummon failed: {err}"),
+            DISMISS_AT.store(0, Ordering::Release);
+            if settled {
+                set_op("resummon");
+                match issue_summon() {
+                    Ok(()) if RESUMMON_AT.load(Ordering::Acquire) == 0 => {
+                        log::info!("resummon: request sent");
+                        SUMMON_VERIFY_AT.store(frame + 240, Ordering::Release);
+                        SUMMON_RETRIES.store(2, Ordering::Release);
+                    }
+                    Ok(()) => {}
+                    Err(err) => log::warn!("resummon failed: {err}"),
+                }
+            } else {
+                log::warn!("resummon: previous squad still present after dismissal timeout");
             }
         }
     }
@@ -1523,6 +1519,9 @@ fn src_name(src: u32) -> &'static str {
 }
 
 fn schedule_summon(src: u32, delay: u64) {
+    if RESUMMON_AT.load(Ordering::Acquire) != 0 {
+        return;
+    }
     let at = FRAME.load(Ordering::Relaxed) + delay;
     let cur = SUMMON_AT.load(Ordering::Acquire);
     if cur != 0 && cur <= at {
@@ -1960,7 +1959,10 @@ fn summon_plain() -> Result<(), String> {
 /// 和 `summon` 的区别只有两点：请求前后把门禁位全部置真、并把
 /// `player_has_alive_summon` 清掉（否则管理器认为「已经有一个」而丢弃请求）。
 fn summon_force() -> Result<(), String> {
-    summon_force_after_dismiss(true)
+    if RESUMMON_AT.load(Ordering::Acquire) != 0 {
+        return Ok(());
+    }
+    issue_summon()
 }
 
 fn schedule_archive_summon(empty: bool) {
@@ -1976,13 +1978,10 @@ fn schedule_archive_summon(empty: bool) {
     }
 }
 
-fn summon_force_after_dismiss(allow_reschedule: bool) -> Result<(), String> {
+fn issue_summon() -> Result<(), String> {
     set_op("summon_force");
     let empty = clone_count() == 0;
     if refresh_setup_archive(empty)? {
-        if !empty && !allow_reschedule {
-            return Err("previous squad did not clear; archive edit is still queued".into());
-        }
         schedule_archive_summon(empty);
         return Ok(());
     }
@@ -4780,6 +4779,16 @@ fn apply_config_once() {
         if !cfg.buddy_rows.is_empty() {
             let n = unsafe { params::copy_buddy_row(repo, from, &cfg.buddy_rows, true) };
             log::info!("config: buddy_copy_from={from} applied to {n} row(s)");
+        }
+    }
+
+    // The copied Mimic row gives every slot the same spawn point. Give the
+    // native placement search three distinct origins about 1.9 m apart.
+    let offsets = [(-0.95, -0.55), (0.95, -0.55), (0.0, 1.1)];
+    for (&id, (x, z)) in cfg.buddy_rows.iter().zip(offsets) {
+        if let Some(row) = repo.get_mut::<eldenring::cs::BuddyParam>(id) {
+            row.set_x_offset(x);
+            row.set_z_offset(z);
         }
     }
 

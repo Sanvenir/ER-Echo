@@ -30,7 +30,7 @@
 param(
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Version = '0.3.0'
+    [string]$Version = '0.3.1'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -160,7 +160,7 @@ if (Test-Path -LiteralPath $thirdParty) {
 Copy-One (Join-Path $repo 'nexus\THIRD-PARTY-LICENSES.txt') $shared
 
 $readme = @'
-艾尔登回响 · ER Echo 0.3.0
+艾尔登回响 · ER Echo 0.3.1
 ========================
 
 安装（不用手动放文件、不用改 ini）

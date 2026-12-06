@@ -93,10 +93,14 @@ pub fn installed() -> bool {
 fn publish(order: Order, seq: bool) -> Result<(), &'static str> {
     let flags = unsafe { CSEventFlagMan::instance_mut() }.map_err(|_| "event flags unavailable")?;
     let bank = &mut flags.virtual_memory_flag;
-    bank.set_flag(SEQUENCE, seq);
-    bank.set_flag(FORWARD, order == Order::Search);
-    bank.set_flag(RETURN, order == Order::Return);
-    bank.set_flag(FOCUS, order == Order::Attack);
+    for (flag, expected) in [
+        (SEQUENCE, seq), (FORWARD, order == Order::Search),
+        (RETURN, order == Order::Return), (FOCUS, order == Order::Attack),
+    ] {
+        if bank.get_flag(flag) != expected {
+            bank.set_flag(flag, expected);
+        }
+    }
     Ok(())
 }
 
@@ -256,9 +260,10 @@ pub fn tick(world: &mut WorldChrMan, frame: u64) {
         return;
     }
     let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    // Clear flags restored from a save before the first command after loading.
-    if !st.initialized {
-        st.initialized = publish(Order::Idle, false).is_ok();
+    // A load can restore the previous squad's flags after the first idle publish.
+    // Reconcile before the Lua wake pulse, including while no order is active.
+    if !st.initialized || frame % 15 == 0 {
+        st.initialized = publish(st.order, st.order != Order::Idle && st.seq).is_ok();
     }
     if let Some(trace) = &mut st.recall {
         if !trace.tick(world, frame) {

@@ -36,15 +36,15 @@ follow / engage / catch-up / casting behaviour.
 
 | Where | What |
 |---|---|
-| **[0.3.0 release notes](docs/RELEASE-NOTES-0.3.0.md)** | Changes in Setup, companion behavior and runtime performance |
+| **[0.3.1 release notes](docs/RELEASE-NOTES-0.3.1.md)** | Companion resummoning, spawn spacing and progress refresh in Setup |
 | **Nexus Mods** (main page) | Setup is the main file. Manual installation and the vanilla ESD fallback are optional downloads. |
 | **[GitHub Releases](https://github.com/Sanvenir/ER-Echo/releases/latest)** | Published builds and their checksums |
 
 | File | Purpose |
 |---|---|
-| `ER-Echo-Setup-0.3.0.zip` | **Recommended.** One-click installer: copies the mod, exports a save character, writes `profiles=` and the loader config (all with backups), uninstalls from the same window, launches the game. |
-| `ER-Echo-0.3.0.zip` | Manual install (no `.exe`): unzip into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the `mod_loader` entry yourself). |
-| `ER-Echo-0.3.0-ESD-fallback.zip` | Optional. Root-menu ESD variant, only if the runtime-injected "Comrades" entry never appears. |
+| `ER-Echo-Setup-0.3.1.zip` | **Recommended.** One-click installer: copies the mod, exports a save character, writes `profiles=` and the loader config (all with backups), uninstalls from the same window, launches the game. |
+| `ER-Echo-0.3.1.zip` | Manual install (no `.exe`): unzip into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the `mod_loader` entry yourself). |
+| `ER-Echo-0.3.1-ESD-fallback.zip` | Optional. Root-menu ESD variant, only if the runtime-injected "Comrades" entry never appears. |
 
 Requirements:
 
@@ -57,7 +57,7 @@ Requirements:
 Quick start:
 
 1. Back up your save.
-2. Extract `ER-Echo-Setup-0.3.0.zip` anywhere and run `ER-Echo-Setup.exe`.
+2. Extract `ER-Echo-Setup-0.3.1.zip` anywhere and run `ER-Echo-Setup.exe`.
 3. Set the game path, pick the loader, click **Install**, then **Launch game**.
 4. At a Site of Grace the first entry is **Comrades (n/m)**. `F8` also summons directly.
 

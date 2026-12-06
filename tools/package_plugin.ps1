@@ -15,7 +15,7 @@
   启动方式：双击 mods\ER-Echo\launch-er-echo.bat（它会 cd 到游戏根目录再调 ME2）。
 
 .PARAMETER Version
-  版本号，默认 0.3.0。
+  版本号，默认 0.3.1。
 
 .PARAMETER SkipBuild
   不重新编译，直接用 mod\target\release\er_echo.dll。
@@ -25,7 +25,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = '0.3.0',
+    [string]$Version = '0.3.1',
     [switch]$SkipBuild,
     [string]$OutDir
 )
@@ -245,7 +245,7 @@ start "" "%~dp0tools\Setup\ER-Echo-Setup.exe"
 '@
 
 $readme = @'
-ER Echo 0.3.0 - pluggable plugin (ER Echo / 可插拔插件)
+ER Echo 0.3.1 - pluggable plugin (ER Echo / 可插拔插件)
 ======================================================
 
 中文

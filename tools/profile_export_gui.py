@@ -1038,6 +1038,9 @@ def run_gui(start_lang: str | None = None) -> int:
                    "them in the Site of Grace menu. Refresh appearance preserves levels and loadouts. "
                    "Scan into a new archive to reimport save data. Use Delete archive next to the archive list "
                    "to remove an entire archive. Hold Ctrl or Shift to select multiple companions.")))
+            self.btn_refresh_progress = QPushButton()
+            self.btn_refresh_progress.clicked.connect(self.refresh_progress)
+            archive_title.addWidget(self.btn_refresh_progress)
             archive_title.addWidget(self.archive_help)
             archive_head.addLayout(archive_title)
             self.archive_progress = QProgressBar()
@@ -1437,6 +1440,9 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_rename_archive.setAccessibleName(tr("重命名档案", "Rename archive"))
             self.btn_new_archive.setText(tr("新建并扫描存档", "Scan into new archive"))
             self.btn_activate_archive.setText(tr("使用此档案", "Use this archive"))
+            self.btn_refresh_progress.setText(tr("刷新进度", "Refresh progress"))
+            self.btn_refresh_progress.setToolTip(tr("重新读取当前档案的等级和卢恩。",
+                                                   "Reload levels and runes from this archive."))
             self.btn_refresh_faces.setText(tr("仅刷新外观", "Refresh appearance"))
             self.btn_delete_archive.setText(tr("删除档案…", "Delete archive…"))
             self.btn_edit_companion.setText(tr("编辑所选队友", "Edit selected companion"))
@@ -1719,6 +1725,9 @@ def run_gui(start_lang: str | None = None) -> int:
             self.archive_table.blockSignals(False)
             self.archive_actions_changed()
 
+        def refresh_progress(self):
+            self.show_archive(select_row=max(0, self.archive_table.currentRow()))
+
         def show_candidate_count(self):
             tr = setup_core.tr
             count = len(self.archive_rows)
@@ -1741,6 +1750,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_activate_archive.setEnabled(valid and selected is not None
                                                   and target.ini_path.is_file()
                                                   and selected != self.active_archive)
+            self.btn_refresh_progress.setEnabled(valid and selected is not None)
             self.btn_refresh_faces.setEnabled(valid and selected is not None)
             self.btn_delete_archive.setEnabled(valid and selected is not None)
             selected_rows = self.archive_table.selectionModel().selectedRows()

@@ -75,11 +75,11 @@ class ProfileEditor(QDialog):
             tr("编辑队友", "Editing a companion"),
             tr("加点消耗这名队友的卢恩，减点会降一级并返还升回该等级所需的卢恩。"
                "更换装备时先选栏位，再从已拥有的物品中选择，"
-               "点击「装到此栏」应用。浏览物品时可以查看游戏内的图片和介绍。点击「保存」后修改才生效。",
+               "点击「装到此栏」应用。浏览物品时可以查看游戏内的图片和介绍。保存时会保留编辑期间在游戏内新获得的卢恩与物品。",
                "Spend this companion's runes to raise attributes. Lowering an attribute removes one level "
                "and refunds the cost to regain it. To change equipment, select a slot, "
                "choose an owned item and click Equip in this slot. Browse items to see their in-game art "
-               "and descriptions. Changes take effect after you click Save.")))
+               "and descriptions. Saving preserves runes and items earned while this editor is open.")))
         help_button.setAccessibleName(tr("队友编辑帮助", "Companion editing help"))
         header.addWidget(help_button)
         root.addLayout(header)
