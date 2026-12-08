@@ -30,7 +30,7 @@ use crate::i18n;
 
 const BASE_ID: u32 = 69100000;
 pub const MSG_LOADOUT_MENU: i32 = 69100009;
-pub const MSG_WIPE_RECOVERY: i32 = 69100023;
+pub const MSG_INSTANT_RECOVERY: i32 = 69100023;
 pub const MSG_LOADOUT_SLOT: i32 = 69100024;
 pub const MSG_LOADOUT_ACTION: i32 = 69100028;
 const ID_COUNT: usize = 256;
@@ -69,6 +69,39 @@ unsafe extern "system" {
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
 const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+
+type SpiritHudUpdate = unsafe extern "system" fn(*mut eldenring::cs::CSFeManImp);
+
+static HUD_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static HUD_STUB: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "system" fn draw_spirit_hud(fe: *mut eldenring::cs::CSFeManImp) {
+    let original = std::mem::transmute::<usize, SpiritHudUpdate>(HUD_ORIGINAL.load(Ordering::Acquire));
+    crate::with_companion_bars(|| original(fe));
+}
+
+pub(super) unsafe fn install_spirit_hud() {
+    let base = GetModuleHandleA(ptr::null()) as usize;
+    // The 1.17.2 front-end call which builds the spirit icon, name and HP rows.
+    let site = base + 0x77304e;
+    let target = base + 0x771ed0;
+    let call = [0xe8, 0x7d, 0xee, 0xff, 0xff];
+    let entry = [0x48, 0x8b, 0xc4, 0x55, 0x41, 0x54, 0x41, 0x55];
+    for (address, signature) in [(site, call.as_slice()), (target, entry.as_slice())] {
+        if !crate::ezstate::memory_readable(address, signature.len())
+            || std::slice::from_raw_parts(address as *const u8, signature.len()) != signature
+        {
+            log::warn!("ui: native spirit bar update unavailable");
+            return;
+        }
+    }
+    HUD_ORIGINAL.store(target, Ordering::Release);
+    if !alloc_stub_near(base, draw_spirit_hud as *const () as usize, &HUD_STUB)
+        .is_some_and(|stub| patch_branch(site, stub, 0xe8))
+    {
+        log::warn!("ui: failed to install spirit bar update");
+    }
+}
 
 type LookupFn =
     unsafe extern "system" fn(*mut c_void, u32, u32, u32) -> *const u16;
@@ -151,8 +184,8 @@ pub fn refresh_texts() {
         ),
     );
     set_text(BASE_ID + 6, &i18n::text("back", &[]));
-    set_text(MSG_WIPE_RECOVERY as u32, &i18n::text(
-        if roster.wipe_recovery { "wipe_recovery_on" } else { "wipe_recovery_off" }, &[]
+    set_text(MSG_INSTANT_RECOVERY as u32, &i18n::text(
+        if roster.instant_recovery { "instant_recovery_on" } else { "instant_recovery_off" }, &[]
     ));
     set_text(MSG_LOADOUT_MENU as u32, &i18n::text("loadout_menu", &[]));
     for (i, key) in ["loadout_reset", "loadout_magic", "loadout_weapons", "loadout_equipment"]
@@ -304,8 +337,8 @@ unsafe fn resolve_jump(target: usize) -> Option<usize> {
 
 /// 在 `base` 附近（±~1.5GB，64KB 粒度）申请一页可执行内存，写成跳板：
 /// `FF 25 00 00 00 00` + `<u64 dest>`（`jmp qword ptr [rip+0]`，共 14 字节）。
-unsafe fn alloc_stub_near(base: usize, dest: usize) -> Option<usize> {
-    if let 0 = STUB.load(Ordering::Acquire) {
+unsafe fn alloc_stub_near(base: usize, dest: usize, cache: &AtomicUsize) -> Option<usize> {
+    if let 0 = cache.load(Ordering::Acquire) {
         let mut delta: usize = 0x1_0000;
         let limit: usize = 0x6000_0000; // ~1.5GB 内找
         while delta < limit {
@@ -327,7 +360,7 @@ unsafe fn alloc_stub_near(base: usize, dest: usize) -> Option<usize> {
                 code[6..14].copy_from_slice(&(dest as u64).to_le_bytes());
                 ptr::copy_nonoverlapping(code.as_ptr(), p as *mut u8, 14);
                 FlushInstructionCache(GetCurrentProcess(), p as *const c_void, 14);
-                STUB.store(stub, Ordering::Release);
+                cache.store(stub, Ordering::Release);
                 log::info!("ui: stub allocated at {stub:#x} (jmp -> {dest:#x})");
                 return Some(stub);
             }
@@ -336,21 +369,21 @@ unsafe fn alloc_stub_near(base: usize, dest: usize) -> Option<usize> {
         log::warn!("ui: no free page near image for stub (tried ±1.5GB)");
         return None;
     }
-    Some(STUB.load(Ordering::Acquire))
+    Some(cache.load(Ordering::Acquire))
 }
 
 /// 把 `target` 开头的 5 字节换成 `E9 rel32 -> stub`，抢下别人的 detour。
-unsafe fn patch_entry_jump(target: usize, stub: usize) -> bool {
+unsafe fn patch_branch(target: usize, stub: usize, opcode: u8) -> bool {
     let rel = stub as isize - (target as isize + 5);
     if rel < i32::MIN as isize || rel > i32::MAX as isize {
         log::warn!("ui: stub {stub:#x} too far from entry {target:#x}");
         return false;
     }
-    if *(target as *const u8) != 0xE9 {
+    if *(target as *const u8) != opcode {
         return false;
     }
     let mut patch = [0u8; 5];
-    patch[0] = 0xE9;
+    patch[0] = opcode;
     patch[1..5].copy_from_slice(&(rel as i32).to_le_bytes());
     let mut old = 0u32;
     if VirtualProtect(target as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
@@ -391,32 +424,13 @@ unsafe fn patch_call_sites(image: &[u8], base: usize, target: usize) -> usize {
     let dest = if near {
         detour
     } else {
-        match alloc_stub_near(base, detour) {
+        match alloc_stub_near(base, detour, &STUB) {
             Some(s) => s,
             None => return 0,
         }
     };
 
-    let mut patched = 0usize;
-    for off in sites {
-        let site = base + off;
-        let new_rel = dest as isize - (site as isize + 5);
-        if new_rel < i32::MIN as isize || new_rel > i32::MAX as isize {
-            continue;
-        }
-        let mut patch = [0u8; 5];
-        patch[0] = 0xE8;
-        patch[1..5].copy_from_slice(&(new_rel as i32).to_le_bytes());
-        let mut old = 0u32;
-        if VirtualProtect(site as *mut c_void, 5, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
-            continue;
-        }
-        ptr::copy_nonoverlapping(patch.as_ptr(), site as *mut u8, 5);
-        VirtualProtect(site as *mut c_void, 5, old, &mut old);
-        FlushInstructionCache(GetCurrentProcess(), site as *const c_void, 5);
-        patched += 1;
-    }
-    patched
+    sites.into_iter().filter(|off| patch_branch(base + off, dest, 0xe8)).count()
 }
 
 /// 安装消息钩子。返回目标地址（失败返回 None）。
@@ -456,8 +470,8 @@ pub unsafe fn install_msg_hook() -> Option<usize> {
             // 再试「接替别人的 detour」：入口 5 字节本来就已经是 `E9`，把它改指到近处
             // 跳板（跳板再绝对跳到我们的 detour），然后把原来的目标当作"原函数"链下去。
             if let Some(handler) = resolve_jump(target) {
-                if let Some(stub) = alloc_stub_near(base as usize, lookup_detour as *const () as usize) {
-                    if patch_entry_jump(target, stub) {
+                if let Some(stub) = alloc_stub_near(base as usize, lookup_detour as *const () as usize, &STUB) {
+                    if patch_branch(target, stub, 0xe9) {
                         CALL_ORIG.store(handler, Ordering::Release);
                         HOOK_MODE.store(3, Ordering::Release);
                         TARGET.store(target, Ordering::Release);

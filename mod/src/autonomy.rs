@@ -14,6 +14,8 @@ use crate::{dist3, world_pos};
 
 const RETALIATE: i32 = 15513;
 const WAKE: i32 = 15502;
+// Short NPC animation signal, like the gesture signals. Each actor receives its own pulse.
+const CASTER_WAKE: i32 = 15458;
 // Unreferenced rows in the supported vanilla and Convergence param tables.
 const HOST_HIT_SOURCE: i32 = 20011465;
 const HOST_HIT_MARK: i32 = 20011472;
@@ -340,9 +342,15 @@ pub(crate) fn tick() {
         && crate::companion_command::installed()
         && !crate::SAFE_MODE.load(Ordering::Acquire)
     {
+        let profiles = crate::CLONE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
         for chr in world.summon_buddy_chr_set.characters() {
             if living(chr) && grounded(chr) {
-                chr.apply_speffect(WAKE, true);
+                let caster = crate::spirit::companion_slot(world, chr)
+                    .map(|slot| crate::roster::slot_for_clone(slot, profiles.len()))
+                    .and_then(|index| profiles.get(index as usize))
+                    .and_then(|profile| profile.ai)
+                    .is_some_and(|ai| ai.preset == crate::ai::AiPreset::Caster);
+                chr.apply_speffect(if caster { CASTER_WAKE } else { WAKE }, true);
             }
         }
     }

@@ -1065,6 +1065,14 @@ fn copy_param_row<P: SoloParam + 'static>(
     true
 }
 
+pub(crate) fn bolt_for_slot(repo: &SoloParamRepository, id: i32) -> i32 {
+    // Match GeneralNPC's GetBoltType. The boltSlotEquipable flag is also set on crossbows.
+    match repo.get::<eldenring::cs::EquipParamWeapon>(id as u32) {
+        Some(row) if (5200..5400).contains(&row.behavior_variation_id()) => id,
+        _ => -1,
+    }
+}
+
 /// 给 1/2/3 号位各准备一行「出生参数」：把 26050 整行复制到空闲 init 行，
 /// 再把该行指向的 FACE_PARAM 行里的体型（5 个滑条 + gender）改成对应档案。
 ///
@@ -1076,6 +1084,7 @@ pub unsafe fn setup_teammate_bodies(
     repo: &mut SoloParamRepository,
     profiles: &[crate::profile::Profile],
     buddy_rows: &[u32],
+    bolts: &[[i32; 2]; TEAMMATE_SLOTS],
 ) -> Result<serde_json::Value, String> {
     if profiles.is_empty() {
         return Err("no profiles loaded".into());
@@ -1174,10 +1183,7 @@ pub unsafe fn setup_teammate_bodies(
         let Some(pi) = targets[i] else { continue };
         let target = &profiles[pi];
         let face_block = target.face();
-        if face_block.len() < crate::profile::FACE_BODY_OFFSET + 5 {
-            return Err(format!("profile '{}' face block too short", target.name));
-        }
-        let body = &face_block[crate::profile::FACE_BODY_OFFSET..crate::profile::FACE_BODY_OFFSET + 5];
+        let body = face_block.get(crate::profile::FACE_BODY_OFFSET..crate::profile::FACE_BODY_OFFSET + 5);
 
         let init_row = spare_init[i];
         let face_row = spare_face[i];
@@ -1188,14 +1194,21 @@ pub unsafe fn setup_teammate_bodies(
             return Err(format!("copy FaceParam 1 -> {face_row} failed"));
         }
 
-        // init：性别（体型 A/B）+ 指向我们自己的 face 行
+        // Let the engine build the inventory stacks, item handles and equipped slot indices.
+        let [primary, secondary] = bolts[i].map(|id| bolt_for_slot(repo, id));
         if let Some(row) = repo.get_mut::<CharaInitParam>(init_row) {
-            row.set_npc_player_sex(target.body_type);
-            row.set_npc_player_face_gen_id(face_row as i32);
+            if body.is_some() {
+                row.set_npc_player_sex(target.body_type);
+                row.set_npc_player_face_gen_id(face_row as i32);
+            }
+            row.set_equip_bolt(primary);
+            row.set_equip_sub_bolt(secondary);
+            row.set_bolt_num(if primary > 0 { crate::kit::BOLT_RESERVE } else { 0 });
+            row.set_sub_bolt_num(if secondary > 0 { crate::kit::BOLT_RESERVE } else { 0 });
         }
         // face：5 个滑条 + gender（引擎内部的 gender 是 0..255，128 = 标准；
         // 体型 A/B 由 init.npc_player_sex 决定，这里只写 body 滑条）。
-        if let Some(row) = repo.get_mut::<FaceParam>(face_row) {
+        if let (Some(body), Some(row)) = (body, repo.get_mut::<FaceParam>(face_row)) {
             row.set_chr_body_scale_head(body[0]);
             row.set_chr_body_scale_breast(body[1]);
             row.set_chr_body_scale_abdomen(body[2]);
@@ -1215,6 +1228,7 @@ pub unsafe fn setup_teammate_bodies(
             "face_row": face_row,
             "body_type": target.body_type,
             "body": body,
+            "bolts": [primary, secondary],
         }));
     }
 

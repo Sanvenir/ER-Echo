@@ -13,6 +13,7 @@
 //!   [keys] summon=0x77 reload=0x78 apply=0x79
 //!   [tuning] max_delta=0.15 hysteresis=0.03
 
+mod aggro;
 mod ai;
 mod archive_live;
 mod autonomy;
@@ -451,6 +452,7 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
         ezstate::set_enabled(CONFIG_DATA.get().map(|c| c.nested_menu).unwrap_or(true));
         unsafe {
             ezstate::install();
+            ui::install_spirit_hud();
         }
         log::info!("ezstate: {}", ezstate::status());
         cs_task.run_recurring(tick, CSTaskGroupIndex::FrameBegin);
@@ -461,6 +463,18 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
         );
     });
     true
+}
+
+fn with_companion_bars(draw: impl FnOnce()) {
+    if CLONE_ACTIVE.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire)
+        && DISMISS_AT.load(Ordering::Acquire) == 0 && RESUMMON_AT.load(Ordering::Acquire) == 0
+        && !world_busy()
+    {
+        if let (Ok(world), Ok(rows)) = (unsafe { WorldChrMan::instance() }, BUDDY_ROWS.lock()) {
+            return spirit::with_companion_bars(world, &rows, SUMMON_SP.load(Ordering::Relaxed), draw);
+        }
+    }
+    draw();
 }
 
 fn update_companion_visibility(_task: &FD4TaskData) {
@@ -777,6 +791,7 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
         return;
     }
     let buddy_rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
+    let bolts = teammate_bolts(&profiles);
 
     // FNV-1a 签名：号位档案下标 + body_type + 5 个体型字节 + 载体行 id
     let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
@@ -788,6 +803,9 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
         let slot = roster::slot_for_clone(i, profiles.len());
         mix(i as u64);
         mix(buddy_rows.get(i).copied().unwrap_or(0) as u64);
+        for id in bolts[i] {
+            mix(id as u64);
+        }
         if slot < 0 {
             mix(0xFFFF_FFFF);
             continue;
@@ -808,7 +826,7 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
             return;
         }
     }
-    match unsafe { params::setup_teammate_bodies(repo, &profiles, &buddy_rows) } {
+    match unsafe { params::setup_teammate_bodies(repo, &profiles, &buddy_rows, &bolts) } {
         Ok(value) => {
             log::info!("bodies: {value}");
             if let Ok(mut last) = LAST_BODY_SIG.lock() {
@@ -817,6 +835,18 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
         }
         Err(err) => log::warn!("bodies: setup failed: {err}"),
     }
+}
+
+fn teammate_bolts(profiles: &[profile::Profile]) -> [[i32; 2]; params::AI_SLOT_COUNT] {
+    let paths = profile_paths();
+    let roster = roster::get();
+    std::array::from_fn(|slot| {
+        let index = roster::slot_for_clone(slot, profiles.len()) as usize;
+        let Some(profile) = profiles.get(index) else { return [-1; 2] };
+        let loadout = roster.loadout(slot, &loadout_source(&paths, index, profile));
+        kit::BOLT_SLOTS.map(|i| loadout.equipment[i]
+            .or_else(|| profile.equipment_param_ids.get(i).copied()).unwrap_or(-1))
+    })
 }
 
 /// 赐福菜单三级菜单「队友 AI」：把第 `slot` 个号位档案的预设切到下一个，并写回 profile 文件。
@@ -1008,9 +1038,9 @@ fn poll_roster_flags() {
         ui::refresh_texts();
         return;
     }
-    if flag == roster::FLAG_WIPE_RECOVERY {
-        let on = roster::toggle_wipe_recovery();
-        log::info!("menu: squad wipe recovery -> {on}");
+    if flag == roster::FLAG_INSTANT_RECOVERY {
+        let on = roster::toggle_instant_recovery();
+        log::info!("menu: instant death recovery -> {on}");
         ui::refresh_texts();
         return;
     }
@@ -1327,6 +1357,9 @@ fn tick(_task: &FD4TaskData) {
             // 战友模式：按当前出战友人数补正场上敌人的生命上限
             // （直接写 CSChrDataModule，不碰 NpcParam；详见 balance.rs）。
             if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
+                if !SAFE_MODE.load(Ordering::Acquire) {
+                    aggro::tick(world, frame);
+                }
                 balance::tick(world);
             }
         }
@@ -1624,7 +1657,7 @@ fn run_scheduled_summon() -> bool {
     // Crossing a block boundary must not replenish a squad that fell in combat.
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return false };
     let (present, defeated) = spirit::summon_party_counts(world);
-    if present > 0 || defeated > 0 {
+    if present > 0 || defeated > 0 || squad_recovery::pending() {
         log::info!(
             "event summon: src={} skipped ({present} active or loading, {defeated} defeated)",
             src_name(src)
@@ -1682,7 +1715,7 @@ fn run_summon_verify() {
         return;
     }
     SUMMON_VERIFY_AT.store(0, Ordering::Release);
-    if clone_count() > 0 {
+    if clone_count() > 0 || squad_recovery::pending() {
         return;
     }
     let left = SUMMON_RETRIES.load(Ordering::Acquire);
@@ -1959,6 +1992,9 @@ fn summon_plain() -> Result<(), String> {
 /// 和 `summon` 的区别只有两点：请求前后把门禁位全部置真、并把
 /// `player_has_alive_summon` 清掉（否则管理器认为「已经有一个」而丢弃请求）。
 fn summon_force() -> Result<(), String> {
+    if squad_recovery::pending() {
+        return Err("defeated companions are already queued for individual recovery".into());
+    }
     if RESUMMON_AT.load(Ordering::Acquire) != 0 {
         return Ok(());
     }
@@ -2001,6 +2037,10 @@ fn issue_summon() -> Result<(), String> {
     }
     // 人数 → 载体行 trigger；必须在引擎处理 request 之前写。
     apply_roster_count();
+    submit_summon(world)
+}
+
+fn submit_summon(world: &mut WorldChrMan) -> Result<(), String> {
     spirit::bypass_summon_gates(world);
     spirit::clear_alive_summon_flag(world);
 
@@ -2009,8 +2049,8 @@ fn issue_summon() -> Result<(), String> {
     unsafe { params::buff_clone_rows() };
     {
         let mgr = spirit::manager_mut(world).ok_or("summon_buddy_manager is null")?;
-        mgr.request_summon_speffect_id = sp;
-        mgr.buddy_disappear_delay_sec = 86_400.0;
+        spirit::request_summon(mgr, sp);
+        mgr.buddy_disappear_delay_sec = spirit::KEEP_SUMMON_SECONDS;
         if let Some((x, y, z)) = pos {
             mgr.spawn_origin = HavokPosition::from_xyz(x, y, z);
         }
@@ -2067,9 +2107,9 @@ fn summon_with(keep: bool) -> Result<(), String> {
     unsafe { params::buff_clone_rows() };
     {
         let mgr = spirit::manager_mut(world).ok_or("summon_buddy_manager is null")?;
-        mgr.request_summon_speffect_id = sp;
+        spirit::request_summon(mgr, sp);
         if keep {
-            mgr.buddy_disappear_delay_sec = 86_400.0;
+            mgr.buddy_disappear_delay_sec = spirit::KEEP_SUMMON_SECONDS;
         }
     }
     if keep {
@@ -2105,7 +2145,7 @@ fn keep_summons() {
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else { return };
     if let Some(mgr) = spirit::manager_mut(world) {
         mgr.disappear_requested = false;
-        mgr.buddy_disappear_delay_sec = 86_400.0;
+        mgr.buddy_disappear_delay_sec = spirit::KEEP_SUMMON_SECONDS;
     }
     for chr in world.summon_buddy_chr_set.characters() {
         if chr.team_type == 47 {
@@ -2352,7 +2392,8 @@ fn apply_stats_to_clones() {
         let Some(p) = chr.as_subclass_mut::<PlayerIns>() else {
             continue;
         };
-        let slot = roster::slot_for_clone(n, profiles.len());
+        let clone_index = spirit::companion_slot(world, &p.chr_ins).unwrap_or(n);
+        let slot = roster::slot_for_clone(clone_index, profiles.len());
         n += 1;
         if slot < 0 {
             continue;
@@ -2424,7 +2465,7 @@ fn auto_apply_clones() {
             continue;
         };
         // 名单：第 i 个克隆体用第 i 个位置指定的档案；位置为空就跳过注入。
-        let clone_index = n as usize;
+        let clone_index = spirit::companion_slot(world, &p.chr_ins).unwrap_or(n as usize);
         let slot = roster::slot_for_clone(clone_index, profiles.len());
         n += 1;
         if slot < 0 {
@@ -2486,7 +2527,8 @@ fn apply_to_clones(stats: bool) -> Result<String, String> {
         let Some(p) = chr.as_subclass_mut::<PlayerIns>() else {
             continue;
         };
-        let slot = roster::slot_for_clone(n, profiles.len());
+        let clone_index = spirit::companion_slot(world, &p.chr_ins).unwrap_or(n);
+        let slot = roster::slot_for_clone(clone_index, profiles.len());
         if slot < 0 {
             n += 1;
             continue;
@@ -2498,7 +2540,7 @@ fn apply_to_clones(stats: bool) -> Result<String, String> {
             .ai
             .map(|a| a.weights().spell_rate)
             .unwrap_or(global_spell_rate);
-        let loadout = loadouts.loadout(n, &loadout_source(&paths, index, target));
+        let loadout = loadouts.loadout(clone_index, &loadout_source(&paths, index, target));
         let applied = unsafe { kit::apply(p, target, stats, spell_rate, loadout) };
         log::info!(
             "apply_to_clone[{n}]: npc={} target='{}' lv{} equip={} face={} body={} stats={} readback={:?}",
@@ -3365,7 +3407,7 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
             // 会把克隆体放到几百米外（然后靠原生 warp 拉回来）。这里直接写给玩家脚下。
             let pos = world.main_player.as_ref().and_then(|p| world_pos(&p.chr_ins));
             let mgr = spirit::manager_mut(world).ok_or("summon_buddy_manager is null")?;
-            mgr.request_summon_speffect_id = sp;
+            spirit::request_summon(mgr, sp);
             if let Some((x, y, z)) = pos {
                 mgr.spawn_origin = HavokPosition::from_xyz(x, y, z);
             }
@@ -4067,7 +4109,8 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
             let profiles = clone_profiles();
             let rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
             let repo = unsafe { params::repo() }.ok_or("no SoloParamRepository")?;
-            let value = unsafe { params::setup_teammate_bodies(repo, &profiles, &rows) }?;
+            let bolts = teammate_bolts(&profiles);
+            let value = unsafe { params::setup_teammate_bodies(repo, &profiles, &rows, &bolts) }?;
             log::info!("setup_bodies: {value}");
             Ok(())
         }

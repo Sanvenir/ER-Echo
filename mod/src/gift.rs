@@ -565,7 +565,7 @@ fn request_animation(
         if chr.team_type != 47 || chr.as_subclass_mut::<PlayerIns>().is_none() {
             continue;
         }
-        let index = n;
+        let index = crate::spirit::companion_slot(world, chr).unwrap_or(n);
         n += 1;
         if index != clone_index {
             continue;
@@ -658,7 +658,7 @@ fn give_to_slot(slot: usize, item_id: u32, source: &str) -> Result<String, Strin
         if chr.as_subclass_mut::<PlayerIns>().is_none() {
             continue;
         }
-        let index = n;
+        let index = crate::spirit::companion_slot(world, chr).unwrap_or(n);
         n += 1;
         let Some(pos) = world_pos(chr) else {
             continue;

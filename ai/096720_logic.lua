@@ -76,58 +76,198 @@ local function hasWeaponPair(ai, hand)
     return hasWeapon(ai, hand, WEP_Primary) and hasWeapon(ai, hand, WEP_Secondary)
 end
 
--- WAKE is sent twice per second. Only replan when there's a switch to make.
-local function planWeaponChange(ai, mode)
-    if ai:GetTeamType(TARGET_SELF) ~= 47 or mode == 2 or not ai:IsBattleState()
-        or ai:IsEventFlag(6751) or not ai:IsSearchTarget(TARGET_ENE_0)
-        or ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping()
-        or ai:GetStringIndexedNumber("EchoRetaliating") == 1
-        or (mode ~= 0 and ai:GetStringIndexedNumber("EchoEngaged") == 0) then
+-- The native NPC AI usage parameter encodes offensive spell type and preferred distance.
+local function attackSpellRange(ai, spell)
+    local usage = ai:GetAIUsageParam(0, spell)
+    local kind = math.floor(usage / 1000000)
+    if kind < 10 or kind > 12 then return 0 end
+    local distance = ai:Mod(usage, 100)
+    if distance == 10 then return 20 end
+    if distance == 20 then return 7.5 end
+    if distance == 21 then return 3.5 end
+    if distance == 30 then return 1.5 end
+    if kind == 10 then return 10 end
+    if kind == 11 then return 6 end
+    return 2.5
+end
+
+local function bowInput(ai, behavior)
+    local ammo, family = ARROW_OR_BOLT_Arrow, 50
+    if behavior >= 4400 then ammo, family = ARROW_OR_BOLT_Bolt, 53
+    elseif behavior >= 4300 then ammo, family = ARROW_OR_BOLT_Bolt, 52
+    elseif behavior >= 4200 then family = 51 end
+    for slot = 0, 1 do
+        local id = ai:GetEquipArrowBoltId(TARGET_SELF, ammo, slot)
+        if id > 0 and math.floor(ai:GetWeaponBehaviorVarID(id) / 100) == family then
+            if slot == 0 then return NPC_ATK_R1Hold end
+            return NPC_ATK_R2Hold
+        end
+    end
+end
+
+local function combatTarget(ai, mode)
+    if ai:GetTeamType(TARGET_SELF) ~= 47 or mode == 2
+        or not ai:IsSearchTarget(TARGET_ENE_0) or ai:GetHp(TARGET_ENE_0) <= 0
+        or ai:IsEventFlag(6751) or ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping()
+        or ai:GetStringIndexedNumber("EchoRetaliating") == 1 then return false end
+    if mode == 1 or mode == 3 then
+        local reach = ai:GetStringIndexedNumber("EchoReach")
+        local offset = ai:GetDistAtoB(TARGET_ENE_0, POINT_AI_FIXED_POS)
+        return reach > 2 and offset >= 0 and offset <= reach
+    end
+    return mode ~= 0 or ai:IsBattleState()
+end
+
+local function tacticalChoice(ai, caster, blocked, dist)
+    local closeMelee = caster and not blocked and dist <= 3 and ai:GetRandam_Int(1, 100) <= 25
+    local best, bestScore = nil, 0
+    for _, hand in ipairs({ARM_R, ARM_L}) do
+        for slot = WEP_Primary, WEP_Tertiary do
+            local id = ai:GetEquipWeaponId(TARGET_SELF, hand, slot)
+            if id > 0 and id ~= 110000 then
+                local behavior = ai:GetWeaponBehaviorVarID(id)
+                local score, spell, range, input, bow = 0, 0, 0, nil, false
+                local crossbow = behavior >= 4300 and behavior < 4400
+                if behavior >= 4000 and behavior < 4450 then
+                    input = bowInput(ai, behavior)
+                    if input then score, range, bow = 50, 35, true end
+                else
+                    -- Check the game's compatibility flag even for hybrid melee catalysts.
+                    for memory = 0, 13 do
+                        local magic = ai:GetEquipMagicId(TARGET_SELF, memory)
+                        if magic > 0 and ai:CanShootMagicByType(id, ai:GetMagicCategory(magic)) then
+                            local r = attackSpellRange(ai, magic)
+                            if r > range and (dist <= 3 or r > 3.5) then
+                                range, spell = r, magic
+                            end
+                        end
+                    end
+                    if spell > 0 then
+                        score = 60 + range
+                        input = hand == ARM_L and NPC_ATK_Up_L1 or NPC_ATK_Up_R1
+                    elseif closeMelee and behavior > 0 and behavior < 3000 then
+                        score, range = 100, 3
+                        input = hand == ARM_L and NPC_ATK_L1 or NPC_ATK_R1
+                    end
+                end
+                if blocked and dist > range * 1.5 then score = 0 end
+                if score > 0 and ai:GetEquipWeaponIndex(hand) == slot then score = score + 1 end
+                if score > bestScore then
+                    bestScore = score
+                    best = {hand=hand, slot=slot, spell=spell, range=range, input=input, bow=bow, crossbow=crossbow}
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function planWeaponChange(ai, mode, caster)
+    ai:SetStringIndexedNumber("EchoCrossbowPress", -1)
+    if not combatTarget(ai, mode) then
+        ai:SetStringIndexedNumber("EchoWeaponTicks", 0)
         ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
         return false
     end
-    local attempts = ai:GetStringIndexedNumber("EchoWeaponAttempts")
-    if attempts > 0 then
-        local hand = ai:GetStringIndexedNumber("EchoWeaponHand")
-        local slot = ai:GetStringIndexedNumber("EchoWeaponSlot")
-        if hasWeaponPair(ai, hand) and ai:GetEquipWeaponIndex(hand) ~= slot then
-            return true
-        end
-        ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
-    end
     local ticks = ai:GetStringIndexedNumber("EchoWeaponTicks")
-    if ticks > 0 then
+    local attempts = ai:GetStringIndexedNumber("EchoWeaponAttempts")
+    if ticks > 0 and attempts == 0 then
         ai:SetStringIndexedNumber("EchoWeaponTicks", ticks - 1)
         return false
     end
-    ai:SetStringIndexedNumber("EchoWeaponTicks", ai:GetRandam_Int(6, 14))
-    local left = hasWeaponPair(ai, ARM_L)
-    local right = hasWeaponPair(ai, ARM_R)
-    if not left and not right then return false end
-    local hand = ARM_R
-    if left and (not right or ai:GetRandam_Int(0, 1) == 0) then hand = ARM_L end
-    local slot = ai:GetRandam_Int(WEP_Primary, WEP_Secondary)
-    if ai:GetEquipWeaponIndex(hand) == slot then return false end
-    ai:SetStringIndexedNumber("EchoWeaponHand", hand)
-    ai:SetStringIndexedNumber("EchoWeaponSlot", slot)
-    ai:SetStringIndexedNumber("EchoWeaponAttempts", 3)
-    return true
-end
-
-local function weaponChange(ai)
-    if ai:GetStringIndexedNumber("EchoWeaponPending") == 0 then return false end
-    ai:SetStringIndexedNumber("EchoWeaponPending", 0)
-    local attempts = ai:GetStringIndexedNumber("EchoWeaponAttempts")
-    if attempts <= 0 then return false end
-    local hand = ai:GetStringIndexedNumber("EchoWeaponHand")
-    if ai:GetEquipWeaponIndex(hand) == ai:GetStringIndexedNumber("EchoWeaponSlot") then
+    local blocked = not ai:CheckDoesExistPath(TARGET_ENE_0, AI_DIR_TYPE_CENTER, 0)
+    if caster or blocked then
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
+        local dist = ai:GetDist(TARGET_ENE_0)
+        local pick = tacticalChoice(ai, caster, blocked, dist)
+        ai:SetStringIndexedNumber("EchoWeaponTicks", 2)
+        if not pick then return false end
+        local hand = pick.hand
+        local input = pick.input
+        local spell, approach = 0, 0
+        local both = ai:GetWeaponBothHandState(TARGET_SELF)
+        if ai:GetEquipWeaponIndex(hand) ~= pick.slot then
+            input = hand == ARM_L and NPC_ATK_ArrowKeyLeft or NPC_ATK_ArrowKeyRight
+            ai:SetStringIndexedNumber("EchoWeaponTicks", 1)
+        elseif both ~= hand and ((pick.bow and not pick.crossbow) or ai:IsBothHandMode(TARGET_SELF)) then
+            input = hand == ARM_L and NPC_ATK_ChangeStyleL or NPC_ATK_ChangeStyleR
+        elseif not blocked and dist > pick.range + 2 then
+            approach = pick.range
+        else
+            spell = pick.spell
+            if pick.crossbow then
+                -- GeneralNPC_Act11/12 and 51/52 queue two inputs for the same bolt slot.
+                local secondary = input == NPC_ATK_R2Hold
+                local press = secondary and NPC_ATK_R2 or NPC_ATK_R1
+                if hand == ARM_L then
+                    if both ~= ARM_L then press = secondary and NPC_ATK_L2 or NPC_ATK_L1 end
+                    input = press
+                end
+                ai:SetStringIndexedNumber("EchoCrossbowPress", press)
+            elseif both == ARM_L and not pick.bow then
+                input = spell > 0 and NPC_ATK_Up_R1 or NPC_ATK_R1
+            end
+            ai:SetStringIndexedNumber("EchoWeaponTicks", ai:GetRandam_Int(4, 7))
+        end
+        ai:SetStringIndexedNumber("EchoCombatInput", input)
+        ai:SetStringIndexedNumber("EchoCombatSpell", spell)
+        ai:SetStringIndexedNumber("EchoCombatApproach", approach)
+        return true
+    end
+    if mode ~= 0 and ai:GetStringIndexedNumber("EchoEngaged") == 0 then return false end
+    local hand, slot
+    if attempts > 0 then
+        hand = ai:GetStringIndexedNumber("EchoWeaponHand")
+        slot = ai:GetStringIndexedNumber("EchoWeaponSlot")
+        if ai:GetEquipWeaponIndex(hand) == slot or not hasWeaponPair(ai, hand) then
+            ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
+            return false
+        end
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", attempts - 1)
+    else
+        ai:SetStringIndexedNumber("EchoWeaponTicks", ai:GetRandam_Int(6, 14))
+        local left = hasWeaponPair(ai, ARM_L)
+        local right = hasWeaponPair(ai, ARM_R)
+        if not left and not right then return false end
+        hand = ARM_R
+        if left and (not right or ai:GetRandam_Int(0, 1) == 0) then hand = ARM_L end
+        slot = ai:GetRandam_Int(WEP_Primary, WEP_Secondary)
+        if ai:GetEquipWeaponIndex(hand) == slot then return false end
+        ai:SetStringIndexedNumber("EchoWeaponHand", hand)
+        ai:SetStringIndexedNumber("EchoWeaponSlot", slot)
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", 2)
+    end
+    local behavior = ai:GetWeaponBehaviorVarID(ai:GetEquipWeaponId(TARGET_SELF, hand, slot))
+    if behavior >= 4300 and behavior < 4400 and not bowInput(ai, behavior) then
         ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
         return false
     end
-    ai:SetStringIndexedNumber("EchoWeaponAttempts", attempts - 1)
-    local input = NPC_ATK_ArrowKeyRight
-    if hand == ARM_L then input = NPC_ATK_ArrowKeyLeft end
-    ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 0.35, input, TARGET_ENE_0, 999, 0, 0)
+    local input = hand == ARM_L and NPC_ATK_ArrowKeyLeft or NPC_ATK_ArrowKeyRight
+    ai:SetStringIndexedNumber("EchoCombatInput", input)
+    ai:SetStringIndexedNumber("EchoCombatSpell", 0)
+    ai:SetStringIndexedNumber("EchoCombatApproach", 0)
+    return true
+end
+
+local function weaponChange(ai, mode)
+    if ai:GetStringIndexedNumber("EchoWeaponPending") == 0 then return false end
+    ai:SetStringIndexedNumber("EchoWeaponPending", 0)
+    if not combatTarget(ai, mode) then return false end
+    local approach = ai:GetStringIndexedNumber("EchoCombatApproach")
+    if approach > 0 then
+        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1.5, TARGET_ENE_0, approach, TARGET_ENE_0, false, -1)
+    else
+        local spell = ai:GetStringIndexedNumber("EchoCombatSpell")
+        if spell > 0 then ai:ChangeEquipMagicByMagicParamId(spell) end
+        local input = ai:GetStringIndexedNumber("EchoCombatInput")
+        local press = ai:GetStringIndexedNumber("EchoCrossbowPress")
+        if press >= 0 then
+            ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 2, press, TARGET_ENE_0, 999, 0, 0)
+            ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 2, input, TARGET_ENE_0, 999, 0, 0)
+        else
+            ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 1.5, input, TARGET_ENE_0, 999, 0, 90)
+        end
+    end
     return true
 end
 
@@ -229,6 +369,7 @@ local function setSearchDestination(ai)
 end
 
 function erEcho96720_Logic(ai)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15458)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15502)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15452)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15514)
@@ -285,7 +426,7 @@ function erEcho96720_Logic(ai)
     ai:SetStringIndexedNumber("EchoLootTicket", 0)
     if changed then
         ai:SetStringIndexedNumber("EchoWeaponPending", 0)
-    elseif weaponChange(ai) then
+    elseif weaponChange(ai, mode) then
         return
     end
     if mode ~= 0 then
@@ -393,7 +534,8 @@ function erEcho96720_Interupt(ai, goal)
     local changed = mode ~= ai:GetStringIndexedNumber("EchoOrder")
     local activation = ai:IsInterupt(INTERUPT_ActivateSpecialEffect)
     local warp = mode == 2 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
-    local wake = activation and ai:GetSpecialEffectActivateInterruptId(15502)
+    local caster = activation and ai:GetSpecialEffectActivateInterruptId(15458)
+    local wake = caster or (activation and ai:GetSpecialEffectActivateInterruptId(15502))
     local lootOwner = ownsLoot(ai)
     local lootStart = mode == 0 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
         and ai:IsEventFlag(6772) and canLoot(ai, mode)
@@ -413,7 +555,7 @@ function erEcho96720_Interupt(ai, goal)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
         and ai:GetTimer(IDLE_TIMER) <= 0
-    local weaponDue = wake and not changed and not retaliation and planWeaponChange(ai, mode)
+    local weaponDue = wake and not changed and not retaliation and planWeaponChange(ai, mode, caster)
     local gesture = 0
     if activation and ai:GetTeamType(TARGET_SELF) == 47 then
         if ai:GetSpecialEffectActivateInterruptId(15514) and ai:IsEventFlag(6750) then

@@ -14,9 +14,13 @@
 //! 注意：引擎在「史莱姆 → 人形」变身/重招时可能重新复制玩家数据，
 //! 所以调用方要**持续**注入（每 N 帧），而不是只写一次。
 
-use eldenring::cs::{CalcCorrectGraph, ItemCategory, ItemId, OptionalItemId, PlayerGameData, PlayerIns};
+use eldenring::cs::{CalcCorrectGraph, GaitemHandle, ItemCategory, ItemId, OptionalItemId, PlayerGameData, PlayerIns, SoloParamRepository};
+use fromsoftware_shared::FromStatic;
 
 use crate::profile::{self, Pools, Profile, FACE_PAYLOAD_LEN, SLOT_COUNT};
+
+pub(crate) const BOLT_SLOTS: [usize; 2] = [7, 9];
+pub(crate) const BOLT_RESERVE: u16 = 99;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Applied {
@@ -97,6 +101,9 @@ pub unsafe fn apply(
                 *id = replacement;
             }
         }
+        if crate::spirit::is_clone(&p.chr_ins) {
+            sync_bolt_stacks(p, &mut ids);
+        }
         // 1) PlayerIns 自己的 ChrAsm（玩家换装走的就是这条，已验证会重绘）
         {
             let asm = p.chr_asm.as_mut();
@@ -167,6 +174,42 @@ pub unsafe fn apply(
     }
 
     out
+}
+
+unsafe fn sync_bolt_stacks(p: &mut PlayerIns, ids: &mut [i32; SLOT_COUNT]) {
+    let equipment = &mut p.player_game_data.as_mut().equipment;
+    if equipment.is_main_player {
+        return;
+    }
+    let items = &mut equipment.equip_inventory_data.items_data;
+    let first_normal = items.key_items_capacity;
+    let normal = items.normal_entries_mut();
+    let asm = p.chr_asm.as_mut();
+    let Ok(repo) = SoloParamRepository::instance() else { return };
+    for slot in BOLT_SLOTS {
+        let id = ids[slot];
+        let valid = id > 0 && crate::params::bolt_for_slot(repo, id) == id;
+        let stack = if valid {
+            normal.iter_mut().enumerate().find_map(|(i, cell)| {
+                let entry = cell.as_option_mut()?;
+                (entry.item_id.category() == ItemCategory::Weapon && entry.item_id.param_id() == id as u32)
+                    .then_some((i, entry))
+            })
+        } else {
+            None
+        };
+        let (index, handle) = if let Some((i, entry)) = stack {
+            entry.quantity = entry.quantity.max(u32::from(BOLT_RESERVE));
+            (first_normal + i as u32, entry.gaitem_handle)
+        } else {
+            // Native empty slot. Never advertise a bolt without its inventory handle.
+            ids[slot] = -1;
+            (u32::MAX, GaitemHandle(0))
+        };
+        equipment.equipment_item_idx_list[slot] = index;
+        equipment.chr_asm.gaitem_handles[slot] = handle;
+        asm.gaitem_handles[slot] = handle;
+    }
 }
 
 fn write_asm(asm: &mut eldenring::cs::ChrAsm, ids: &[i32]) {

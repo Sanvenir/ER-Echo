@@ -45,7 +45,7 @@ pub const FLAG_APPLY: u32 = 6727;
 pub const FLAG_COUNT_CYCLE: u32 = 6728;
 /// 「友伤」开关项：点一次开/关。
 pub const FLAG_FRIENDLY_FIRE: u32 = 6729;
-pub const FLAG_WIPE_RECOVERY: u32 = 6739;
+pub const FLAG_INSTANT_RECOVERY: u32 = 6739;
 /// 三级菜单「队友 AI」：1/2/3 号位各一个，点一次切到下一个预设。
 pub const FLAG_AI_SLOT: [u32; MAX_SLOTS] = [6730, 6731, 6732];
 
@@ -81,7 +81,7 @@ pub const ALL_FLAGS: [u32; 14] = [
     FLAG_AI_SLOT[0],
     FLAG_AI_SLOT[1],
     FLAG_AI_SLOT[2],
-    FLAG_WIPE_RECOVERY,
+    FLAG_INSTANT_RECOVERY,
 ];
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
@@ -102,7 +102,7 @@ pub struct Roster {
     #[serde(default)]
     pub friendly_fire: bool,
     #[serde(default)]
-    pub wipe_recovery: bool,
+    pub instant_recovery: bool,
     #[serde(default)]
     pub loadouts: [Loadout; MAX_SLOTS],
     /// 所用档案的来源，避免在原版/法魂版共用 roster 时混用装备参数。
@@ -123,7 +123,7 @@ impl Default for Roster {
             count: 0,
             slots: [-1; MAX_SLOTS],
             friendly_fire: false,
-            wipe_recovery: false,
+            instant_recovery: false,
             loadouts: Default::default(),
             loadout_sources: Default::default(),
             temporary_sources: Default::default(),
@@ -333,18 +333,18 @@ pub fn toggle_friendly_fire() -> bool {
     r.friendly_fire
 }
 
-pub fn wipe_recovery_count() -> Option<usize> {
+pub fn recovery_settings() -> Option<(usize, bool)> {
     let roster = ROSTER.lock().ok()?;
-    let roster = roster.as_ref().filter(|r| r.wipe_recovery)?;
-    Some(roster.count as usize)
+    let roster = roster.as_ref()?;
+    Some((roster.count as usize, roster.instant_recovery))
 }
 
-pub fn toggle_wipe_recovery() -> bool {
+pub fn toggle_instant_recovery() -> bool {
     let mut roster = ROSTER.lock().unwrap_or_else(|e| e.into_inner());
     let state = roster.get_or_insert_with(Roster::default);
-    state.wipe_recovery = !state.wipe_recovery;
+    state.instant_recovery = !state.instant_recovery;
     save_file(state);
-    state.wipe_recovery
+    state.instant_recovery
 }
 
 /// 显式设置友伤开关（IPC 用），持久化。

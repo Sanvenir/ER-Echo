@@ -587,7 +587,7 @@ fn build_inject() -> *mut Inject {
     ));
     option_transitions.push(transition(loadout_menu, talk_result_expr(8)));
     option_transitions.push(transition(
-        callback_state(roster::FLAG_WIPE_RECOVERY, menu_state),
+        callback_state(roster::FLAG_INSTANT_RECOVERY, menu_state),
         talk_result_expr(9),
     ));
     option_transitions.push(return_transition);
@@ -608,7 +608,7 @@ fn build_inject() -> *mut Inject {
             add_talk(6, MSG_RESUMMON),
             add_talk(7, MSG_FRIENDLY),
             add_talk(8, crate::ui::MSG_LOADOUT_MENU),
-            add_talk(9, crate::ui::MSG_WIPE_RECOVERY),
+            add_talk(9, crate::ui::MSG_INSTANT_RECOVERY),
             add_talk(99, MSG_BACK),
             // TalkOptionsType::Regular = 1（原版赐福菜单同款）
             event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]),

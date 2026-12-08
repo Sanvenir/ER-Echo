@@ -113,7 +113,7 @@ pub fn rates() -> [f32; MAX_COMRADES] {
     RATES.lock().map(|g| *g).unwrap_or(DEFAULT_RATES)
 }
 
-/// 上一次 tick 统计到的活战友数（只用于状态显示；还没跑过 tick 时是 0）。
+/// 上一次 tick 统计到的出战人数（只用于状态显示；还没跑过 tick 时是 0）。
 pub fn last_count() -> usize {
     match LAST_COUNT.load(Ordering::Relaxed) {
         u32::MAX => 0,
@@ -264,24 +264,29 @@ fn data_ref(chr: &ChrIns) -> Option<&CSChrDataModule> {
     Some(unsafe { &*data })
 }
 
-/// 当前**活着**的战友数量（同伴队伍 + 拟态 NPC，排除已经倒下的）。
-fn alive_comrades(world: &mut WorldChrMan) -> usize {
-    world
-        .summon_buddy_chr_set
-        .characters()
-        .filter(|chr| crate::spirit::is_clone(chr))
-        .filter(|chr| match chr.as_subclass::<PlayerIns>() {
-            Some(p) => unsafe { p.player_game_data.as_ref() }.current_hp > 0,
-            None => true,
-        })
-        .count()
+/// 自动复活中的号位仍在出战。按号位合并，避免新实体已出现时重复计数。
+fn deployed_comrades(world: &WorldChrMan) -> usize {
+    let mut slots = crate::squad_recovery::recovering_slots();
+    let mut unassigned = 0;
+    for chr in world.summon_buddy_chr_set.characters() {
+        if !crate::companion_command::living(chr) {
+            continue;
+        }
+        if let Some(slot) = crate::spirit::companion_slot(world, chr).and_then(|i| slots.get_mut(i))
+        {
+            *slot = true;
+        } else {
+            unassigned += 1;
+        }
+    }
+    slots.into_iter().filter(|&present| present).count() + unassigned
 }
 
 // ---------------------------------------------------------------- 主循环
 
 /// 每 15 帧调用一次：按战友人数补正场上所有敌人的 HP 上限，并处理还原。
 pub fn tick(world: &mut WorldChrMan) {
-    let count = alive_comrades(world);
+    let count = deployed_comrades(world);
     let desired = desired_multiplier(count);
     let frame = crate::frame();
 
@@ -428,7 +433,7 @@ pub fn tick(world: &mut WorldChrMan) {
 
 /// `enemy_hp_status` 的 JSON 快照（不修改游戏状态）。
 pub fn status(world: &mut WorldChrMan) -> Value {
-    let count = alive_comrades(world);
+    let count = deployed_comrades(world);
     let desired = desired_multiplier(count);
     let player_pos = world
         .main_player

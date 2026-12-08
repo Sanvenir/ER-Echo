@@ -79,7 +79,7 @@ fn recipients(world: &WorldChrMan, paths: &[Option<String>], archive: &Path) -> 
         .filter_map(|chr| chr.as_subclass::<PlayerIns>())
         .enumerate()
         .filter_map(|(slot, clone)| {
-            // Enumerate before checking HP so a fallen companion does not shift the roster.
+            let slot = crate::spirit::companion_slot(world, &clone.chr_ins).unwrap_or(slot);
             let data = unsafe { clone.player_game_data.as_ref() };
             if data.current_hp == 0 || data.level == 0 {
                 return None;

@@ -132,6 +132,16 @@ pub fn summon_groups_snapshot(world: &WorldChrMan) -> Value {
     json!({ "groups": groups, "trigger_map": trigger_map })
 }
 
+pub fn companion_slot(world: &WorldChrMan, chr: &ChrIns) -> Option<usize> {
+    let manager = manager(world)?;
+    let Some(group) = manager.groups.iter().flat_map(|pair| pair.second.iter())
+        .find(|group| std::ptr::eq(group.chr_ins.as_ptr(), chr)) else {
+        return crate::squad_recovery::held_slot(chr.field_ins_handle);
+    };
+    let row = group.buddy_param_id as u32;
+    crate::BUDDY_ROWS.lock().ok()?.iter().position(|&id| id == row)
+}
+
 /// 当前召唤组的 BuddyParam id 列表（trim 诊断用）。
 pub fn group_buddy_ids(world: &WorldChrMan) -> Vec<i32> {
     let Some(mgr) = manager(world) else {
@@ -212,7 +222,12 @@ pub unsafe fn sync_trigger_chain(
 
     // 3) 重连：head 保留，按 rows 顺序接上其余项
     if head != entries[0] {
-        (*head).data = (*entries[0]).data;
+        // Keep the displaced row in its bucket so a later full summon can restore it.
+        std::ptr::swap(&raw mut (*head).data, &raw mut (*entries[0]).data);
+        if let Some(index) = entries.iter().position(|&entry| entry == head) {
+            entries[index] = entries[0];
+        }
+        entries[0] = head;
     }
     let mut cur = head;
     (*cur).next = None;
@@ -309,7 +324,7 @@ pub fn summon_party_counts(world: &WorldChrMan) -> (usize, usize) {
     (present, defeated)
 }
 
-pub fn dismiss_wiped_groups(world: &mut WorldChrMan, rows: &[u32], members: &[FieldInsHandle]) {
+pub fn dismiss_defeated_groups(world: &mut WorldChrMan, rows: &[u32], members: &[FieldInsHandle]) {
     let bodies: Vec<_> = world.summon_buddy_chr_set.characters()
         .filter(|chr| members.contains(&chr.field_ins_handle) && defeated_companion(chr))
         .map(|chr| chr as *mut ChrIns)
@@ -318,7 +333,7 @@ pub fn dismiss_wiped_groups(world: &mut WorldChrMan, rows: &[u32], members: &[Fi
     for pair in mgr.groups.iter_mut() {
         for group in pair.second.iter_mut() {
             if rows.contains(&(group.buddy_param_id as u32)) && bodies.contains(&group.chr_ins.as_ptr()) {
-                request_group_dismissal(group, "squad_wipe_recovery");
+                request_group_dismissal(group, "death_recovery");
             }
         }
     }
@@ -349,6 +364,70 @@ pub const NEUTRAL: &[(&str, f32)] = &[
     ("edge_power", 0.0),
     ("glow_scale", 0.0),
 ];
+
+/// The native spirit HUD uses the active goods for its name/icon, then reads
+/// the owner's group list for individual HP bars. Programmatic requests skip
+/// the item-use animation, so supply both parts of that request here.
+pub fn request_summon(mgr: &mut SummonBuddyManager, trigger: i32) {
+    use eldenring::cs::EquipParamGoods;
+    mgr.requested_summon_goods_id = unsafe { SoloParamRepository::instance() }.ok()
+        .and_then(|repo| repo.rows::<EquipParamGoods>().find(|(_, row)| {
+            matches!(row.goods_type(), 7 | 8)
+                && row.ref_category() == 2
+                && row.ref_id_default() == trigger
+        }).map(|(id, _)| id as i32))
+        .unwrap_or(-1);
+    mgr.request_summon_speffect_id = trigger;
+}
+
+pub const KEEP_SUMMON_SECONDS: f32 = 86_400.0;
+
+/// Outside a monument's range the engine marks each group for delayed
+/// dismissal. Its HUD omits those groups even during our day-long grace period.
+pub fn with_companion_bars(world: &WorldChrMan, rows: &[u32], trigger: i32, draw: impl FnOnce()) {
+    // The manager and character set are distinct fields. Check registration
+    // before reading the actor, since the group can outlive it during recovery.
+    let Some(mgr) = (unsafe { (manager_ptr(world) as *mut SummonBuddyManager).as_mut() }) else {
+        return draw();
+    };
+    if mgr.active_summon_speffect_id != trigger as u32 { return draw() }
+    let Some(groups) = mgr.groups.find_mut(&0) else { return draw() };
+    let mut hidden = [std::ptr::null_mut::<bool>(); crate::roster::MAX_SLOTS];
+    let mut count = 0;
+    let mut owned = false;
+    for group in groups.iter_mut() {
+        if rows.contains(&(group.buddy_param_id as u32))
+            && world.summon_buddy_chr_set.characters().any(|chr| {
+                std::ptr::eq(group.chr_ins.as_ptr(), chr) && crate::companion_command::living(chr)
+            })
+        {
+            owned = true;
+            if count < hidden.len() && group.disappear_requested && group.disappear_delay_sec > KEEP_SUMMON_SECONDS / 2.0 {
+                hidden[count] = &raw mut group.disappear_requested;
+                count += 1;
+                group.disappear_requested = false;
+            }
+        }
+    }
+    // A programmatic summon can leave the ash item only in the request slot.
+    // The native spirit list resolves its name and icon from the active slot.
+    if !owned { return draw() }
+    if mgr.active_summon_goods_id < 0 && mgr.requested_summon_goods_id >= 0 {
+        let matches = unsafe { SoloParamRepository::instance() }.ok()
+            .and_then(|repo| repo.get::<eldenring::cs::EquipParamGoods>(mgr.requested_summon_goods_id as u32))
+            .is_some_and(|row| matches!(row.goods_type(), 7 | 8) && row.ref_category() == 2
+                && row.ref_id_default() == trigger);
+        if matches {
+            mgr.active_summon_goods_id = mgr.requested_summon_goods_id;
+        }
+    }
+    // The native HUD reads these groups synchronously. Restore the simulation's
+    // flags before returning, otherwise it repeatedly starts the fade-out animation.
+    draw();
+    for flag in &hidden[..count] {
+        unsafe { **flag = true };
+    }
+}
 
 /// 召唤管理器状态快照（诊断用：看卡在哪一步）。
 pub fn summon_state(world: &WorldChrMan) -> Value {
