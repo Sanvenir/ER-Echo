@@ -546,6 +546,8 @@ def refresh_faces(target: setup.Target, archive: Path, log=print) -> int:
         profile = read_json(path)
         profile.update(face_hex=data[face:face + save_core.FACE_SIZE].hex(),
                        body_type=char.get("body_type", 0))
+        if "voice_type" in char:
+            profile["voice_type"] = char["voice_type"]
         write_json(path, profile)
         count += 1
     return count

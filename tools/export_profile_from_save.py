@@ -124,6 +124,7 @@ def find_pgd(data: bytes) -> dict | None:
             "resistances": resists,
             "body_type": data[base + 0xB6] if base + 0xB6 < len(data) else 0,
             "archetype": data[base + 0xB7] if base + 0xB7 < len(data) else 0,
+            "voice_type": data[base + 0xBA],
             "scadutree": data[base + 0xF4] if base + 0xF4 < len(data) else 0,
         }
     return None
@@ -387,6 +388,7 @@ def build_profile(slot: int, ch: dict, data: bytes, source: str) -> dict:
         "unlocked_magic_slots": sum(1 for v in magic if v != -1),
         "face_hex": face_hex,
         "body_type": ch.get("body_type", 0),
+        "voice_type": ch.get("voice_type", 0),
         "scadutree_blessing": ch.get("scadutree", 0),
         "notes": f"offline export from slot {slot} (archetype={ch['archetype']} runes={ch['runes']})",
     }

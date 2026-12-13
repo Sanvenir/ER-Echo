@@ -102,6 +102,8 @@ pub unsafe fn apply(
             }
         }
         if crate::spirit::is_clone(&p.chr_ins) {
+            // Keep the NPC bank chosen at spawn across mimic transformations.
+            p.player_game_data.as_mut().voice_type = target.companion_voice();
             sync_bolt_stacks(p, &mut ids);
         }
         // 1) PlayerIns 自己的 ChrAsm（玩家换装走的就是这条，已验证会重绘）
@@ -146,11 +148,27 @@ pub unsafe fn apply(
     let manual_memory = loadout.magic.or_else(|| target.manual_magic.then(|| {
         std::array::from_fn(|index| target.magic.get(index).copied().unwrap_or(-1))
     }));
+    // Both GeneralNPC and Echo read the live slots. Hide unusable spells from
+    // both selectors without editing the profile or its saved loadout. Check
+    // again on each injection so a level-up can restore a spell in place.
+    let pgd = p.player_game_data.as_mut();
+    let repo = SoloParamRepository::instance().ok();
+    let usable = |id: i32| {
+        id > 0 && repo.is_none_or(|repo| {
+            repo.get::<eldenring::cs::Magic>(id as u32)
+                .is_some_and(|row| crate::ai::meets_requirements(pgd, row))
+        })
+    };
     if let Some(memory) = manual_memory {
-        let slots = memory.map(|id| crate::ai::MagicSlot { id, charges: -1 });
-        let pgd = p.player_game_data.as_mut();
+        let slots = memory.map(|id| {
+            if usable(id) {
+                crate::ai::MagicSlot { id, charges: -1 }
+            } else {
+                crate::ai::MagicSlot::EMPTY
+            }
+        });
         out.magic = crate::ai::write(pgd, &slots) as u32;
-        out.magic_total = out.magic;
+        out.magic_total = memory.iter().filter(|&&id| id > 0).count() as u32;
         out.magic_used = out.magic;
     } else if !target.magic.is_empty() {
         let ids: Vec<i32> = target.magic.iter().copied().filter(|id| *id > 0).collect();
@@ -163,14 +181,14 @@ pub unsafe fn apply(
         };
         let slots: Vec<crate::ai::MagicSlot> = ids
             .iter()
+            .filter(|&&id| usable(id))
             .take(take)
             .map(|&id| crate::ai::MagicSlot { id, charges: -1 })
             .collect();
-        let pgd = p.player_game_data.as_mut();
         let n = unsafe { crate::ai::write(pgd, &slots) };
-        out.magic = if take == 0 { 0 } else { n as u32 };
+        out.magic = n as u32;
         out.magic_total = total as u32;
-        out.magic_used = take as u32;
+        out.magic_used = out.magic;
     }
 
     out

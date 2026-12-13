@@ -651,6 +651,8 @@ pub const MIMIC_SPAWN_MATERIAL_SPEFFECT: i32 = 16316;
 pub const GLOW_SPEFFECTS: &[i32] = &[295000, 295200, 295190, MIMIC_SPAWN_MATERIAL_SPEFFECT];
 
 const MAX_SPAWN_HIDE: Duration = Duration::from_secs(8);
+// c0000 Event60501 includes the descending spirit, landing, particles and sound.
+const SUMMON_ARRIVAL: i32 = 60501;
 type SpawnIdentity = (FieldInsHandle, usize);
 static SPAWN_VISIBILITY: LazyLock<Mutex<HashMap<SpawnIdentity, SpawnVisibility>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -739,10 +741,24 @@ fn spawn_model_ready(player: &PlayerIns, armor: [i32; 4]) -> bool {
     }
 }
 
+fn request_arrival(world: &WorldChrMan, chr: &mut ChrIns) -> bool {
+    if !crate::companion_command::living(chr) || companion_slot(world, chr).is_none() {
+        return false;
+    }
+    let Some(event) = crate::gift::event_mut(chr) else { return false };
+    if event.request_animation_id > 0 {
+        return false;
+    }
+    event.request_animation_id = SUMMON_ARRIVAL;
+    log::info!("summon arrival: {} requested {SUMMON_ARRIVAL}", chr.field_ins_handle);
+    true
+}
+
 pub fn update_spawn_visibility(
     world: &mut WorldChrMan,
     normal: bool,
     hide_count: usize,
+    play_arrival: bool,
     frame: u64,
 ) {
     let Ok(mut entries) = SPAWN_VISIBILITY.lock() else {
@@ -770,10 +786,13 @@ pub fn update_spawn_visibility(
         if status == ChrLoadStatus::Unloading || chr.base_transparency_modifier < 0.0 {
             continue;
         }
+        // The animation controller already accepts events at ReadyForActivation.
+        // Waiting for Active can miss the entire arrival for native summons.
+        let loaded = matches!(status, ChrLoadStatus::ReadyForActivation | ChrLoadStatus::Active)
+            && (entry.revealed || !play_arrival || crate::gesture::clip(chr).is_some_and(|(id, _)| id >= 0));
         if eligible && !entry.revealed {
             // 引擎会等淡入推进才把 ReadyForActivation 切成 Active。隐藏期间两种状态都可检查模型。
-            let ready = matches!(status, ChrLoadStatus::ReadyForActivation | ChrLoadStatus::Active)
-                && entry.armor.is_some_and(|armor| spawn_model_ready(player, armor));
+            let ready = loaded && entry.armor.is_some_and(|armor| spawn_model_ready(player, armor));
             let ready_to_reveal = ready && entry.ready_last_frame;
             let elapsed = entry.since.elapsed();
             if !ready_to_reveal && elapsed < MAX_SPAWN_HIDE {
@@ -792,11 +811,26 @@ pub fn update_spawn_visibility(
                 log::warn!("spawn appearance: {} model wait timed out", identity.0);
             }
         }
+        let chr = &mut player.chr_ins;
+        if !entry.revealed {
+            // With native glow enabled we don't wait for the armor above.
+            let arrival = play_arrival && entry.since.elapsed() < MAX_SPAWN_HIDE;
+            if arrival && !loaded {
+                continue;
+            }
+            // The identity persists when a survivor is temporarily detached
+            // for someone else's revive. Only new actors enter this branch.
+            entry.revealed = true;
+            if arrival && request_arrival(world, chr) && entry.hidden {
+                // The request is consumed next frame. Avoid flashing an idle pose.
+                chr.base_transparency = 0.0;
+                continue;
+            }
+        }
         if entry.hidden || (normal && chr.base_transparency_modifier > 0.0) {
-            player.chr_ins.base_transparency = 1.0;
+            chr.base_transparency = 1.0;
         }
         entry.hidden = false;
-        entry.revealed = true;
     }
     entries.retain(|_, entry| entry.seen == frame);
 }

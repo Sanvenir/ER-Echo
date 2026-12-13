@@ -77,7 +77,89 @@ static HUD_STUB: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "system" fn draw_spirit_hud(fe: *mut eldenring::cs::CSFeManImp) {
     let original = std::mem::transmute::<usize, SpiritHudUpdate>(HUD_ORIGINAL.load(Ordering::Acquire));
-    crate::with_companion_bars(|| original(fe));
+    OVERHEAD_NAMES.store(0, Ordering::Release);
+    crate::with_companion_bars(fe, || original(fe));
+}
+
+// Friendly tags have separate name and HP movie clips. The native renderer
+// requires positive max HP to show the tag at all, so hide only its HP child.
+static OVERHEAD_NAMES: AtomicU8 = AtomicU8::new(0);
+// Local position authored by the active HUD movie. Restore it when a slot is reused.
+static NAME_ORIGINS: std::sync::Mutex<[Option<(usize, [f32; 2])>; 7]> =
+    std::sync::Mutex::new([None; 7]);
+static TAG_STUB: AtomicUsize = AtomicUsize::new(0);
+static TAG_BASE: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn mark_overhead_name(slot: usize) {
+    OVERHEAD_NAMES.fetch_or(1 << slot, Ordering::Release);
+}
+
+unsafe extern "system" fn draw_friend_tag(widget: *mut u8, dt: f32, data: *const eldenring::cs::TagHudData) {
+    use fromsoftware_shared::FromStatic;
+    let base = TAG_BASE.load(Ordering::Acquire);
+    let original: unsafe extern "system" fn(*mut u8, f32, *const eldenring::cs::TagHudData) =
+        std::mem::transmute(base + 0x8c38a0);
+    original(widget, dt, data);
+    let Ok(fe) = eldenring::cs::CSFeManImp::instance() else { return };
+    let Some(slot) = fe.frontend_values.friendly_chr_tag_data.iter().position(|row| ptr::eq(row, data)) else { return };
+    let bit = 1 << slot;
+    let hide = OVERHEAD_NAMES.load(Ordering::Acquire) & bit != 0
+        && (*data).is_visible && !(*data).is_not_on_screen;
+    let Ok(mut origins) = NAME_ORIGINS.lock() else { return };
+    if !hide && origins[slot].is_none() { return; }
+
+    // The empty dark track is unnamed artwork on the tag timeline, a sibling
+    // of HP. Park that timeline outside the viewport and counter-translate
+    // just the Name child. Its text, font, colour and native animation survive.
+    let name_ref = widget.add(0x1a0 + 8);
+    type Value = unsafe extern "system" fn(*mut u8) -> *mut u8;
+    let vtable = *name_ref.cast::<*const usize>();
+    let value: Value = std::mem::transmute(*vtable.add(1));
+    let name = value(name_ref);
+    if name.is_null() || (*name.add(0x20) & 0x8f) != 10 { return; }
+    let identity = *name.add(0x28).cast::<usize>();
+    let place_name: unsafe extern "system" fn(*mut u8, f32, f32) = std::mem::transmute(base + 0xd872c0);
+    if origins[slot].is_some_and(|(id, _)| id != identity) { origins[slot] = None; }
+    if hide {
+        let (_, origin) = origins[slot].get_or_insert_with(|| {
+            let position: unsafe extern "system" fn(*mut u8, *mut [f32; 2]) -> *mut [f32; 2] =
+                std::mem::transmute(base + 0xd85de0);
+            let mut point = [0.0; 2];
+            position(name, &mut point);
+            (identity, point)
+        });
+        const OFFSET: f32 = 4096.0;
+        let mut root = *widget.add(0x78).cast::<[f32; 2]>();
+        root[0] += OFFSET;
+        let place_root: unsafe extern "system" fn(*mut u8, *const [f32; 2]) -> bool =
+            std::mem::transmute(base + 0x7369e0);
+        place_root(widget, &root);
+        place_name(name, origin[0] - OFFSET, origin[1]);
+    } else if let Some((_, origin)) = origins[slot].take() {
+        place_name(name, origin[0], origin[1]);
+    }
+}
+
+unsafe fn install_friend_tag_update(base: usize) {
+    let checks: &[(usize, &[u8])] = &[
+        (0x8ca3ad, &[0xe8, 0xee, 0x94, 0xff, 0xff]),
+        (0x8c38a0, &[0x48, 0x8b, 0xc4, 0x55, 0x48, 0x83, 0xec, 0x70]),
+        (0x8c3a72, &[0xe8, 0x69, 0x2f, 0xe7, 0xff]),
+        (0x8c34cd, &[0x49, 0x8d, 0x8e, 0xa0, 0x01, 0, 0]),
+        (0x7369e6, &[0xf3, 0x0f, 0x10, 0x49, 0x78]),
+        (0xd872c0, &[0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x10]),
+        (0xd85de0, &[0x48, 0x89, 0x5c, 0x24, 0x18, 0x55]),
+    ];
+    if !checks.iter().all(|(rva, sig)| crate::ezstate::memory_readable(base+rva, sig.len())
+        && std::slice::from_raw_parts((base+rva) as *const u8, sig.len()) == *sig) {
+        log::warn!("ui: friend tag layout unavailable");
+        return;
+    }
+    TAG_BASE.store(base, Ordering::Release);
+    if !alloc_stub_near(base, draw_friend_tag as *const () as usize, &TAG_STUB)
+        .is_some_and(|stub| patch_branch(base + 0x8ca3ad, stub, 0xe8)) {
+        log::warn!("ui: failed to install friend tag update");
+    }
 }
 
 pub(super) unsafe fn install_spirit_hud() {
@@ -100,6 +182,8 @@ pub(super) unsafe fn install_spirit_hud() {
         .is_some_and(|stub| patch_branch(site, stub, 0xe8))
     {
         log::warn!("ui: failed to install spirit bar update");
+    } else {
+        install_friend_tag_update(base);
     }
 }
 

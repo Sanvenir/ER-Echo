@@ -120,17 +120,17 @@ impl Native {
 }
 
 // Paired with ai/096720_logic.lua. Only the signaled actor owns this goal.
-const ACTIVE: u32 = 6772;
+pub(crate) const ACTIVE: u32 = 6772;
 const PICKUP: u32 = 6773;
 const READY: u32 = 6774;
 const ANGLE_BITS: u32 = 6775;
 const DISTANCE_BITS: u32 = 6784;
 const SEQUENCE: u32 = 6792;
-const SIGNAL: i32 = 15452; // The recall warp signal is only used in recall mode.
+const SIGNAL: i32 = 15452; // Shared with warp. ACTIVE selects the loot handler in idle mode.
 const PICKUP_ANIMATION: i32 = 60071;
 const RADIUS: f32 = 12.0;
 const ARRIVAL: f32 = 1.55;
-const SCAN_INTERVAL: u64 = 20;
+pub(crate) const SCAN_INTERVAL: u64 = 20;
 
 enum Phase {
     Approach,
@@ -165,6 +165,7 @@ pub(crate) fn configure(enabled: bool) {
 fn free(chr: &ChrIns) -> bool {
     living(chr)
         && grounded(chr)
+        && !crate::autonomy::supporting(chr.field_ins_handle)
         && !crate::gesture::actor_busy(chr.field_ins_handle)
         && !crate::autonomy::retaliating(chr.field_ins_handle)
 }

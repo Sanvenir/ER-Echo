@@ -1,4 +1,5 @@
 import os
+import struct
 from copy import deepcopy
 from pathlib import Path
 import tempfile
@@ -298,6 +299,16 @@ class ArchiveTests(unittest.TestCase):
         self.assertIn("setup_revision", manifest)
         self.assertNotIn("roster_revision", manifest)
 
+    def test_export_voice_from_player_data(self):
+        data = bytearray(0x500)
+        struct.pack_into("<8I", data, 0x34, *([10] * 8))
+        struct.pack_into("<I", data, 0x60, 1)
+        data[0x94:0x98] = "Sv".encode("utf-16le")
+        data[0xB6:0xBC] = bytes([1, 7, 0, 0, 4, 2])
+        char = archives.save_core.char_from_slot(bytes(data))
+        profile = archives.save_core.build_profile(0, char, data, "test")
+        self.assertEqual((profile["body_type"], profile["voice_type"]), (1, 4))
+
     def test_refresh_only_updates_appearance_of_original_character(self):
         archive = self.create(self.vanilla, "Campaign")
         paths = archives.profile_paths(self.vanilla, archive)
@@ -311,13 +322,13 @@ class ArchiveTests(unittest.TestCase):
         with (patch("export_profile_from_save.parse_bnd4", return_value=[
                 ("USER_DATA000", bytes(16) + bytes([85]) * 303)]),
               patch("export_profile_from_save.find_pgd",
-                    side_effect=[{"name": "first", "body_type": 1}, {"name": "replaced"}]
+                    side_effect=[{"name": "first", "body_type": 1, "voice_type": 3}, {"name": "replaced"}]
                     if paths[0] == existing["first"] else
-                    [{"name": "replaced"}, {"name": "first", "body_type": 1}]),
+                    [{"name": "replaced"}, {"name": "first", "body_type": 1, "voice_type": 3}]),
               patch("export_profile_from_save.find_face", return_value=0)):
             self.assertEqual(archives.refresh_faces(self.vanilla, archive, lambda _: None), 1)
         self.assertEqual(archives.read_json(existing["first"]),
-                         dict(old, face_hex="55" * 303, body_type=1))
+                         dict(old, face_hex="55" * 303, body_type=1, voice_type=3))
 
     def test_offline_level_spends_runes_and_checks_limits(self):
         profile = character("Companion")

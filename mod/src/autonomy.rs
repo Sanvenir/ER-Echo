@@ -12,6 +12,10 @@ use fromsoftware_shared::FromStatic;
 use crate::companion_command::{grounded, living};
 use crate::{dist3, world_pos};
 
+#[path = "party_heal.rs"]
+mod party_heal;
+pub(crate) use party_heal::supporting;
+
 const RETALIATE: i32 = 15513;
 const WAKE: i32 = 15502;
 // Short NPC animation signal, like the gesture signals. Each actor receives its own pulse.
@@ -329,6 +333,7 @@ pub(crate) fn tick() {
         }
     }
     if transition {
+        party_heal::reset();
         let mut st = STATE.lock().unwrap_or_else(|e| e.into_inner());
         st.reset_pending = true;
         return;
@@ -342,9 +347,17 @@ pub(crate) fn tick() {
         && crate::companion_command::installed()
         && !crate::SAFE_MODE.load(Ordering::Acquire)
     {
+        let healer = party_heal::pulse(world, frame);
         let profiles = crate::CLONE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
         for chr in world.summon_buddy_chr_set.characters() {
             if living(chr) && grounded(chr) {
+                if healer == Some(chr.field_ins_handle) {
+                    chr.apply_speffect(party_heal::SIGNAL, true);
+                    continue;
+                }
+                if supporting(chr.field_ins_handle) {
+                    continue;
+                }
                 let caster = crate::spirit::companion_slot(world, chr)
                     .map(|slot| crate::roster::slot_for_clone(slot, profiles.len()))
                     .and_then(|index| profiles.get(index as usize))

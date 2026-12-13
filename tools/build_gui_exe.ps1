@@ -23,7 +23,7 @@ param(
     [switch]$SkipIcon,
     [switch]$SkipPayload,
     [switch]$Onefile,
-    [string]$Version = '0.3.1'
+    [string]$Version = '0.4.0'
 )
 
 $ErrorActionPreference = 'Stop'

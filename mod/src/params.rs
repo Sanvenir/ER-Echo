@@ -1197,8 +1197,9 @@ pub unsafe fn setup_teammate_bodies(
         // Let the engine build the inventory stacks, item handles and equipped slot indices.
         let [primary, secondary] = bolts[i].map(|id| bolt_for_slot(repo, id));
         if let Some(row) = repo.get_mut::<CharaInitParam>(init_row) {
+            row.set_voice_type(target.companion_voice());
+            row.set_npc_player_sex(target.body_type);
             if body.is_some() {
-                row.set_npc_player_sex(target.body_type);
                 row.set_npc_player_face_gen_id(face_row as i32);
             }
             row.set_equip_bolt(primary);
@@ -1227,6 +1228,8 @@ pub unsafe fn setup_teammate_bodies(
             "init_row": init_row,
             "face_row": face_row,
             "body_type": target.body_type,
+            "save_voice": target.voice_type,
+            "voice_type": target.companion_voice(),
             "body": body,
             "bolts": [primary, secondary],
         }));

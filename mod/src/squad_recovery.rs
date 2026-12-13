@@ -6,6 +6,22 @@ use fromsoftware_shared::FromStatic;
 
 use crate::{companion_command, roster, spirit};
 
+// HP reaches zero before c0000 switches from the previous action to ExecDeath.
+// Wait for the last animation frame, including longer status deaths. If the
+// engine leaves a stale group with no usable clip, don't block recovery forever.
+fn death_finished(elapsed: Duration, clip: Option<(i32, f32, f32)>) -> bool {
+    match clip {
+        Some((17000..=17199, time, length))
+            if length.is_finite() && length > 0.0 && time.is_finite() =>
+        {
+            // Short falling clips can transition into a second death clip.
+            (elapsed >= Duration::from_secs(3) && time + 1.0 / 30.0 >= length)
+                || elapsed >= Duration::from_secs(30)
+        }
+        _ => elapsed >= Duration::from_secs(7),
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Member {
     living: Option<FieldInsHandle>,
@@ -233,11 +249,15 @@ pub(super) fn tick(frame: u64) {
         } else if member.living == Some(chr.field_ins_handle)
             && unsafe { chr.modules.as_ref().data.as_ptr().as_ref() }.is_some_and(|d| d.hp <= 0)
         {
-            if member.died.is_none() {
-                member.died = Some(now);
+            let died = *member.died.get_or_insert_with(|| {
                 log::info!("death recovery: frame={frame} slot={} defeated", slot + 1);
-            }
-            if !group.disappear_requested || group.disappear_delay_sec != 0.0 {
+                now
+            });
+            let clip = crate::gesture::current_animation(chr)
+                .map(|anim| (anim.anim_id, anim.play_time, anim.anim_length));
+            if death_finished(now.duration_since(died), clip)
+                && (!group.disappear_requested || group.disappear_delay_sec != 0.0)
+            {
                 bodies.push(chr.field_ins_handle);
             }
         }
@@ -268,5 +288,31 @@ pub(super) fn tick(frame: u64) {
                 Err(err) => log::warn!("death recovery: request failed: {err}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_native_death_including_transitions_and_long_clips() {
+        let done = |seconds, clip| death_finished(Duration::from_secs(seconds), Some(clip));
+        assert!(!done(0, (80600, 4.0, 4.0)));
+        assert!(!done(2, (17080, 1.66, 1.67)));
+        assert!(!done(5, (17002, 5.0, 6.67)));
+        assert!(done(6, (17002, 6.65, 6.67)));
+        assert!(!done(8, (17160, 8.0, 10.0)));
+        assert!(done(30, (17002, 1.0, 6.67)));
+        assert!(death_finished(Duration::from_secs(7), None));
+    }
+
+    #[test]
+    fn cooldown_counts_from_defeat_including_playback() {
+        let start = Instant::now();
+        let member = Member { died: Some(start), ..Member::default() };
+        assert!(member.ready(start + Duration::from_secs(7), true));
+        assert!(!member.ready(start + Duration::from_secs(59), false));
+        assert!(member.ready(start + Duration::from_secs(60), false));
     }
 }

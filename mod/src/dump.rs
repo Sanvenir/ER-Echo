@@ -313,6 +313,7 @@ pub unsafe fn dump_clone_info(world: &mut eldenring::cs::WorldChrMan) -> Result<
             let fd = &pgd.face_data as *const eldenring::cs::FaceData as *const f32;
             let ins = p as *const PlayerIns as *const f32;
             info["gender"] = json!(pgd.gender);
+            info["voice_type"] = json!(pgd.voice_type);
             info["body_bytes"] = json!(&face.buffer[0xA0..0xA5]);
             info["body_scales_face"] = json!(scales(unsafe {
                 fd.add(crate::profile::FACE_BODY_SCALES_OFFSET / 4)

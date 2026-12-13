@@ -366,7 +366,8 @@ pub fn slot_for_clone(i: usize, profile_count: usize) -> i32 {
     if profile_count == 0 {
         return -1;
     }
-    let r = get();
+    let Ok(guard) = ROSTER.lock() else { return -1 };
+    let Some(r) = guard.as_ref() else { return -1 };
     if i >= r.count as usize {
         return -1;
     }

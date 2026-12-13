@@ -11,7 +11,7 @@
 # UTF-8 当 ANSI(GBK) 读，中文注释末尾的字节可能吞掉换行，把下一行代码并进注释
 # （2026-11-16 实测：`$live = ...` 整行被吞，导致 DLL 一直没被复制到游戏目录）。
 
-param([switch]$BuildOnly)
+param([switch]$BuildOnly, [switch]$AttackTrace)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot          # er-echo/
@@ -28,7 +28,9 @@ $env:Path = "$binutils;$selfcontained;$cargoBin;$env:Path"
 
 Push-Location $PSScriptRoot
 try {
-    & cargo.exe build --release
+    $options = @()
+    if ($AttackTrace) { $options += @("--features", "attack-trace") }
+    & cargo.exe build --release @options
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
     $dll = Join-Path $PSScriptRoot 'target\release\er_echo.dll'

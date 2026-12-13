@@ -16,6 +16,8 @@
 mod aggro;
 mod ai;
 mod archive_live;
+#[cfg(feature = "attack-trace")]
+mod attack_trace;
 mod autonomy;
 mod balance;
 mod bench;
@@ -32,6 +34,7 @@ mod mapitem;
 mod loot;
 mod movement;
 mod params;
+mod party_hud;
 mod profile;
 mod roster;
 mod spirit;
@@ -465,19 +468,29 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
     true
 }
 
-fn with_companion_bars(draw: impl FnOnce()) {
+fn with_companion_bars(fe: *mut eldenring::cs::CSFeManImp, draw: impl FnOnce()) {
     if CLONE_ACTIVE.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire)
         && DISMISS_AT.load(Ordering::Acquire) == 0 && RESUMMON_AT.load(Ordering::Acquire) == 0
         && !world_busy()
     {
-        if let (Ok(world), Ok(rows)) = (unsafe { WorldChrMan::instance() }, BUDDY_ROWS.lock()) {
-            return spirit::with_companion_bars(world, &rows, SUMMON_SP.load(Ordering::Relaxed), draw);
+        if let Ok(world) = unsafe { WorldChrMan::instance() } {
+            if let Ok(rows) = BUDDY_ROWS.lock() {
+                spirit::with_companion_bars(world, &rows, SUMMON_SP.load(Ordering::Relaxed), draw);
+            } else {
+                return draw();
+            }
+            if let Some(fe) = unsafe { fe.as_mut() } { party_hud::update(fe, world); }
+            return;
         }
     }
     draw();
 }
 
 fn update_companion_visibility(_task: &FD4TaskData) {
+    let play_arrival = CLONE_ACTIVE.load(Ordering::Acquire)
+        && !SAFE_MODE.load(Ordering::Acquire)
+        && DISMISS_AT.load(Ordering::Acquire) == 0
+        && !world_busy();
     if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
         let normal_appearance =
             GLOW_OFF.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire);
@@ -487,7 +500,7 @@ fn update_companion_visibility(_task: &FD4TaskData) {
         } else {
             0
         };
-        spirit::update_spawn_visibility(world, normal_appearance, hide_count, frame());
+        spirit::update_spawn_visibility(world, normal_appearance, hide_count, play_arrival, frame());
     }
 }
 
@@ -793,7 +806,7 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
     let buddy_rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
     let bolts = teammate_bolts(&profiles);
 
-    // FNV-1a 签名：号位档案下标 + body_type + 5 个体型字节 + 载体行 id
+    // Include the voice bank in the spawn cache even if the face is unchanged.
     let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |v: u64| {
         sig ^= v;
@@ -813,6 +826,7 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
         let p = &profiles[(slot as usize) % profiles.len()];
         mix(slot as u64);
         mix(p.body_type as u64);
+        mix(p.companion_voice() as u64);
         let face = p.face();
         if face.len() >= profile::FACE_BODY_OFFSET + 5 {
             for b in &face[profile::FACE_BODY_OFFSET..profile::FACE_BODY_OFFSET + 5] {
@@ -1218,6 +1232,8 @@ fn tick(_task: &FD4TaskData) {
     // ---- 配置驱动的自动准备（只跑一次，等 param 仓库/玩家就绪）----
     apply_config_once();
     poll_setup_archive(frame);
+    #[cfg(feature = "attack-trace")]
+    attack_trace::tick(frame);
     // 置物包打开时只停同伴的移动输入，不冻结 AI、动画或物理。
     movement::tick();
     autonomy::tick();

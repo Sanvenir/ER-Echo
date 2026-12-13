@@ -1,6 +1,6 @@
 [package]
 name = "er_echo"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "ER Echo — summon an AI companion from another save (offline only)"
 license = "MIT OR Apache-2.0"
@@ -8,6 +8,9 @@ license = "MIT OR Apache-2.0"
 [lib]
 name = "er_echo"
 crate-type = ["cdylib"]
+
+[features]
+attack-trace = []
 
 [dependencies]
 # 0.14.0（crates.io）只支持 exe 2.6.2.0；本机是 2.7.2.0。

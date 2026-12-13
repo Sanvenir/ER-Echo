@@ -255,6 +255,48 @@ pub(super) fn active() -> bool {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).order != Order::Idle
 }
 
+// Only Lua knows whether this actor is actively regrouping. Send a hint
+// for stationary actors, never a group warp or a change of squad order.
+fn check_follow_progress(
+    world: &mut WorldChrMan,
+    frame: u64,
+    stalls: &mut HashMap<FieldInsHandle, Progress>,
+) {
+    // Sample between loot scans so the shared signal cannot start a pickup.
+    if frame % crate::loot::SCAN_INTERVAL != 5 {
+        return;
+    }
+    let signal_free = unsafe { CSEventFlagMan::instance() }
+        .is_ok_and(|f| !f.virtual_memory_flag.get_flag(crate::loot::ACTIVE));
+    let anchor = world.main_player.as_ref()
+        .filter(|p| signal_free && grounded(&p.chr_ins) && !crate::movement::menu_open())
+        .filter(|_| spirit::player_hp(world).is_some_and(|hp| hp > 0))
+        .and_then(|p| world_pos(&p.chr_ins));
+    let Some(anchor) = anchor else {
+        stalls.clear();
+        return;
+    };
+    stalls.retain(|id, _| {
+        world.summon_buddy_chr_set.characters().any(|c| c.field_ins_handle == *id)
+    });
+    let mut sent = false;
+    for chr in world.summon_buddy_chr_set.characters() {
+        let id = chr.field_ins_handle;
+        let Some(pos) = world_pos(chr)
+            .filter(|&p| living(chr) && grounded(chr) && dist3(p, anchor) > 7.0)
+        else {
+            stalls.remove(&id);
+            continue;
+        };
+        let progress = stalls.entry(id).or_insert(Progress { position: pos, since: frame });
+        if !sent && progress.stalled(pos, frame) {
+            chr.apply_speffect(WARP, true);
+            sent = true;
+            log::info!("follow: {id} stationary at {:.1} m, checking regroup goal", dist3(pos, anchor));
+        }
+    }
+}
+
 pub fn tick(world: &mut WorldChrMan, frame: u64) {
     if !installed() {
         return;
@@ -271,6 +313,7 @@ pub fn tick(world: &mut WorldChrMan, frame: u64) {
         }
     }
     if st.order == Order::Idle {
+        check_follow_progress(world, frame, &mut st.stalls);
         return;
     }
     if let Some(focus) = &mut st.focus {

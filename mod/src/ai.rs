@@ -19,6 +19,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// 记忆槽数量（`EquipMagicData.entries: [EquipMagicItem; 14]`）。
 pub const MAGIC_SLOTS: usize = 14;
 
+pub(crate) fn meets_requirements(
+    pgd: &PlayerGameData,
+    row: &eldenring::param::MAGIC_PARAM_ST,
+) -> bool {
+    pgd.effective_intelligence >= u32::from(row.requirement_intellect())
+        && pgd.effective_faith >= u32::from(row.requirement_faith())
+        && pgd.effective_arcane >= u32::from(row.requirement_luck())
+}
+
 // ---------------------------------------------------------------- 队友 AI
 
 /// 赐福菜单「队友 AI」里可以点的风格（每个队友独立保存到自己的 profile）。

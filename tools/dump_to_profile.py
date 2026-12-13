@@ -59,7 +59,8 @@ def convert(dump: dict, name: str, notes: str) -> dict:
         "stats": {k: int(stats.get(k, 1)) for k in STAT_KEYS},
         "equipment_param_ids": equip,
         "face_hex": face_hex,
-        "body_type": 0,
+        "body_type": (dump.get("identity") or {}).get("gender", 0),
+        "voice_type": (dump.get("identity") or {}).get("voice_type", 0),
         "scadutree_blessing": int(dump.get("scadutree_blessing", 0) or 0),
         "notes": notes,
     }

@@ -23,6 +23,7 @@
 /tools/profile.*.json
 !/tools/profile.example.json
 /shots/
+/video/
 /nexus/media/incoming/
 /backups/
 /archive/

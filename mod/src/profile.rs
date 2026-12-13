@@ -26,6 +26,8 @@ pub struct Profile {
     #[serde(default)]
     pub body_type: u8,
     #[serde(default)]
+    pub voice_type: u8,
+    #[serde(default)]
     pub summon_spirit_level: u8,
     #[serde(default)]
     pub scadutree_blessing: u8,
@@ -96,6 +98,17 @@ pub struct Stats {
 }
 
 impl Profile {
+    /// Saves store a choice within the player's voice list. NPC initialization
+    /// takes the full bank ID. Slot gender 0 is female, 1 is male.
+    pub fn companion_voice(&self) -> u8 {
+        let choice = match self.voice_type {
+            id @ 0..=5 => id,
+            _ => 0,
+        };
+        let bank = if self.body_type == 0 { 10 } else { 0 };
+        bank + choice
+    }
+
     pub fn load(path: &str) -> Result<Self, String> {
         if let Some(profile) = crate::storage::pending_profile(path.as_ref()) {
             profile.validate()?;
@@ -315,6 +328,7 @@ mod tests {
             equipment_param_ids: vec![0; SLOT_COUNT],
             face_hex: String::new(),
             body_type: 0,
+            voice_type: 0,
             summon_spirit_level: 0,
             scadutree_blessing: 0,
             pools: Some(Pools {
@@ -332,6 +346,34 @@ mod tests {
             ai: None,
             equipment_raw: None,
             extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn companion_voice_maps_save_choices_without_changing_the_saved_index() {
+        let mut profile = sample();
+        for (body, base) in [(0, 10), (1, 0)] {
+            profile.body_type = body;
+            for id in 0..=5 {
+                profile.voice_type = id;
+                assert_eq!(profile.companion_voice(), base + id);
+                assert_eq!(profile.voice_type, id);
+            }
+        }
+    }
+
+    #[test]
+    fn missing_or_invalid_voice_uses_the_default_for_that_body() {
+        let mut json = serde_json::to_value(sample()).unwrap();
+        json.as_object_mut().unwrap().remove("voice_type");
+        let mut profile: Profile = serde_json::from_value(json).unwrap();
+        assert_eq!(profile.companion_voice(), 10);
+        for id in [6, 10, 203, 255] {
+            profile.voice_type = id;
+            profile.body_type = 0;
+            assert_eq!(profile.companion_voice(), 10);
+            profile.body_type = 1;
+            assert_eq!(profile.companion_voice(), 0);
         }
     }
 
