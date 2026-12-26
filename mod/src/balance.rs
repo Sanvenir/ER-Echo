@@ -31,14 +31,14 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// 战友人数上限（和 `roster::MAX_SLOTS` / 骨灰载体行数一致）。
-pub const MAX_COMRADES: usize = 3;
+/// 敌人生命倍率仍分三档，3 至 10 人共用最后一档。
+pub const HP_RATE_TIERS: usize = 3;
 
 /// 默认倍率：1 / 2 / 3 号位战友。
-pub const DEFAULT_RATES: [f32; MAX_COMRADES] = [1.5, 1.8, 2.0];
+pub const DEFAULT_RATES: [f32; HP_RATE_TIERS] = [1.5, 1.8, 2.0];
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
-static RATES: Mutex<[f32; MAX_COMRADES]> = Mutex::new(DEFAULT_RATES);
+static RATES: Mutex<[f32; HP_RATE_TIERS]> = Mutex::new(DEFAULT_RATES);
 /// 上一次 tick 的战友人数 / 倍率（只在变化时打日志）。
 static LAST_COUNT: AtomicU32 = AtomicU32::new(u32::MAX);
 static LAST_MULT_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
@@ -109,7 +109,7 @@ pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Release);
 }
 
-pub fn rates() -> [f32; MAX_COMRADES] {
+pub fn rates() -> [f32; HP_RATE_TIERS] {
     RATES.lock().map(|g| *g).unwrap_or(DEFAULT_RATES)
 }
 
@@ -125,7 +125,7 @@ pub fn last_count() -> usize {
 ///
 /// 倍率限制在 `0.1..=20.0`：`1.0` 以下也允许（调试/做「战友模式反而简单」的实验），
 /// 但默认是只加不减。
-pub fn set_rates(values: &[f32]) -> [f32; MAX_COMRADES] {
+pub fn set_rates(values: &[f32]) -> [f32; HP_RATE_TIERS] {
     let mut out = rates();
     for (dst, src) in out.iter_mut().zip(values.iter()) {
         if src.is_finite() {
@@ -143,7 +143,7 @@ pub fn multiplier_for(count: usize) -> f32 {
     if count == 0 {
         return 1.0;
     }
-    rates()[count.min(MAX_COMRADES) - 1]
+    rates()[count.min(HP_RATE_TIERS) - 1]
 }
 
 fn desired_multiplier(count: usize) -> f32 {
@@ -544,6 +544,7 @@ mod tests {
         assert_eq!(multiplier_for(2), 1.8);
         assert_eq!(multiplier_for(3), 2.0);
         assert_eq!(multiplier_for(4), 2.0);
+        assert_eq!(multiplier_for(crate::roster::MAX_SLOTS), 2.0);
         set_rates(&saved);
     }
 

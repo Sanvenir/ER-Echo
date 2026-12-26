@@ -49,6 +49,7 @@ import time
 import tomllib
 import urllib.request
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 _HERE = pathlib.Path(__file__).resolve().parent
@@ -731,13 +732,17 @@ def _copy_tree(src: pathlib.Path, dst: pathlib.Path, log) -> None:
 
 
 def _write_text(path: pathlib.Path, text: str) -> None:
+    from profile_archives import atomic_write
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\r\n")
+    atomic_write(path, text.replace("\r\n", "\n").replace("\n", "\r\n"))
 
 
 def _backup(path: pathlib.Path, log) -> pathlib.Path:
     stamp = time.strftime("%Y%m%d-%H%M%S")
     bak = path.with_name(path.name + ".bak-er-echo-" + stamp)
+    if bak.exists():
+        bak = path.with_name(bak.name + f"-{time.time_ns()}")
     shutil.copy2(path, bak)
     log(tr(f"[i] 备份 {path.name} -> {bak.name}",
            f"[i] backup {path.name} -> {bak.name}"))
@@ -768,8 +773,8 @@ addr=127.0.0.1:7811
 token=change-me
 
 [clone]
-; 逗号分隔的 profile 列表；相对路径以**游戏根目录**（进程 CWD）为基准，
-; 安装器写的是绝对路径，放在哪个盘都能用。
+; 逗号分隔的队友档案。相对路径先从本 ini 所在目录查找，找不到时兼容游戏工作目录。
+; Setup 管理的档案使用绝对路径。
 profiles={{PROFILES}}
 auto_apply=true
 apply_stats=true
@@ -800,6 +805,7 @@ gift_ground_check=true
 gift_animation=60071
 
 [summon]
+; 保留三个离群野狼载体，运行时用未配置角色的备用行补至 10 个。
 buddy_rows=23200000,23200001,23200002
 buddy_npc=100000010
 buddy_think=100000010
@@ -825,9 +831,8 @@ infinite_fp=true
 think_row=100000010
 behavior_row=0
 npc_row=0
-; 「队友 AI」给 1/2/3 号位各借一行 NpcThinkParam（拟态泪滴家族；
-; 运行时先从 think_row 整行复制，再只改该号位的 aggression/guard/target_switch）
-teammate_think_rows=100000020,100000030,100000040
+; 10 个号位中相同的 AI 预设共用一行，旧版默认的三行配置会自动补齐。
+teammate_think_rows=100000020,100000030,100000040,100000050,100000060
 menu_stop=true
 reduce_avoidance=true
 gesture_sync=true
@@ -1016,59 +1021,119 @@ loose_params = false
 mods = [ { enabled = true, name = "er-echo", path = "mods/ER-Echo/mod" } ]
 """
 
-#: 原版 + me3：profile 放游戏根目录，路径相对 profile（即相对游戏根目录）
-ME3_VANILLA_PROFILE_TEXT = """profileVersion = "v1"
+#: 原版 + me3 配置在游戏根目录，引用的路径以此文件为基准。
+_ME3_MARKER = "# --- ER Echo (added by installer) ---\n"
+_VANILLA_HEADER = """profileVersion = "v1"
 
 [[supports]]
 game = "eldenring"
-
-[[package]]
+"""
+_VANILLA_AI = """[[package]]
 id = "er-echo"
 path = "./mods/ER-Echo/mod"
-
-# --- ER Echo (added by installer: vanilla + me3) ---
-[[natives]]
+"""
+_VANILLA_NATIVE = """[[natives]]
 path = "./mods/ER-Echo/er_echo.dll"
 """
+_OLD_VANILLA_MARKER = "# --- ER Echo (added by installer: vanilla + me3) ---\n"
+_OLD_VANILLA_PROFILE = (_VANILLA_HEADER + "\n" + _VANILLA_AI + "\n" +
+                        _OLD_VANILLA_MARKER + _VANILLA_NATIVE)
+ME3_VANILLA_PROFILE_TEXT = (_VANILLA_HEADER + "\n" + _ME3_MARKER + _VANILLA_AI + "\n" +
+                            _ME3_MARKER + _VANILLA_NATIVE)
 
 
-def _patch_config_eldenring(text: str) -> tuple[str, list[str]]:
-    """在 ME2 主配置里追加 er_echo.dll + mod_loader 条目。"""
-    changes: list[str] = []
-    config = tomllib.loads(text.lstrip("\ufeff"))
-    dll = "mods/ER-Echo/er_echo.dll"
-    assets = "mods/ER-Echo/mod"
-    natives = config.get("modengine", {}).get("external_dlls", [])
-    packages = config.get("extension", {}).get("mod_loader", {}).get("mods", [])
-    entries = []
-    if not any(pathlib.Path(p) == pathlib.Path(dll) for p in natives):
-        entries.append(("modengine", "external_dlls", f'"{dll}"'))
-    if not any(pathlib.Path(p.get("path", "")) == pathlib.Path(assets) for p in packages):
-        entry = f'{{ enabled = true, name = "er-echo", path = "{assets}" }}'
-        entries.append(("extension.mod_loader", "mods", entry))
+_ME2_DLL = "mods/ER-Echo/er_echo.dll"
+_ME2_ASSETS = "mods/ER-Echo/mod"
+_ME2_PACKAGE = f'{{ enabled = true, name = "er-echo", path = "{_ME2_ASSETS}" }}'
 
-    for section, key, value in entries:
-        header = re.search(r"(?m)^\s*\[" + re.escape(section) + r"\][^\S\n]*(?:#.*)?$", text)
-        if header is None:
-            text = text.rstrip() + f"\n\n[{section}]\n"
-            if section == "extension.mod_loader":
-                text += "enabled = true\nloose_params = false\n"
-            text += f"{key} = [{value}]\n"
-        else:
-            end = re.search(r"(?m)^[ \t]*\[", text[header.end():])
-            body_end = header.end() + end.start() if end else len(text)
-            array = re.search(r"(?m)^[ \t]*" + key + r"\s*=\s*\[",
-                              text[header.end():body_end])
-            if array:
-                # Prepend inside the opening bracket, preserving comments and trailing commas.
-                pos = header.end() + array.end()
-                text = text[:pos] + value + ", " + text[pos:]
-            else:
-                pos = header.end()
-                text = text[:pos] + f"\n{key} = [{value}]" + text[pos:]
-        changes.append(f"{section}.{key} += ER Echo")
-    tomllib.loads(text.lstrip("\ufeff"))
+
+def _me2_prepend(text: str, section: str, key: str, value: str) -> str:
+    """Insert inside the existing array so comments and trailing commas survive."""
+    header = re.search(r"(?m)^[ \t]*\[" + re.escape(section) + r"\][ \t]*(?:#.*)?$", text)
+    if header is None:
+        text = text.rstrip() + f"\n\n[{section}]\n"
+        if section == "extension.mod_loader":
+            text += "enabled = true\nloose_params = false\n"
+        return text + f"{key} = [{value}]\n"
+    end = re.search(r"(?m)^[ \t]*\[", text[header.end():])
+    body_end = header.end() + end.start() if end else len(text)
+    array = re.search(r"(?m)^[ \t]*" + re.escape(key) + r"\s*=\s*\[",
+                      text[header.end():body_end])
+    if array:
+        pos = header.end() + array.end()
+        return text[:pos] + value + ", " + text[pos:]
+    pos = header.end()
+    return text[:pos] + f"\n{key} = [{value}]" + text[pos:]
+
+
+def _me2_entries(config: dict) -> tuple[list[str], dict, list[dict]]:
+    engine = config.get("modengine", {})
+    extension = config.get("extension", {})
+    loader = extension.get("mod_loader", {}) if isinstance(extension, dict) else None
+    if not isinstance(engine, dict) or not isinstance(loader, dict):
+        raise ValueError(tr("请检查 ME2 的 modengine 和 mod_loader 配置节。",
+                            "Check the ME2 modengine and mod_loader tables."))
+    natives = engine.get("external_dlls", [])
+    packages = loader.get("mods", [])
+    if (not isinstance(natives, list) or any(not isinstance(p, str) for p in natives)
+            or not isinstance(packages, list) or any(not isinstance(p, dict) for p in packages)):
+        raise ValueError(tr("ME2 的 external_dlls 和 mods 必须是数组。", "Check the ME2 external_dlls and mods arrays."))
+    return natives, loader, packages
+
+
+def _patch_config_eldenring(text: str, root: pathlib.Path | None = None) -> tuple[str, list[str]]:
+    """Add the Echo DLL and assets together without enabling disabled mods."""
+    text = text.lstrip("\ufeff")
+    folder = root or pathlib.Path()
+    natives, loader, packages = _me2_entries(tomllib.loads(text))
+
+    def same(path: str, relative: str) -> bool:
+        return (folder / path.replace("\\", "/")).resolve() == (folder / relative).resolve()
+
+    changes = []
+    echo = [p for p in natives if pathlib.PureWindowsPath(p).name.lower() == "er_echo.dll"]
+    if echo and (len(echo) != 1 or not same(echo[0], _ME2_DLL)):
+        raise ValueError(tr("ME2 已配置另一份 er_echo.dll，请勿同时加载两份。",
+                            "ME2 already references a different or duplicate er_echo.dll."))
+    if not echo:
+        text = _me2_prepend(text, "modengine", "external_dlls", json.dumps(_ME2_DLL))
+        changes.append("modengine.external_dlls += ER Echo")
+    assets = [p for p in packages if same(str(p.get("path", "")), _ME2_ASSETS)]
+    if (not loader.get("enabled", True) or len(assets) > 1 or any(not p.get("enabled", True) for p in assets)
+            or any(p.get("name") == "er-echo" and p not in assets for p in packages)):
+        raise ValueError(tr("ME2 已禁用模组资源或 er-echo 路径冲突，请检查 mod_loader。",
+                            "Check mod_loader for a disabled or conflicting er-echo package."))
+    if not assets:
+        text = _me2_prepend(text, "extension.mod_loader", "mods", _ME2_PACKAGE)
+        changes.append("extension.mod_loader.mods += ER Echo")
+    tomllib.loads(text)
     return text, changes
+
+
+def _remove_me2_entries(text: str) -> str:
+    """Recognise only the literal entries Setup writes, preserving later user edits."""
+    natives, _, packages = _me2_entries(tomllib.loads(text))
+    for name, items, value, literal in (
+            ("external_dlls", natives, _ME2_DLL, json.dumps(_ME2_DLL)),
+            ("mods", packages, tomllib.loads("entry=" + _ME2_PACKAGE)["entry"], _ME2_PACKAGE)):
+        if value not in items:
+            continue
+        # Try each exact token. A parsed comparison prevents changing comments,
+        # another table, or a similarly named mod. TOML permits a trailing comma.
+        for match in re.finditer(re.escape(literal) + r"(?:[ \t]*,[ \t]*)?", text):
+            cleaned = text[:match.start()] + text[match.end():]
+            try:
+                parsed = tomllib.loads(cleaned)
+            except ValueError:
+                continue
+            expected = tomllib.loads(text)
+            entries = (expected["modengine"][name] if name == "external_dlls"
+                       else expected["extension"]["mod_loader"][name])
+            entries.remove(value)
+            if parsed == expected:
+                text = cleaned
+                break
+    return text
 
 
 def install_me2(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log,
@@ -1078,6 +1143,13 @@ def install_me2(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
     result: dict = {"kind": KIND_ME2, "loader": "me2", "root": str(game),
                     "plugin": str(plugin), "changes": []}
 
+    cfg = game / "config-er-echo.toml"
+    src = payload / "me2" / cfg.name
+    if cfg.is_file():
+        dedicated, edits = _patch_config_eldenring(cfg.read_text(encoding="utf-8-sig"), game)
+    else:
+        dedicated = src.read_text(encoding="utf-8-sig") if src.is_file() else ME2_CONFIG
+        edits = [cfg.name]
     log(tr(f"[..] 安装到 {plugin}（加载器：Mod Engine 2）",
                f"[..] installing to {plugin} (loader: Mod Engine 2)"))
     _copy_tree(payload / "shared", plugin, log)
@@ -1087,31 +1159,31 @@ def install_me2(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
                                         f"copied payload -> {plugin}"))
 
     # 自带 ME2 配置（不动 config_eldenring.toml 也能启动）
-    cfg = game / "config-er-echo.toml"
-    src = payload / "me2" / "config-er-echo.toml"
-    if not cfg.is_file():
-        if src.is_file():
-            shutil.copy2(src, cfg)
-        else:
-            _write_text(cfg, ME2_CONFIG)
+    if edits:
+        if cfg.is_file():
+            _backup(cfg, log)
+        _write_text(cfg, dedicated)
         result["changes"].append(tr("写出 config-er-echo.toml",
                                         "wrote config-er-echo.toml"))
 
     main = game / "config_eldenring.toml"
     if main.is_file():
-        text = main.read_text(encoding="utf-8-sig")
-        new, changes = _patch_config_eldenring(text)
-        if changes:
-            _backup(main, log)
-            _write_text(main, new)
-            result["changes"] += [f"config_eldenring.toml: {c}" for c in changes]
+        try:
+            new, changes = _patch_config_eldenring(main.read_text(encoding="utf-8-sig"), game)
+        except ValueError as exc:
+            log(tr(f"[!] 已保留 {main.name} 原样（{exc}）。启动将使用 {cfg.name}。",
+                   f"[!] Left {main.name} unchanged ({exc}). Setup uses {cfg.name}."))
         else:
-            log(tr("[i] config_eldenring.toml 已经有 er-echo 条目，跳过",
-               "[i] config_eldenring.toml already has an er-echo entry; skipped"))
+            if changes:
+                _backup(main, log)
+                _write_text(main, new)
+                result["changes"] += [f"config_eldenring.toml: {c}" for c in changes]
     else:
         log(tr("[!] 没找到 config_eldenring.toml（Mod Engine 2 没装？）",
                "[!] config_eldenring.toml not found (is Mod Engine 2 installed?)"))
 
+    log(tr(f"[i] Setup 启动使用 {cfg.name}。要合装其他 DLL，请用「高级设置 → 添加模组 DLL」。",
+           f"[i] Setup uses {cfg.name}. Add DLLs under Advanced settings."))
     profiles = _configure_profiles(t, save, payload, log, language)
     result["profiles"] = [str(p) for p in profiles]
     result["launch"] = str(plugin / "launch-er-echo.bat")
@@ -1128,6 +1200,11 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
     result: dict = {"kind": KIND_ME2, "loader": "me3", "root": str(game),
                     "plugin": str(plugin), "changes": []}
 
+    # Validate the existing profile before touching an installed DLL or its files.
+    profile = game / ME3_VANILLA_PROFILE
+    old = profile.read_text(encoding="utf-8-sig") if profile.is_file() else ""
+    text = old if old.strip() else _VANILLA_HEADER
+    block = _me3_profile_additions(profile, text, plugin, vanilla=True)
     log(tr(f"[..] 安装到 {plugin}（加载器：me3）",
                f"[..] installing to {plugin} (loader: me3)"))
     _copy_tree(payload / "shared", plugin, log)
@@ -1135,16 +1212,12 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
     result["changes"].append(tr(f"拷贝 payload -> {plugin}",
                                         f"copied payload -> {plugin}"))
 
-    profile = game / ME3_VANILLA_PROFILE
-    if profile.is_file():
-        old = profile.read_text(encoding="utf-8", errors="replace")
-        if "er_echo.dll" not in old:
+    if block:
+        if old:
             _backup(profile, log)
-    _write_text(profile, ME3_VANILLA_PROFILE_TEXT)
-    result["changes"].append(
-            tr(f"写出 {ME3_VANILLA_PROFILE}（[[natives]] + [[package]]）",
-               f"wrote {ME3_VANILLA_PROFILE} ([[natives]] + [[package]])"))
-    log(tr(f"[ok] 写入 {profile}", f"[ok] wrote {profile}"))
+        _write_text(profile, text.rstrip() + "\n" + block)
+        result["changes"].append(f"{profile.name}: ER Echo")
+        log(tr(f"[ok] 已更新 {profile}", f"[ok] updated {profile}"))
 
     # me3 自己会挂 package；不再改 ME2 的 config_eldenring.toml
     profiles = _configure_profiles(t, save, payload, log, language)
@@ -1152,9 +1225,8 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
     result["profiles"] = [str(p) for p in profiles]
     result["me3"] = str(exe) if exe is not None else None
     result["me3_path"] = str(exe) if exe is not None else None
-    result["launch"] = (f"{exe} launch --auto-detect -p .\\{ME3_VANILLA_PROFILE}"
-                        if exe is not None else
-                        f"me3 launch --auto-detect -p .\\{ME3_VANILLA_PROFILE}")
+    result["launch"] = subprocess.list2cmdline(
+        [str(exe or "me3"), "launch", "--online=false", "--auto-detect", "-p", ".\\" + profile.name])
     if exe is None:
         log(tr("[!] 还没找到 me3.exe：装好 me3 后重新点「一键安装」，或把 me3.exe 加到 PATH",
                "[!] me3.exe not found yet: install me3 and click Install again, "
@@ -1164,7 +1236,6 @@ def install_vanilla_me3(t: Target, save: pathlib.Path | None, payload: pathlib.P
 
 # ---------------------------------------------------------------- ME3 / Convergence
 
-_ME3_MARKER = "# --- ER Echo (added by installer) ---\n"
 _CONV_NATIVE = "[[natives]]\npath = './../er-echo/er_echo.dll'\n"
 _CONV_AI = "[[package]]\nid = \"er-echo-command-ai\"\npath = './../er-echo/command-ai'\n"
 _ME3_INSTALL_ENTRY = re.compile(
@@ -1173,23 +1244,49 @@ _ME3_INSTALL_ENTRY = re.compile(
     r"(?:[ \t]*(?:id|path|enabled)[ \t]*=[^\n]*(?:\n|$))+)(?=^[ \t]*(?:#|\[|$)|\Z)")
 
 
-def _conv_profile_additions(profile: pathlib.Path, text: str, plugin: pathlib.Path) -> str:
+def _me3_profile_additions(profile: pathlib.Path, text: str, plugin: pathlib.Path,
+                           *, vanilla: bool = False) -> str:
     config = tomllib.loads(text)
+    package_id = "er-echo" if vanilla else "er-echo-command-ai"
+    package = plugin / ("mod" if vanilla else "command-ai")
     additions = []
-    for section, target, block in (("package", plugin / "command-ai", _CONV_AI),
-                                   ("natives", plugin / "er_echo.dll", _CONV_NATIVE)):
+    for section, target, block in (("package", package, _VANILLA_AI if vanilla else _CONV_AI),
+                                   ("natives", plugin / "er_echo.dll",
+                                    _VANILLA_NATIVE if vanilla else _CONV_NATIVE)):
         entries = config.get(section, [])
-        if any((profile.parent / entry["path"]).resolve() == target.resolve()
-               and entry.get("enabled", True) for entry in entries if "path" in entry):
-            continue
-        if section == "package" and any(e.get("id") == "er-echo-command-ai" for e in entries):
-            raise ValueError(tr(f"{profile} 中 er-echo-command-ai 包定义冲突",
-                                f"Conflicting er-echo-command-ai package in {profile}"))
-        additions.append("\n" + _ME3_MARKER + block)
-    return "".join(additions)
+        if not isinstance(entries, list) or any(not isinstance(e, dict) for e in entries):
+            raise ValueError(f"{profile}: invalid [[{section}]]")
+        matches = [entry for entry in entries if isinstance(entry.get("path"), str)
+                   and (profile.parent / entry["path"]).resolve() == target.resolve()]
+        other = [e for e in entries if e not in matches]
+        if section == "package":
+            conflict = any(e.get("id") == package_id for e in other)
+        else:
+            conflict = any(e.get("enabled", True) and
+                           pathlib.PureWindowsPath(str(e.get("path"))).name.lower() == "er_echo.dll"
+                           for e in other)
+        if conflict or len(matches) > 1 or (matches and not matches[0].get("enabled", True)):
+            raise ValueError(tr(f"{profile} 中的 {target.name} 已禁用、重复或路径冲突，请检查后重试。",
+                                f"Check {profile} for a disabled, duplicate or conflicting {target.name}."))
+        if not matches:
+            additions.append("\n" + _ME3_MARKER + block)
+    block = "".join(additions)
+    if block:
+        tomllib.loads(text + block)
+    return block
 
 
-def _remove_conv_profile_entries(profile: pathlib.Path, text: str, plugin: pathlib.Path) -> str:
+def _conv_profile_additions(profile: pathlib.Path, text: str, plugin: pathlib.Path) -> str:
+    return _me3_profile_additions(profile, text, plugin)
+
+
+def _remove_me3_entries(profile: pathlib.Path, text: str, plugin: pathlib.Path,
+                        *, vanilla: bool = False) -> str:
+    if vanilla:
+        # Up to 0.4.0 only the native in this exact stock pair was marked.
+        pair = _VANILLA_AI + "\n" + _OLD_VANILLA_MARKER + _VANILLA_NATIVE
+        text = text.replace(pair, "", 1)
+
     def remove(match: re.Match) -> str:
         section = match["section"]
         try:
@@ -1202,8 +1299,8 @@ def _remove_conv_profile_entries(profile: pathlib.Path, text: str, plugin: pathl
         installed_path = (profile.parent / path).resolve()
         if section == "natives" and installed_path == (plugin / "er_echo.dll").resolve():
             return ""
-        if (section == "package" and entry.get("id") == "er-echo-command-ai"
-                and installed_path == (plugin / "command-ai").resolve()):
+        if (section == "package" and entry.get("id") == ("er-echo" if vanilla else "er-echo-command-ai")
+                and installed_path == (plugin / ("mod" if vanilla else "command-ai")).resolve()):
             return ""
         return match[0]
 
@@ -1244,7 +1341,7 @@ def install_me3(t: Target, save: pathlib.Path | None, payload: pathlib.Path, log
         if not block:
             continue
         _backup(prof, log)
-        prof.write_text(text.rstrip() + "\n" + block, encoding="utf-8", newline="\r\n")
+        _write_text(prof, text.rstrip() + "\n" + block)
         result["changes"].append(f"{prof.name}: ER Echo")
         log(tr(f"[ok] 已改 {prof}", f"[ok] patched {prof}"))
 
@@ -1540,6 +1637,12 @@ class LaunchPlan:
     loader: str = ""                       # 缺哪个加载器：me2 / me3
 
     @property
+    def loader_config(self) -> pathlib.Path | None:
+        if self.method == "me2-bat" and self.cwd:
+            return self.cwd / "config-er-echo.toml"
+        return self.script if self.method in ("me3", "me3-vanilla") else None
+
+    @property
     def display_command(self) -> str:
         return subprocess.list2cmdline([str(c) for c in self.command])
 
@@ -1554,7 +1657,7 @@ class LaunchPlan:
         except ValueError:
             rel = self.script.as_posix()
         if self.method in ("me3", "me3-vanilla"):
-            return f"me3.exe launch --auto-detect -p {rel}"
+            return f"me3.exe launch --online=false --auto-detect -p {rel}"
         return rel
 
 
@@ -1619,6 +1722,12 @@ def _me2_launch_plan(t: Target, admin: bool) -> LaunchPlan:
                           tr("缺少 config-er-echo.toml（重新点「一键安装」）",
                              "config-er-echo.toml is missing (click Install again)"),
                           code="install-missing")
+    try:
+        cfg = (root / "config-er-echo.toml").read_text(encoding="utf-8-sig")
+        if _patch_config_eldenring(cfg, root)[1]:
+            raise ValueError(tr("缺少 ER Echo 的 DLL 或资源目录", "Missing the Echo DLL or assets"))
+    except (OSError, ValueError) as exc:
+        return LaunchPlan(t.kind, False, f"config-er-echo.toml · {exc}", code="invalid-config")
 
     notes: list[str] = []
     name = "launch-er-echo-admin.bat" if admin else "launch-er-echo.bat"
@@ -1632,6 +1741,7 @@ def _me2_launch_plan(t: Target, admin: bool) -> LaunchPlan:
                           tr(f"缺少启动脚本 {bat}（重新点「一键安装」）",
                              f"launcher script {bat} is missing (click Install again)"),
                           code="install-missing")
+    notes.append(tr("加载配置 config-er-echo.toml", "Loading config-er-echo.toml"))
     return LaunchPlan(t.kind, True, method="me2-bat",
                       command=["cmd.exe", "/c", str(bat)], cwd=root,
                       script=bat, admin=admin, notes=notes)
@@ -1660,16 +1770,11 @@ def _me3_vanilla_launch_plan(t: Target, admin: bool,
                              f"{ME3_VANILLA_PROFILE} was not generated (pick me3 and click Install again)"),
                           code="install-missing")
     try:
-        text = profile.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        return LaunchPlan(t.kind, False,
-                          tr(f"读不了 {profile.name}：{exc}",
-                             f"cannot read {profile.name}: {exc}"), code="install-missing")
-    if "er_echo.dll" not in text:
-        return LaunchPlan(t.kind, False,
-                          tr(f"{profile.name} 里没有 er_echo.dll 条目（重新点「一键安装」）",
-                             f"{profile.name} has no er_echo.dll entry (click Install again)"),
-                          code="install-missing")
+        text = profile.read_text(encoding="utf-8-sig")
+        if _me3_profile_additions(profile, text, plugin, vanilla=True):
+            raise ValueError(tr("缺少 ER Echo 的 DLL 或资源目录", "Missing the Echo DLL or assets"))
+    except (OSError, ValueError) as exc:
+        return LaunchPlan(t.kind, False, f"{profile.name} · {exc}", code="invalid-config")
 
     exe = find_me3_exe(root, explicit=me3_path or marker.get("me3_path"))
     if exe is None:
@@ -1678,7 +1783,7 @@ def _me3_vanilla_launch_plan(t: Target, admin: bool,
                              "me3.exe not found (install me3, or pick me3.exe on the Setup tab)"),
                           code="loader-missing", loader="me3")
     return LaunchPlan(t.kind, True, method="me3-vanilla",
-                      command=[str(exe), "launch", "--auto-detect", "-p",
+                      command=[str(exe), "launch", "--online=false", "--auto-detect", "-p",
                                ".\\" + ME3_VANILLA_PROFILE],
                       cwd=root, script=profile, admin=admin, loader="me3",
                       notes=[f"me3: {exe}"])
@@ -1732,9 +1837,12 @@ def _me3_launch_plan(t: Target, admin: bool,
             text = cand.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        if "er_echo.dll" in text:
-            chosen = cand
-            break
+        try:
+            if not _conv_profile_additions(cand, text.lstrip("\ufeff"), t.plugin_dir):
+                chosen = cand
+                break
+        except ValueError as exc:
+            notes.append(f"{cand.name} · {exc}")
     if chosen is None:
         return LaunchPlan(t.kind, False,
                           tr(f"{profile.name} 等 me3 配置里没有 er_echo.dll 条目（重新点「一键安装」）",
@@ -1750,7 +1858,7 @@ def _me3_launch_plan(t: Target, admin: bool,
     # me3 的 -p 相对它的 CWD（Convergence 根目录），照抄 Start_Convergence.bat 的写法
     rel = profile.relative_to(conv).as_posix().replace("/", "\\")
     return LaunchPlan(t.kind, True, method="me3",
-                      command=[str(exe), "launch", "--auto-detect", "-p", ".\\" + rel],
+                      command=[str(exe), "launch", "--online=false", "--auto-detect", "-p", ".\\" + rel],
                       cwd=conv, script=profile, admin=admin, seamless=seamless, notes=notes)
 
 
@@ -1797,6 +1905,106 @@ def find_installed_targets() -> list[Target]:
     return out
 
 
+def add_mod_dll(plan: LaunchPlan, dll: pathlib.Path, log=print) -> bool:
+    """Register one explicitly selected local DLL in the profile used by Launch."""
+    config = plan.loader_config
+    if not plan.ok or config is None:
+        raise ValueError(plan.reason or tr("请先配置游戏。", "Set up the game first."))
+    dll = dll.resolve(strict=True)
+    if dll.suffix.lower() != ".dll" or not dll.is_file() or dll.name.lower() == "er_echo.dll":
+        raise ValueError(tr("请选择其他模组的 DLL 文件。", "Select a different mod's DLL."))
+    text = config.read_text(encoding="utf-8-sig")
+    data = tomllib.loads(text)
+    me2 = plan.method == "me2-bat"
+    entries = ([{"path": path} for path in _me2_entries(data)[0]]
+               if me2 else data.get("natives"))
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise ValueError(f"{config}: invalid [[natives]]")
+    found = False
+    for entry in entries:
+        path = entry.get("path")
+        if not isinstance(path, str):
+            continue
+        installed = (config.parent / path.replace("\\", "/")).resolve()
+        if installed == dll:
+            if not entry.get("enabled", True):
+                raise ValueError(tr(f"{dll.name} 在 {config.name} 中已被禁用。",
+                                    f"{dll.name} is disabled in {config.name}."))
+            if found:
+                raise ValueError(tr(f"{config.name} 已重复引用 {dll.name}。",
+                                    f"{config.name} contains multiple entries for {dll.name}."))
+            found = True
+            continue
+        if installed.name.casefold() == dll.name.casefold() and entry.get("enabled", True):
+            raise ValueError(tr(f"{config.name} 已引用另一份同名 DLL，路径为 {installed}",
+                                f"{config.name} already references a different copy at {installed}"))
+    if found:
+        return False
+    path = json.dumps(_rel(dll, config.parent), ensure_ascii=False)
+    if me2:
+        new = _me2_prepend(text, "modengine", "external_dlls", path)
+    else:
+        new = text.rstrip() + f"\n\n[[natives]]\npath = {path}\n"
+    tomllib.loads(new)
+    _backup(config, log)
+    _write_text(config, new)
+    return True
+
+
+def _loader_environment(bundle: pathlib.Path, env: dict[str, str]) -> dict[str, str]:
+    """Remove only the paths provided by the frozen Setup runtime."""
+    result = env.copy()
+    for name in ("PATH", "QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH",
+                 "QML2_IMPORT_PATH", "QML_IMPORT_PATH"):
+        if name not in env:
+            continue
+        entries = env[name].split(os.pathsep)
+        keep = [p for p in entries if not pathlib.Path(p.strip('"')).is_relative_to(bundle)]
+        if keep:
+            result[name] = os.pathsep.join(keep)
+        else:
+            result.pop(name, None)
+    return result
+
+
+@contextmanager
+def _loader_runtime(elevated: bool):
+    # On Windows PyInstaller's SetDllDirectory and Qt paths reach external
+    # children. Restore Setup's own runtime immediately after spawning.
+    bundle = getattr(sys, "_MEIPASS", None)
+    if os.name != "nt" or not bundle:
+        yield None
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetDllDirectoryW.argtypes = [wintypes.DWORD, wintypes.LPWSTR]
+    kernel.GetDllDirectoryW.restype = wintypes.DWORD
+    kernel.SetDllDirectoryW.argtypes = [wintypes.LPCWSTR]
+    kernel.SetDllDirectoryW.restype = wintypes.BOOL
+    previous = ctypes.create_unicode_buffer(32768)
+    if kernel.GetDllDirectoryW(len(previous), previous) >= len(previous):
+        raise OSError("DLL directory path too long")
+    env = _loader_environment(pathlib.Path(bundle), dict(os.environ))
+    # ShellExecuteW has no env parameter. Limit the temporary changes to
+    # variables that actually contain a bundled path.
+    changed = {k: v for k, v in os.environ.items() if elevated and v != env.get(k)}
+    if not kernel.SetDllDirectoryW(None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        for key in changed:
+            if key in env:
+                os.environ[key] = env[key]
+            else:
+                os.environ.pop(key, None)
+        yield env
+    finally:
+        os.environ.update(changed)
+        if not kernel.SetDllDirectoryW(previous.value or None):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 def _run_detached(plan: LaunchPlan, log=print) -> None:
     cmd = [str(c) for c in plan.command]
     cwd = str(plan.cwd) if plan.cwd is not None else None
@@ -1806,7 +2014,8 @@ def _run_detached(plan: LaunchPlan, log=print) -> None:
 
         file = cmd[0]
         params = subprocess.list2cmdline(cmd[1:]) or None
-        rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", file, params, cwd, 1))
+        with _loader_runtime(elevated=True):
+            rc = int(ctypes.windll.shell32.ShellExecuteW(None, "runas", file, params, cwd, 1))
         if rc == 1223:                       # ERROR_CANCELLED：UAC 被点了「否」
             raise SystemExit(tr("已取消管理员权限请求，游戏没有启动",
                         "administrator request cancelled; the game was not started"))
@@ -1817,7 +2026,8 @@ def _run_detached(plan: LaunchPlan, log=print) -> None:
                "[i] requested administrator rights (the game starts after UAC is accepted)"))
         return
     flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if os.name == "nt" else 0
-    subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True)
+    with _loader_runtime(elevated=False) as env:
+        subprocess.Popen(cmd, cwd=cwd, creationflags=flags, close_fds=True, env=env)
 
 
 def launch(path: str | pathlib.Path, admin: bool = False, dry_run: bool = False,
@@ -1956,29 +2166,56 @@ def uninstall(path: str, log=print) -> dict:
     if t.kind == KIND_ME2:
         main = t.root / "config_eldenring.toml"
         bak = _latest_backup(main)
-        if bak is not None:
-            shutil.copy2(bak, main)
-            res["restored"].append(f"{main} <- {bak.name}")
+        if bak is not None and main.is_file():
+            # A player may have added another mod since installing Echo. Only
+            # copy the backup over an unchanged file, otherwise edit in place.
+            current = main.read_text(encoding="utf-8-sig")
+            try:
+                original = bak.read_text(encoding="utf-8-sig")
+                installed, _ = _patch_config_eldenring(original, t.root)
+                if installed == current:
+                    shutil.copy2(bak, main)
+                    res["restored"].append(f"{main} <- {bak.name}")
+                else:
+                    cleaned = _remove_me2_entries(current)
+                    if cleaned != current:
+                        _write_text(main, cleaned)
+                        res["restored"].append(str(main))
+            except ValueError as exc:
+                log(tr(f"[!] 保留 {main.name}，请检查 ER Echo 条目（{exc}）。",
+                       f"[!] Kept {main.name}. Check ER Echo entries ({exc})."))
         cfg = t.root / "config-er-echo.toml"
         if cfg.is_file():
-            cfg.unlink()
-            res["removed"].append(str(cfg))
-        # 原版 + me3 时安装器生成的 profile 也一起清掉（只删我们写的那份）
+            text = cfg.read_text(encoding="utf-8-sig")
+            try:
+                if text.strip() == ME2_CONFIG.strip():
+                    cfg.unlink()
+                    res["removed"].append(str(cfg))
+                else:
+                    cleaned = _remove_me2_entries(text)
+                    if cleaned != text:
+                        _write_text(cfg, cleaned)
+                        res["restored"].append(str(cfg))
+            except ValueError as exc:
+                log(tr(f"[!] 保留 {cfg.name}（{exc}）。", f"[!] Kept {cfg.name} ({exc})."))
         profile = t.root / ME3_VANILLA_PROFILE
         if profile.is_file():
-            try:
-                text = profile.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                text = ""
-            if "er_echo.dll" in text:
+            text = profile.read_text(encoding="utf-8-sig")
+            if text.strip() in (ME3_VANILLA_PROFILE_TEXT.strip(), _OLD_VANILLA_PROFILE.strip()):
                 profile.unlink()
                 res["removed"].append(str(profile))
+            else:
+                cleaned = _remove_me3_entries(profile, text, t.plugin_dir, vanilla=True)
+                if cleaned != text:
+                    tomllib.loads(cleaned)
+                    _write_text(profile, cleaned.rstrip() + "\n")
+                    res["restored"].append(str(profile))
     else:
         for prof in me3_profiles(t.root):
             # A 0.2 upgrade backup already contains the 0.1 DLL reference.
             # Remove the installer-owned entries from the current profile so later edits survive.
             text = prof.read_text(encoding="utf-8-sig")
-            cleaned = _remove_conv_profile_entries(prof, text, t.plugin_dir)
+            cleaned = _remove_me3_entries(prof, text, t.plugin_dir)
             if cleaned != text:
                 _write_text(prof, cleaned.rstrip() + "\n")
                 res["restored"].append(str(prof))

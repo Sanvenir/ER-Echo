@@ -22,17 +22,45 @@ fn death_finished(elapsed: Duration, clip: Option<(i32, f32, f32)>) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SpawnHealth {
+    hp: i32,
+    until: u64,
+    initialized: bool,
+}
+
+impl SpawnHealth {
+    fn apply(&mut self, current: i32, maximum: i32) -> i32 {
+        if current <= 0 || maximum <= 0 {
+            return current;
+        }
+        // Before equipment loads the temporary body can have a smaller pool.
+        // Restore once the target fits, then only prevent spawn-time refills.
+        if !self.initialized && maximum >= self.hp {
+            self.initialized = true;
+            return self.hp;
+        }
+        current.min(self.hp)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Member {
     living: Option<FieldInsHandle>,
     died: Option<Instant>,
+    rescue_hp: Option<i32>,
+    spawn_cap: Option<SpawnHealth>,
     attempted: Option<Instant>,
 }
 
 impl Member {
+    fn pending(&self) -> bool {
+        self.died.is_some() || self.rescue_hp.is_some()
+    }
+
     fn ready(&self, now: Instant, immediate: bool) -> bool {
-        self.died
-            .is_some_and(|death| immediate || now.duration_since(death) >= Duration::from_secs(60))
+        (self.rescue_hp.is_some() || self.died
+            .is_some_and(|death| immediate || now.duration_since(death) >= Duration::from_secs(60)))
             && self
                 .attempted
                 .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(5))
@@ -63,6 +91,8 @@ static STATE: Mutex<State> = Mutex::new(State {
     members: [Member {
         living: None,
         died: None,
+        rescue_hp: None,
+        spawn_cap: None,
         attempted: None,
     }; roster::MAX_SLOTS],
     restore_chain: false,
@@ -77,7 +107,7 @@ pub(super) fn pending() -> bool {
         .unwrap_or_else(|e| e.into_inner())
         .members
         .iter()
-        .any(|m| m.died.is_some())
+        .any(Member::pending)
 }
 
 pub(super) fn recovering_slots() -> [bool; roster::MAX_SLOTS] {
@@ -85,7 +115,12 @@ pub(super) fn recovering_slots() -> [bool; roster::MAX_SLOTS] {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .members
-        .map(|member| member.died.is_some())
+        .map(|member| member.pending())
+}
+
+pub(super) fn rescue_pending() -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner())
+        .members.iter().any(|member| member.rescue_hp.is_some())
 }
 
 pub(super) fn held_slot(actor: FieldInsHandle) -> Option<usize> {
@@ -169,6 +204,7 @@ impl State {
 }
 
 pub(super) fn tick(frame: u64) {
+    let candidate = companion_command::rescue_candidate(frame);
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
     if crate::world_busy() {
         state.members = Default::default();
@@ -222,6 +258,7 @@ pub(super) fn tick(frame: u64) {
     };
     let mut occupied = [false; roster::MAX_SLOTS];
     let mut bodies = Vec::new();
+    let mut rescue = None;
     for group in manager.groups.iter().flat_map(|pair| pair.second.iter()) {
         let Some(slot) = rows[..count]
             .iter()
@@ -241,11 +278,39 @@ pub(super) fn tick(frame: u64) {
             continue;
         }
         let member = &mut state.members[slot];
+        if member.rescue_hp.is_some() && member.living == Some(chr.field_ins_handle) {
+            // Wait for the retiring group to leave the manager. Its fade
+            // must not start a death timer or cancel the replacement.
+            continue;
+        }
         if companion_command::living(chr) {
+            // The native mimic initializes its pools again after registration.
+            // Limit HP only for this new handle during the first second.
+            let mut cap = member.spawn_cap.filter(|cap| {
+                member.living == Some(chr.field_ins_handle) && frame < cap.until
+            });
+            if let Some(hp) = member.rescue_hp {
+                cap = Some(SpawnHealth { hp, until: frame + 60, initialized: false });
+                log::info!("follow: restored slot={} actor={} hp={hp}", slot + 1, chr.field_ins_handle);
+            }
+            if let Some(health) = &mut cap {
+                if let Some(data) = unsafe { chr.modules.as_ref().data.as_ptr().as_mut() } {
+                    data.hp = health.apply(data.hp, data.max_hp);
+                }
+            }
             *member = Member {
                 living: Some(chr.field_ins_handle),
+                spawn_cap: cap,
                 ..Member::default()
             };
+            if candidate == member.living && companion_command::grounded(chr)
+                && !chr.debug_flags.disabled_movement() && !chr.debug_flags.character_disabled()
+                && !(group.disappear_requested && group.disappear_delay_sec <= 0.0)
+            {
+                if let Some(data) = unsafe { chr.modules.as_ref().data.as_ptr().as_ref() } {
+                    rescue = Some((slot, group.chr_ins, data.hp));
+                }
+            }
         } else if member.living == Some(chr.field_ins_handle)
             && unsafe { chr.modules.as_ref().data.as_ptr().as_ref() }.is_some_and(|d| d.hp <= 0)
         {
@@ -273,8 +338,26 @@ pub(super) fn tick(frame: u64) {
     {
         return;
     }
+    // Serialize replacements. Never dismiss a second stranded actor while
+    // waiting for the first one to appear, or replace the rest of the squad.
+    if let Some((slot, ptr, hp)) = rescue {
+        if !state.members.iter().any(|m| m.rescue_hp.is_some())
+            && !crate::movement::menu_open() && !crate::clone_profiles().is_empty()
+        {
+            if let Some(group) = spirit::manager_mut(world)
+                .and_then(|mgr| mgr.groups.find_mut(&0))
+                .and_then(|groups| groups.iter_mut().find(|g| g.chr_ins == ptr))
+            {
+                state.members[slot].rescue_hp = Some(hp);
+                spirit::request_group_dismissal(group, "follow_recovery");
+                log::info!("follow: replacing stalled slot={} hp={hp}", slot + 1);
+                return;
+            }
+        }
+    }
     if let Some(slot) = (0..count).find(|&i| !occupied[i] && state.members[i].ready(now, immediate))
     {
+        let reason = if state.members[slot].rescue_hp.is_some() { "follow" } else { "death" };
         state.members[slot].attempted = Some(now);
         if unsafe { spirit::sync_trigger_chain(world, trigger, &rows[slot..=slot], 1) } {
             if !state.hold_survivors(world, &rows) {
@@ -283,9 +366,13 @@ pub(super) fn tick(frame: u64) {
             }
             state.restore_chain = true;
             state.requested_at = frame;
-            match crate::submit_summon(world) {
-                Ok(()) => log::info!("death recovery: frame={frame} requested slot={}", slot + 1),
-                Err(err) => log::warn!("death recovery: request failed: {err}"),
+            // Spawn setup reads BUDDY_ROWS again. Finish bookkeeping and release
+            // both guards before calling back into the shared summon path.
+            drop(rows);
+            drop(state);
+            match crate::submit_summon(world, &crate::clone_profiles()) {
+                Ok(()) => log::info!("{reason} recovery: frame={frame} requested slot={}", slot + 1),
+                Err(err) => log::warn!("{reason} recovery: request failed: {err}"),
             }
         }
     }
@@ -305,6 +392,27 @@ mod tests {
         assert!(!done(8, (17160, 8.0, 10.0)));
         assert!(done(30, (17002, 1.0, 6.67)));
         assert!(death_finished(Duration::from_secs(7), None));
+    }
+
+    #[test]
+    fn rescue_waits_for_equipped_pool_and_does_not_undo_damage() {
+        let mut cap = SpawnHealth { hp: 663, until: 60, initialized: false };
+        assert_eq!(cap.apply(522, 522), 522);
+        assert_eq!(cap.apply(522, 870), 663);
+        assert_eq!(cap.apply(870, 870), 663);
+        assert_eq!(cap.apply(410, 870), 410);
+        assert_eq!(cap.apply(0, 870), 0);
+    }
+
+    #[test]
+    fn rescue_does_not_wait_for_death_or_bypass_retry_delay() {
+        let now = Instant::now();
+        let mut member = Member { rescue_hp: Some(65), ..Member::default() };
+        assert!(member.pending());
+        assert!(member.ready(now, false));
+        member.attempted = Some(now);
+        assert!(!member.ready(now, true));
+        assert!(member.ready(now + Duration::from_secs(5), false));
     }
 
     #[test]

@@ -119,6 +119,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

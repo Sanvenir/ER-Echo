@@ -42,6 +42,10 @@ function ai:GetDist(target)
     if target == TARGET_HOSTPLAYER then return self.hostDistance or 2 end
     return self.enemyDistance or 10
 end
+function ai:GetDistY(target)
+    assert(target == TARGET_HOSTPLAYER)
+    return self.hostHeight or 0
+end
 function ai:GetDistAtoB(a, b)
     assert(a == TARGET_HOSTPLAYER and b == TARGET_ENE_0)
     return self.enemyFromHost or 6
@@ -150,6 +154,32 @@ ai.idle, ai.hostDistance=false, 12
 erEcho96720_Logic(ai)
 assert(not pulse() and ai.goal == "native") -- stationary combatant
 ai.signal=nil
+-- A crowded outer ring can rejoin combat without pressing into the host.
+ai.idle, ai.flags[6718], ai.hostDistance=true, true, 23
+assert(regroup(ai, 0) and ai.target == 3)
+ai.hostDistance=4.6
+assert(regroup(ai, 0))
+ai.hostDistance=3.87
+assert(not regroup(ai, 0))
+ai.flags[6719], ai.hostDistance=true, 8
+assert(regroup(ai, 0) and ai.target == 3.5)
+ai.hostDistance, ai.hostHeight=4.86, 4
+assert(regroup(ai, 0) and ai.target == 2.5)
+ai.idle, ai.hostHeight=false, 0
+erEcho96720_Logic(ai)
+assert(ai.goal == "native" and ai.numbers.EchoRegroup == 0)
+ai.hostDistance=12
+assert(not regroup(ai, 0)) -- in combat, below the normal 22 m leash
+ai.signal=15452
+assert(not pulse()) -- no warp for a stationary combatant in a large party
+ai.signal, ai.flags[6734]=nil, true
+erEcho96720_Logic(ai)
+assert(ai.goal == GOAL_COMMON_ApproachTarget and ai.target == 3)
+ai.hostDistance=2.9
+erEcho96720_Logic(ai)
+assert(ai.goal == GOAL_COMMON_Wait)
+ai.flags[6734], ai.flags[6718], ai.flags[6719]=false, false, false
+erEcho96720_Logic(ai)
 ai.idle, ai.enemyDistance, ai.enemyFromHost=false, nil, nil
 ai.hostDistance, ai.visible=2, false
 assert(not regroup(ai, 0))

@@ -119,7 +119,8 @@ impl Profile {
 
     pub(crate) fn load_disk(path: &str) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("read {path}: {e}"))?;
-        let profile: Profile = serde_json::from_str(&text).map_err(|e| format!("parse: {e}"))?;
+        let profile: Profile = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("parse: {e}"))?;
         profile.validate()?;
         Ok(profile)
     }

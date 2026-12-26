@@ -1,30 +1,48 @@
 # 艾尔登回响 · 安装与排查
 
-> **最省事的装法**：运行发布包里的 `ER-Echo-Setup.exe` → 「安装 / 配置」页 →
-> 游戏路径填 `...\ELDEN RING\Game`（原版）或 `...\Convergence3\ConvergenceER`（Convergence）→
-> 一键安装。它会拷文件、导出你自己的角色、写好 `profiles=`、改配置（全部带备份），
-> 卸载也在同一个页面。下面的内容留着解释原理和手动排查。
-> Convergence / me3 的适配见 [CONVERGENCE.md](CONVERGENCE.md)。
->
-> 装完同一页就能**一键启动**：原版（ME2）走 `mods\ER-Echo\launch-er-echo*.bat`，
-> Convergence（me3）走 `me3\Windows\me3.exe launch -p .\me3\convergence*.me3`
-> （有 SeamlessCoop 就自动用无缝配置）。原版启动后约 10 秒闪退时，勾上
-> 「以管理员身份启动」再点。安装完成的弹窗也会问「现在启动游戏？」。
->
-> **更新已安装的版本**：关掉游戏，重新运行同一个 `ER-Echo-Setup.exe`，选同一个游戏路径 → 安装。
-> 它会用安装器 payload 里的新 `er_echo.dll` 覆盖 `mods\ER-Echo\er_echo.dll`，并重新导出存档角色、
-> 重写 `er_echo.ini` 的 `profiles=`（其它配置行保留）。如果队友已经被自动升级写进
-> `profiles\slot*.json`，**先备份这些档案**再更新，因为重新导出会用存档里的等级覆盖同名文件。
-> 只想换 DLL 的话，也可以直接把新 `er_echo.dll` 覆盖到 `mods\ER-Echo\er_echo.dll`（不用安装器）。
->
-> **安装器设置会记住**：GUI 默认英文；界面语言、游戏路径、存档、导出目录、`er_echo.ini` 路径、
-> **游戏内菜单语言**和上次页签都存在 Windows 用户配置（`QSettings`，注册表
-> `HKCU\Software\ER-Echo\ProfileExport`），下次打开沿用。
-> 以前在旧版里手动切过中文的，升级后第一次会按新默认英文启动（旧版没有 `lang_explicit` 标记，
-> 无法区分「手动选的」和「当年的系统默认」）；在新版里再选一次中文就会带标记记住。
-> 安装器新生成的 `er_echo.ini` 里 `[i18n] language=game`（跟随游戏文本语言）；
-> 想固定中文/英文，就在「安装 / 配置」页的**「游戏内菜单语言」**下拉框里选，改完立刻写入
-> `er_echo.ini`（先备份），重启游戏生效。详见 [i18n.md](i18n.md)。
+## 安装或更新
+
+只在离线单人模式使用。先备份存档，退出游戏，从通知区域退出旧版 Setup，再将新版 Setup ZIP **完整解压到可写目录**，保留 `_internal`。运行 `ER-Echo-Setup.exe`，选原版的 `ELDEN RING\Game` 或法魂的 `Convergence3\ConvergenceER`，点击「一键配置」和「启动游戏」。原版支持 ME2 或 me3，法魂使用自带的 me3。详见 [法魂说明](CONVERGENCE.md)。
+
+已经用 Setup 安装过的玩家可选相同目录重新配置，保留现有队友档案。旧档案缺少角色或武器时，到「队友档案」选「新建并扫描存档」，核对后再使用新档案。「仅刷新外观」保留已有等级和装备。菜单语言默认跟随游戏，可在「高级设置」修改。
+
+## 设置队伍人数和血条
+
+原版和法魂版都支持 **最多 10 名队友**，不含玩家。新队伍默认 3 人，候选不足 3 人时按实际人数出战。升级后沿用已保存的人数和名单。手动更新时，请同时替换同一版本的 `er_echo.dll` 和 `script\096720_logic.luabnd.dcx`，让大队召回和跟随使用一致的距离。
+
+1. 打开「赐福 → 战友 → 队伍人数」。每点一次加 1 人，10 人后回到 0 人，0 表示不召唤。
+2. 进入「出战名单」，点击 1–10 号位切换角色。人数超过候选数时，新增号位会按顺序重复使用已有角色。
+3. 返回「战友」，点「立即重新召唤」。1–3 人沿用原生血条和站位，4–6 人按单圈、7–10 人按内外两圈安排出生位置，实际落点会随地形调整。
+
+4–10 人的队伍条通过独立窗口显示在画面左侧。建议使用**无边框窗口**。若看不到血条，请先退出赐福和置物包，切回游戏前台。详见[使用指南](usage.md)。
+
+## 赐福显示「战友（0/10）」
+
+分母 10 表示队友上限。点进「战友」，先看第一项显示什么。
+
+| 看到的情况 | 操作 |
+|---|---|
+| 队伍人数 0/10 | 候选已读入。点击「队伍人数」选择 1 至 10 人，再点「立即重新召唤」。 |
+| 提示勾选游戏候选 | 在 Setup「队友档案」选当前档案，至少勾选一个「游戏候选」。若列表为空，先「新建并扫描存档」。切换档案时点「使用此档案」，回赐福「立即重新召唤」。 |
+| 提示使用手动版导入 | 打开完整的 Setup，选游戏目录，直接到「手动版导入」，无需再次安装或装 Python。指定存档，点「读取存档」，选角色并「导出选中」，确认写入实际加载的 DLL 旁的 `er_echo.ini`，重新进入游戏。 |
+
+手动版导入会备份 ini，用本次导出名单替换原来的个人候选，保留已配置的内置角色。重复导出会另存新文件，旧档案的成长数据仍在原文件里。也可直接在 `[clone]` 下填写 `profiles=profiles/builtin_sanvenir.json` 测试内置队友。相对路径先从 ini 所在目录查找，再尝试游戏工作目录。
+
+## 和其他 DLL 一起启动
+
+退出游戏。按其他模组的说明放好可信的 DLL 和配套资源，放在 ER Echo 插件目录之外。用 Setup 配置好游戏后，打开「高级设置 → 添加模组 DLL…」，选择文件（例如光荣商人的 `ermerchant.dll`），确认弹窗中的配置文件。Setup 会先备份，只加入所选 DLL 的路径。下次从 Setup 启动即可。
+
+| 从 Setup 启动的版本 | 实际读取的配置 |
+|---|---|
+| 原版 ME2 | `Game\config-er-echo.toml` |
+| 原版 me3 | `Game\er-echo.me3` |
+| 法魂 | `ConvergenceER\me3\` 下本次选用的 `convergence*.me3` |
+
+切换加载器或启动配置后请重新检查。手动用 ME2 时，合并到启动脚本实际指定的 `external_dlls` 和 `mods` 数组中，保留原有条目，避免同时加载两份 ER Echo。**只加 DLL 会漏掉随行 AI 和赐福菜单资源**，详见下方第 2、3 步。其他模组若替换了相同脚本、赐福菜单或骨灰载体，可能仍会冲突。添加 DLL 不会自动合并这些资源。
+
+## 启动后没有声音
+
+先让游戏进入前台并完成读档。在 Windows 音量合成器里检查 `eldenring.exe` 的静音状态、音量和输出设备。若只有从 Setup 启动才无声，先从托盘退出旧版 Setup，再用完整解压的新版启动。仍有问题时，请记录游戏版本、加载器、使用的配置和直接用相同加载器启动时是否有声。
 
 > **路径约定（2026-11-21 起）**：源码已搬到 `D:\Projects\ER-Echo\`，**不再放在游戏目录里**。
 > 下文例子里的 `er-echo\tools\...`、`er-echo\bridge\...` 都指**仓库根目录**
@@ -37,10 +55,6 @@
 > `mods\ER-Echo\tools\doctor.ps1`，`er-echo\docs\` → `mods\ER-Echo\docs\`）。
 > 手动包（解压到游戏根目录）则保持 `er-echo\...` 不变。
 
-> 结论先说：**能生效，但不是「拷过去就能跑」**。它有三道硬门槛——**游戏版本**、
-> **加载器配置**、**目录写权限**；再加一个软门槛：**角色档案要自己导出**。
-> 本文按「另一台干净机器」写一遍，最后给症状对照表。
-
 ---
 
 ## 0. 一句话兼容性
@@ -50,8 +64,8 @@
 | 游戏版本 | **1.17.2**：`eldenring.exe` 产品版本 `2.7.2.0`（全球版）或 `2.7.2.1`（日版） | 不加载或闪退（RVA/AOB 全部错位） |
 | 系统 | Windows 10/11 x64 | 根本加载不了（DLL 是 x64） |
 | 运行库 | **不需要** VC++ / .NET / Python | —（DLL 只依赖系统 DLL） |
-| 加载器 | ModEngine2 2.x（实测 2.1.0）+ 正确的 `config_eldenring.toml` | DLL 不被注入，游戏里毫无反应 |
-| 网络 | 离线；**必须**用 `launchmod_eldenring.bat` 启动（绕开 EAC） | 带 mod 上线 = 隔离 / soft-ban |
+| 加载器 | 原版用 ME2 或 me3，法魂用自带 me3，确认加载的配置同时包含 DLL 和脚本 | 缺少队友、菜单或随行 AI |
+| 网络 | 离线单人，从 Setup 或手动包的离线启动器启动 | 带模组上线有封禁风险 |
 | 存档 | 不改 `.sl2`：注入只发生在内存 | 但仍建议先备份 |
 | 其他 mod | 不要和改 `m00_00_00_00.talkesdbnd.dcx` 或大改 param 的 mod 混用 | 菜单冲突 / 参数行语义不对 |
 
@@ -60,8 +74,7 @@
 * `mod/vendor/fromsoftware-rs-main/crates/eldenring/src/rva.rs` 里只注册了两个版本：
   `(LANG_ID_EN, "2.7.2.0")` 和 `(LANG_ID_JP, "2.7.2.1")`，其他版本 `rva::get()` 直接 panic；
 * `mod/src/ui.rs`、`ezstate.rs` 的 AOB 注释标注「1.17.2 实测」，是逐字节匹配的；
-* `er_echo.dll` 的导入表只有 `kernel32 / msvcrt / ntdll / oleaut32 / user32 / ws2_32 /
-  bcryptprimitives / api-ms-win-core-synch-l1-2-0`，没有一个第三方运行库；
+* `er_echo.dll` 使用 Windows 系统库，队伍条所需的 `user32` 和 `gdi32` 随系统提供，无需另装运行库。
 * 版本不对时启动路径有 `catch_unwind` 兜底：实测（脱离游戏单独 `LoadLibrary`）
   会写一条 `wait_for_instance panicked（exe 名/版本不匹配）` 然后空转，不会把宿主带崩——
   但仍不要指望它在错版本上能用；
@@ -114,6 +127,7 @@ launchmod_eldenring_admin.bat    ← 发布包新增，自提权
 er_echo.dll                         ← 注入的游戏内逻辑
 er_echo.ini                         ← 配置（profiles / 菜单语言）
 er_echo_i18n.example.ini            ← 多语言覆盖模板（可选，复制成 er_echo_i18n.ini 才生效）
+mod\script\096720_logic.luabnd.dcx   ← 随行 AI 脚本
 mod\script\talk\m00_00_00_00.talkesdbnd.dcx   ← 赐福菜单必需（见下）
 profiles\builtin_sanvenir.json      ← 内置角色 Sanvenir（彩蛋 / 备用，默认名单里就有）
 profiles\profile.example.json       ← 格式示例（不想要可删）
@@ -129,7 +143,7 @@ er-echo\docs\...                    ← 文档
 
 ### 第 3 步：确认 `config_eldenring.toml`
 
-两处都要对，缺一处就「什么都没发生」：
+下例适用于手动版 ME2。已有其他模组时，在现有数组中分别追加 DLL 和资源目录。如果 `mod` 已挂载，只需保留一份挂载记录。
 
 ```toml
 [modengine]
@@ -146,6 +160,8 @@ mods = [
 > `mods = []` 时 ME2 不会读 `mod/`，赐福里不会有「战友」——这是最常见的坑。
 
 ### 第 4 步：导出你自己的角色档案
+
+可以使用上文的「手动版导入」完成。偏好命令行的玩家也可以使用随包脚本。
 
 ```powershell
 # 4.1 列出存档里的角色（自动找 %APPDATA%\EldenRing 下最新的 ER0000.sl2）
@@ -206,7 +222,7 @@ ui: message hook installed at ... (rva ...)
 ezstate: ...
 ```
 
-* 坐着赐福 → 最上面一项是「战友（n/m）」或「Comrades (n/m)」；
+* 坐在赐福，最上面一项是「战友（n/10）」或「Comrades (n/10)」；
 * 用一次骨灰，或按 **F8** 手动召唤；
 * `er_echo.log` 里应出现 `summon: using profile '...' lv..`。
 

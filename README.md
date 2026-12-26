@@ -15,16 +15,16 @@ follow / engage / catch-up / casting behaviour.
 
 - **Your own Tarnished.** Export from any save slot: face, body type, 22 equipment slots, level,
   8 stats and memorised spells.
-- **1-3 companions at once**, each from a different profile. No Summoning Pool, no dead zone, no
-  one-party limit for direct summons (F8 / auto-summon).
+- **Up to 10 companions** in vanilla and The Convergence. New parties start with 3, or fewer if
+  you have fewer profiles. You can use the same profile in multiple slots.
 - **Native AI.** Follow, catch-up teleport, target selection, guard, casting. Nothing is written to
   `regulation.bin` or to your `.sl2`.
-- **Site of Grace menu.** A "Comrades (n/m)" entry with party size, slot assignment, per-slot
-  Companion AI, resummon, friendly fire and back.
+- **Site of Grace menu.** Open **Comrades (n/10)** to set the party size, lineup, AI,
+  equipment, friendly fire and death resummon timing.
 - **Companion commands.** Point Forwards sends the party to search ahead. Beckon calls them back.
   Companions can mirror gestures and equip weapons, armour or talismans left on the ground.
-- **Balance and QoL.** Player-level damage correction, level-ups carry over to companions, enemy HP
-  scales with the number of living companions, `F12` gives gear / restores a loadout.
+- **Balance and QoL.** Companions use player-level damage correction and gain levels with you.
+  Enemy HP scaling tops out at 3 companions. Press `F12` to give gear or restore a loadout.
 - **Localised menu.** Follows the game's text language (English and Simplified Chinese bundled,
   overridable with a plain-text file).
 - **Optional LLM battle director** (Python sidecar, mock/offline by default).
@@ -57,9 +57,23 @@ Requirements:
 Quick start:
 
 1. Back up your save.
-2. Extract `ER-Echo-Setup-0.4.0.zip` anywhere and run `ER-Echo-Setup.exe`.
-3. Set the game path, pick the loader, click **Install**, then **Launch game**.
-4. At a Site of Grace the first entry is **Comrades (n/m)**. `F8` also summons directly.
+2. Extract the entire `ER-Echo-Setup-0.4.0.zip` to a writable folder and run `ER-Echo-Setup.exe`.
+3. Set the game path, pick the loader, click **Set up ER Echo**, then **Launch game**.
+4. At a Site of Grace, open **Comrades → Party size**. Each click adds one slot, cycling from
+   10 to 0 (no summons). Choose profiles under **Party lineup**, then select **Resummon now**.
+   `F8` also summons the configured party directly.
+
+Parties of 1–3 keep the native health bars and spawn positions. For 4–10 companions, a separate
+overlay shows each living companion's slot, name and health. **Borderless Windowed** is recommended.
+Companions spawn in one ring for 4–6 or two rings for 7–10 where terrain permits. Beckon gives
+larger groups more room to regroup before they resume combat. When upgrading manually, update
+`er_echo.dll` and `096720_logic.luabnd.dcx` together.
+
+If **Comrades** shows **0/10**, open it. Raise **Party size** if available. If the menu
+asks for profiles, check **In-game candidate** in **Companion archives**.
+For an existing manual installation, use **Manual import** in Setup to export characters
+without reinstalling. See [installation help](docs/INSTALL.en.md) for loader profiles,
+other DLLs and audio checks.
 
 The installer is unsigned, so some heuristic engines (Elastic on VirusTotal in particular) may flag
 it. It is a PyInstaller bundle: no persistence, no outbound network, writes only into the game folder

@@ -176,30 +176,19 @@ $readme = @'
 艾尔登回响 · ER Echo 0.4.0
 ========================
 
-安装（不用手动放文件、不用改 ini）
-  ER-Echo-Setup.exe -> 「安装 / Setup」页 -> 游戏路径 填或选：
-    原版 + Mod Engine 2： ...\steamapps\common\ELDEN RING\Game
-    Convergence 3.x    ： ...\Games\Convergence3\ConvergenceER
-  -> 自动检测 -> 一键安装。装完同一页点「一键启动游戏」：
-     原版跑 launch-er-echo.bat（可勾管理员），Convergence 跑 me3 + convergence*.me3；
-     安装完成的弹窗也会问「现在启动游戏？」。
+只在离线单人模式使用。打开完整解压的 ER-Echo-Setup.exe，选择原版 ELDEN RING\Game
+或法魂 Convergence3\ConvergenceER，点「一键配置」，再点「启动游戏」。
+  原版可用 ME2 或 me3，法魂使用自带 me3。合装 DLL 请用「高级设置 → 添加模组 DLL…」。
+  战友显示 0/10 时，在「队友档案」勾选「游戏候选」。手动版请直接用「手动版导入」。
+  已有游戏候选但显示 0/10 时，在赐福调高队伍人数。换武器后重召可更新武器自带战技。
 
-  加载器（ME2 / me3）不随包分发：没装时安装器会给出官方发布页和详细安装步骤
-  （ME2: github.com/soulsmods/ModEngine2/releases；me3: github.com/garyttierney/me3/releases）。
-  原版也能用 me3：加载器选「me3（独立安装）」，安装器会生成 er-echo.me3 并一键启动。
-
-Install (nothing to copy by hand, no ini editing)
-  Run ER-Echo-Setup.exe -> "Setup" tab -> Game path:
-    vanilla + Mod Engine 2: ...\steamapps\common\ELDEN RING\Game
-    Convergence 3.x       : ...\Games\Convergence3\ConvergenceER
-  -> Detect -> Install. Then click "Launch game" on the same tab: vanilla starts
-     launch-er-echo.bat (optional admin), Convergence starts me3 + convergence*.me3.
-     The install dialog also offers "Launch the game now?".
-
-  Mod loaders are NOT bundled: if ME2/me3 is missing, the installer links to the official
-  release pages and shows detailed steps (ME2: github.com/soulsmods/ModEngine2/releases;
-  me3: github.com/garyttierney/me3/releases). Vanilla + me3 is supported too: pick
-  "me3 (standalone)"; the installer writes er-echo.me3 and launches it.
+Offline single player only. Open ER-Echo-Setup.exe and select ELDEN RING\Game
+or Convergence3\ConvergenceER. Click "Set up ER Echo", then "Launch game".
+Vanilla supports ME2 or me3. Convergence uses its bundled me3. To register a trusted
+DLL in the current profile, choose "Advanced settings" > "Add mod DLL...".
+If Comrades shows 0/10, check "In-game candidate" under "Companion archives".
+For manual installs, use "Manual import". For 0/10 with candidates, increase party
+size at a Site of Grace. Resummon after changing weapons to refresh built-in skills.
 
 本目录内容 / what is here
   er_echo.dll                mod 本体
@@ -214,8 +203,7 @@ Install (nothing to copy by hand, no ini editing)
 
 注意 / notes
   * 只支持 ELDEN RING 1.17.2（exe 2.7.2.0 / 2.7.2.1），离线模式。
-  * 原版需要先装 Mod Engine 2；Convergence 自带 me3，不用另装。
-  * 卸载：setup exe -> 「卸载 / Uninstall」，会自动恢复改过的配置。
+  * 卸载请用 Setup 的「卸载 / Uninstall」。其他模组需自行管理。
 '@
 # 版本号只从 -Version 参数来（build_gui_exe.ps1 会把它传下来）
 $readme = $readme -replace '(?m)ER Echo \d+\.\d+\.\d+(?=\r?$)', ("ER Echo " + $Version)
@@ -225,9 +213,8 @@ Write-Crlf (Join-Path $shared 'README-PLUGIN.txt') $readme
 Say '[4/4] 生成 ME2 配置和启动器 ...' 'Cyan'
 Write-Crlf (Join-Path $me2 'config-er-echo.toml') @'
 # ============================================================
-# ER Echo - 自带的 Mod Engine 2 配置（可插拔）
+# ER Echo - 自带的 Mod Engine 2 配置（可插拔，不改 config_eldenring.toml 也能用）
 # 用法：双击 mods\ER-Echo\launch-er-echo.bat
-# 不修改游戏根目录的 config_eldenring.toml / launchmod_eldenring.bat。
 # 卸载：删掉 mods\ER-Echo\ 和本文件。
 # ============================================================
 [modengine]

@@ -1,7 +1,15 @@
-use eldenring::cs::{CSCam, CSCamera, CSFeManImp, ChrIns, FieldInsHandle, TagHudData, WorldChrMan};
+use eldenring::cs::{
+    CSCam, CSCamera, CSFeManHudState, CSFeManImp, ChrIns, FieldInsHandle, TagHudData, WorldChrMan,
+};
 use fromsoftware_shared::{F32Vector4, FromStatic};
 
 use crate::{companion_command, roster, spirit};
+
+mod panel;
+
+pub(super) fn hide() {
+    panel::hide();
+}
 
 // Positions consumed by the friendly Scaleform clips are in a 1920 x 1080 HUD space.
 fn head_position(cam: &CSCam, chr: &ChrIns) -> Option<(i32, i32)> {
@@ -32,10 +40,10 @@ struct CompanionTag<'a> {
 
 // Keep the native labels readable when several heads project to the
 // same part of the screen. Anchor the lowest one and stack its neighbours above.
-fn separate_nameplates(points: &mut [Option<(i32, i32)>; roster::MAX_SLOTS]) {
+fn separate_nameplates<const N: usize>(points: &mut [Option<(i32, i32)>; N]) {
     const TAG_WIDTH: i32 = 160;
     const TAG_HEIGHT: i32 = 52;
-    let mut order: [usize; roster::MAX_SLOTS] = std::array::from_fn(|i| i);
+    let mut order: [usize; N] = std::array::from_fn(|i| i);
     order.sort_by_key(|&i| std::cmp::Reverse(points[i].map(|(_, y)| y)));
     for (at, &slot) in order.iter().enumerate() {
         let Some((x, mut y)) = points[slot] else {
@@ -80,19 +88,23 @@ impl CompanionTag<'_> {
 }
 
 pub(super) fn update(fe: &mut CSFeManImp, world: &WorldChrMan) {
+    // Slot lookup can take the recovery and buddy-row locks. Finish it before
+    // borrowing profile names, so recovery can also read the profiles safely.
+    let mut actors: [Option<&ChrIns>; roster::MAX_SLOTS] = [None; roster::MAX_SLOTS];
+    for chr in world.summon_buddy_chr_set.characters() {
+        if let Some(row) = spirit::companion_slot(world, chr).and_then(|i| actors.get_mut(i)) {
+            if row.is_none() || companion_command::living(chr) {
+                *row = Some(chr);
+            }
+        }
+    }
     let Ok(profiles) = crate::CLONE_PROFILES.lock() else {
         return;
     };
     let camera = unsafe { CSCamera::instance() }.ok();
     let mut party = [const { None }; roster::MAX_SLOTS];
-    for chr in world.summon_buddy_chr_set.characters() {
-        if !companion_command::living(chr) {
-            continue;
-        }
-        let Some(slot) = spirit::companion_slot(world, chr) else {
-            continue;
-        };
-        let Some(row) = party.get_mut(slot) else {
+    for (slot, actor) in actors.iter().enumerate() {
+        let Some(chr) = actor.filter(|chr| companion_command::living(chr)) else {
             continue;
         };
         let Some(profile) = profiles.get(roster::slot_for_clone(slot, profiles.len()) as usize)
@@ -102,7 +114,7 @@ pub(super) fn update(fe: &mut CSFeManImp, world: &WorldChrMan) {
         let Some(stats) = (unsafe { chr.modules.as_ref().data.as_ptr().as_ref() }) else {
             continue;
         };
-        *row = Some(CompanionTag {
+        party[slot] = Some(CompanionTag {
             handle: chr.field_ins_handle,
             name: &profile.name,
             hp: stats.hp.max(0) as u32,
@@ -111,20 +123,45 @@ pub(super) fn update(fe: &mut CSFeManImp, world: &WorldChrMan) {
         });
     }
     let count = party.iter().flatten().count();
-    // The engine refreshes these entries every HUD frame. Reserve the side list
-    // first, then use spare clips for onscreen heads. Keep real friend tags intact.
+    if count == 0 {
+        hide();
+        return;
+    }
+    // A small party fits in the seven native friend slots (side + overhead).
+    // Keep the layout stable while a larger squad is waiting for a revive.
+    let large = count > 3 || roster::active_count(profiles.len()) > 3;
+    let compact = if large {
+        if matches!(
+            fe.hud_state,
+            CSFeManHudState::HideAll | CSFeManHudState::PopupMenu
+        ) || crate::movement::menu_open()
+            || spirit::is_sitting_at_grace() == Some(true)
+        {
+            hide();
+            true
+        } else {
+            panel::publish(&party)
+        }
+    } else {
+        hide();
+        false
+    };
+    // The engine refreshes these entries every HUD frame. Keep real friend
+    // tags intact. In compact mode the native clips can all show names.
     let mut available = fe
         .friendly_chr_tag_displays
         .iter()
         .enumerate()
         .filter(|(_, entry)| entry.field_ins_handle.is_empty())
         .map(|(index, _)| index);
-    if count == 0 || available.clone().count() < count {
+    if !compact && available.clone().count() < count {
         return;
     }
     let hud = &mut fe.frontend_values;
-    for (ally, index) in party.iter().flatten().zip(&mut available) {
-        ally.fill(&mut hud.friendly_chr_tag_data[index], None);
+    if !compact {
+        for (ally, index) in party.iter().flatten().zip(&mut available) {
+            ally.fill(&mut hud.friendly_chr_tag_data[index], None);
+        }
     }
     let mut heads = party
         .each_ref()
@@ -140,14 +177,16 @@ pub(super) fn update(fe: &mut CSFeManImp, world: &WorldChrMan) {
         crate::ui::mark_overhead_name(index);
     }
     let spirits = hud.summoned_spirit_ash_count as usize;
+    // Native code stores the full count but fills at most five display rows.
+    // Suppress only our panel, without indexing past that array on a large team.
     if spirits > 0
-        && hud.spirit_ash_display.get(..spirits).is_some_and(|rows| {
-            rows.iter().all(|row| {
-                party
+        && hud.spirit_ash_display.iter().take(spirits).all(|row| {
+            row.field_ins_handle.is_empty()
+                // A dying companion may still have a native entry.
+                || actors
                     .iter()
                     .flatten()
-                    .any(|ally| ally.handle == row.field_ins_handle)
-            })
+                    .any(|ally| ally.field_ins_handle == row.field_ins_handle)
         })
     {
         hud.summoned_spirit_ash_count = 0;

@@ -176,8 +176,15 @@ def equip_ok(ids: list[int]) -> bool:
             table = slot_table(slot)
             if table is None:
                 continue
-            if v not in EQUIP_TABLES[table]:
-                return False
+            rows = EQUIP_TABLES[table]
+            if v in rows:
+                continue
+            # Hand weapons encode +N in the last two digits. Keep the affinity
+            # (hundreds) and the original ID, and never round ammo or armor.
+            level = v % 100
+            if slot < 6 and 1 <= level <= 25 and v - level in rows:
+                continue
+            return False
         return any(v != -1 for v in norm)
 
     # 没有参数表：退回「区间 + 同一套防具」两条弱约束
@@ -209,6 +216,24 @@ def load_equip_tables(path: pathlib.Path) -> bool:
           f"(w={len(EQUIP_TABLES['weapons'])} p={len(EQUIP_TABLES['protectors'])} "
           f"a={len(EQUIP_TABLES['accessories'])})" if ok else f"[!] {path} 参数表不完整")
     return ok
+
+
+def save_edition(save: pathlib.Path) -> str | None:
+    name = save.name.casefold().removesuffix(".bak")
+    if name.endswith((".cnv", ".cnv.co2")):
+        return "convergence"
+    if name.endswith(".sl2"):
+        return "vanilla"
+    return None
+
+
+def bundled_tables(edition: str) -> pathlib.Path | None:
+    """Use the edition shipped in Setup, the manual ZIP or a source checkout."""
+    here = pathlib.Path(__file__).resolve().parent
+    bundle = getattr(sys, "_MEIPASS", None)
+    base = pathlib.Path(bundle) / "payload" if bundle else here.parent / "install"
+    folder = base / "tables" / edition
+    return folder if folder.is_dir() else None
 
 
 def _table_candidates(name: str) -> list[pathlib.Path]:
@@ -334,7 +359,7 @@ def slot_table(slot: int) -> str | None:
 def find_equip(data: bytes, face_off: int) -> list[int] | None:
     """装备表通常在 FaceData 前 0xA8 处；版本差异会有偏移，就近搜索。
 
-    返回**原始** i32 值（未掩码）——高位可能带强化等级/战灰信息，
+    返回**原始** i32 值（未掩码），保留物品类别高位和武器末两位的强化等级，
     归一化留给 `norm_equip()`，原始值另外存进 profile 的 `equipment_raw`。
     """
     for delta in (0xA8, 0xAC, 0xA4, 0xB0, 0xB4, 0xA0, 0xB8, 0xBC, 0xC0):
@@ -426,7 +451,11 @@ def main() -> None:
                     help="dump_magic 导出的 er_echo_magic.json（默认自动找）；有它才能校验记忆法术 id")
     args = ap.parse_args()
 
-    ids_path = pathlib.Path(args.equip_ids) if args.equip_ids else find_equip_tables()
+    save = pathlib.Path(args.save) if args.save else pick_default_save()
+    edition = save_edition(save)
+    tables = bundled_tables(edition) if edition else None
+    ids_path = (pathlib.Path(args.equip_ids) if args.equip_ids
+                else tables / "er_echo_equip.json" if tables else find_equip_tables())
     if ids_path is not None:
         if not load_equip_tables(ids_path):
             print("[!] 参数表 id 不可用，退回「防具成一套」的弱校验", file=sys.stderr)
@@ -434,14 +463,14 @@ def main() -> None:
         print("[i] 没找到 er_echo_equip.json（进游戏跑一次 `ipc_client.py dump_equip` 会有）；"
               "本次只用弱校验", file=sys.stderr)
 
-    magic_path = pathlib.Path(args.magic_ids) if args.magic_ids else find_magic_table_path()
+    magic_path = (pathlib.Path(args.magic_ids) if args.magic_ids
+                  else tables / "er_echo_magic.json" if tables else find_magic_table_path())
     if magic_path is not None:
         load_magic_table(magic_path)
     else:
         print("[i] 没找到 er_echo_magic.json（进游戏跑一次 `ipc_client.py dump_magic` 会有）；"
               "记忆法术只能用区间弱校验", file=sys.stderr)
 
-    save = pathlib.Path(args.save) if args.save else pick_default_save()
     entries = parse_bnd4(save)
     print(f"[save] {save}")
     print(f"[bnd4] {len(entries)} entries: {[n for n, _ in entries]}")
@@ -560,7 +589,9 @@ def _save_files() -> list[pathlib.Path]:
         name = p.name.lower()
         if not name.startswith("er0000"):
             continue
-        if name.endswith((".bak", ".co2", ".tmp", ".vdf")) or ".bak" in name:
+        if name.endswith((".tmp", ".vdf")) or ".bak" in name:
+            continue
+        if name.endswith(".co2") and not name.endswith(".cnv.co2"):
             continue
         out.append(p)
     out.sort(key=lambda p: p.stat().st_mtime if p.is_file() else 0.0, reverse=True)

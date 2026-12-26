@@ -30,18 +30,12 @@
 //!    「战友（n/m）」（赐福时间行是引擎自己加的，排在它前面）；
 //! 2. 在根列表的结果分支 state 的 transitions 里插
 //!    `GetTalkListEntryResult() == 60 → 二级菜单 state`；
-//! 3. 二级菜单 state：`CloseShopMessage / ClearTalkListData / 8×AddTalkListData /
-//!    ShowShopMessage(Regular)`，菜单关闭后进 branch state；
-//! 4. branch state：按 `GetTalkListEntryResult()` 分到 7 个 callback state
-//!    （`SetEventFlag 6728/6724/6725/6726/6727/6729`，DLL 每帧轮询）、
-//!    「队友 AI」→ 三级菜单 state、或「返回」→ 根菜单循环入口 state
-//!    （BFS 父链上最近的 `ClearTalkListData` state；跳 initial_state 不会重开菜单）；
-//! 5. 三级「队友 AI」state：`CloseShopMessage / ClearTalkListData / 3×AddTalkListData /
-//!    ShowShopMessage(Regular)`；branch 按结果去 3 个 `SetEventFlag 6730..6732`
-//!    （每个号位一个）或「返回」→ 二级菜单 state（会重新跑它的 entry events，
-//!    所以文字刷新后回到的仍是「战友」菜单）；
-//! 6. callback state 置完标志后等 0.25 秒（`GetCurrentStateElapsedTime()`）再回
-//!    二级/三级菜单——DLL 要先改 roster/AI、重建文字，否则菜单会用旧文本建列表；
+//! 3. 「战友」二级菜单保留人数、重召和开关，另设出战名单、队友 AI 和装备子菜单。
+//!    每个子菜单有 MAX_SLOTS 个号位，装备的下一级按该号位选择操作。
+//! 4. `talk_menu` 从同一组 (文字 ID, 目标) 生成 AddTalkListData 和结果分支。
+//!    子菜单的「返回」回上一级；二级「返回」回赐福的 ClearTalkListData 循环入口。
+//! 5. callback state 发送动作后等 0.25 秒（`GetCurrentStateElapsedTime()`）再回
+//!    当前菜单，给 DLL 留出更新名单和重建文字的时间。
 //!    文字由 `ui.rs` 的消息钩子动态返回。
 //!
 //! 注入失败时**什么都不改**：游戏退回原版赐福菜单。ini `[ui] nested_menu=false`
@@ -66,20 +60,11 @@ const ROOT_MSG: i32 = 69100000;
 
 /// 二级菜单文本 ID（ui.rs `refresh_texts` 提供）。
 const MSG_COUNT: i32 = 69100001;
-const MSG_SLOT0: i32 = 69100002;
-const MSG_SLOT1: i32 = 69100003;
-const MSG_SLOT2: i32 = 69100004;
 const MSG_RESUMMON: i32 = 69100005;
 const MSG_BACK: i32 = 69100006;
 const MSG_FRIENDLY: i32 = 69100007;
 /// 二级菜单里的「队友 AI（点击进入）」。
 const MSG_AI_MENU: i32 = 69100008;
-/// 三级菜单「队友 AI」的三个号位。
-const MSG_AI_SLOT0: i32 = 69100020;
-const MSG_AI_SLOT1: i32 = 69100021;
-const MSG_AI_SLOT2: i32 = 69100022;
-/// 三级菜单的「返回」：回二级菜单（不是回赐福根列表）。
-const MSG_AI_BACK: i32 = 69100006;
 
 /// `EzState::EnterState` 的调用点 AOB（1.16.1/1.17.2 同形；`??` 用 mask 表示）。
 /// 形状：`cmp byte [rsi+0x18],0; jz +0x15; lea r8,[rsp+0x40]; mov rdx,rsi;
@@ -230,6 +215,14 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicUsize = AtomicUsize::new(0);
 static TRAMPOLINE: AtomicUsize = AtomicUsize::new(0);
 static INJECT: AtomicUsize = AtomicUsize::new(0);
+// One menu selection is followed by a 250 ms wait before the next input.
+// Dispatch on the next FrameBegin, outside the EzState hook.
+static LOCAL_ACTION: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn take_local_action() -> Option<u32> {
+    let id = LOCAL_ACTION.swap(0, Ordering::AcqRel);
+    (id != 0).then_some(id as u32)
+}
 static PATCHED_GROUP: AtomicUsize = AtomicUsize::new(0);
 static PATCHED_INITIAL: AtomicUsize = AtomicUsize::new(0);
 /// 当初把「战友」事件插进了哪个 state；用来确认补丁还在（group 地址可能被复用）。
@@ -477,23 +470,35 @@ fn set_flag_value(flag: u32, on: bool) -> Event {
 /// 注入时反复用到的指针；`return_transition` 的 target 在 patch 时指向
 /// 赐福根菜单的循环入口 state（每个 ESD 实例不同）。
 struct Inject {
+    local_actions: Vec<(*mut State, u32)>,
     menu_state: *mut State,
+    roster_menu: *mut State,
     ai_menu_state: *mut State,
+    loadout_menu: *mut State,
     root_transition: *mut Transition,
     return_transition: *mut Transition,
 }
 
-/// 一个「点一下 → SetEventFlag → 等 DLL 处理 → 回 `back` 菜单」的 callback state。
-fn callback_state(flag: u32, back: *mut State) -> *mut State {
+/// 一个「点一下 → 发送菜单动作 → 等 DLL 处理 → 回 `back` 菜单」的 callback state。
+fn callback_state(flag: u32, back: *mut State, local: &mut Vec<(*mut State, u32)>) -> *mut State {
     let callback = new_state();
     unsafe {
-        (*callback).entry_events = events_of(vec![set_flag(flag)]);
+        if flag >= roster::LOCAL_ACTION {
+            local.push((callback, flag));
+        } else {
+            (*callback).entry_events = events_of(vec![set_flag(flag)]);
+        }
         (*callback).transitions = transitions_of(vec![transition(back, callback_ready_expr())]);
     }
     callback
 }
 
-fn talk_menu(state: *mut State, rows: impl IntoIterator<Item = (i32, *mut State)>, back: *mut State) {
+/// The top-level Back transition is bound to the current grace instance in patch_group.
+fn talk_menu(
+    state: *mut State,
+    rows: impl IntoIterator<Item = (i32, *mut State)>,
+    back: *mut State,
+) -> *mut Transition {
     let branch = new_state();
     let mut options = Vec::new();
     let mut entries = vec![
@@ -505,122 +510,135 @@ fn talk_menu(state: *mut State, rows: impl IntoIterator<Item = (i32, *mut State)
         entries.push(add_talk(index, msg));
         options.push(transition(target, talk_result_expr(index)));
     }
-    options.push(transition(back, expr_bytes(EXPR_TRUE)));
-    entries.push(add_talk(99, MSG_AI_BACK));
+    let return_transition = transition(back, expr_bytes(EXPR_TRUE));
+    options.push(return_transition);
+    entries.push(add_talk(99, MSG_BACK));
     entries.push(event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]));
     unsafe {
         (*state).entry_events = events_of(entries);
         (*state).transitions = transitions_of(vec![transition(branch, expr_bytes(EXPR_MENU_CLOSED))]);
         (*branch).transitions = transitions_of(options);
     }
+    return_transition
 }
 
 fn build_inject() -> *mut Inject {
+    use crate::ui;
+
+    let mut local_actions = Vec::new();
+    let mut callback = |flag, back| callback_state(flag, back, &mut local_actions);
     let menu_state = new_state();
-    let branch_state = new_state();
-    let return_transition = transition(ptr::null_mut(), expr_bytes(EXPR_TRUE));
     let root_transition = transition(menu_state, talk_result_expr(ROOT_SLOT));
+
+    let roster_menu = new_state();
+    let roster_slots = roster::FLAG_SLOT.into_iter().enumerate().map(|(slot, flag)| {
+        (ui::roster_slot_msg(slot), callback(flag, roster_menu))
+    });
+    talk_menu(roster_menu, roster_slots, menu_state);
+
+    let ai_menu_state = new_state();
+    let ai_slots = roster::FLAG_AI_SLOT.into_iter().enumerate().map(|(slot, flag)| {
+        (ui::ai_slot_msg(slot), callback(flag, ai_menu_state))
+    });
+    talk_menu(ai_menu_state, ai_slots, menu_state);
 
     let loadout_menu = new_state();
     let loadout_slots = (0..roster::MAX_SLOTS).map(|slot| {
         let state = new_state();
         let rows = roster::LoadoutAction::ALL.into_iter().enumerate().map(|(i, action)| {
-            (crate::ui::MSG_LOADOUT_ACTION + i as i32, callback_state(action.flag(slot), state))
+            (ui::MSG_LOADOUT_ACTION + i as i32, callback(action.flag(slot), state))
         });
         talk_menu(state, rows, loadout_menu);
-        (crate::ui::MSG_LOADOUT_SLOT + slot as i32, state)
+        (ui::loadout_slot_msg(slot), state)
     });
     talk_menu(loadout_menu, loadout_slots, menu_state);
 
-    // 三级「队友 AI」菜单：menu_state 的第 5 项进入；它的「返回」回 menu_state。
-    let ai_menu_state = new_state();
-    let ai_branch_state = new_state();
-    let ai_transition = transition(ai_menu_state, talk_result_expr(5));
-    let ai_back_transition = transition(menu_state, expr_bytes(EXPR_TRUE));
-    let mut ai_option_transitions: Vec<*mut Transition> = Vec::new();
-    for (i, flag) in roster::FLAG_AI_SLOT.iter().enumerate() {
-        ai_option_transitions.push(transition(
-            callback_state(*flag, ai_menu_state),
-            talk_result_expr(i as i32 + 1),
-        ));
-    }
-    ai_option_transitions.push(ai_back_transition);
-    unsafe {
-        (*ai_branch_state).transitions = transitions_of(ai_option_transitions);
-        (*ai_menu_state).transitions = transitions_of(vec![transition(
-            ai_branch_state,
-            expr_bytes(EXPR_MENU_CLOSED),
-        )]);
-        (*ai_menu_state).entry_events = events_of(vec![
-            event(CMD_CLOSE_SHOP_MESSAGE, Vec::new()),
-            event(CMD_CLEAR_TALK_LIST_DATA, Vec::new()),
-            add_talk(1, MSG_AI_SLOT0),
-            add_talk(2, MSG_AI_SLOT1),
-            add_talk(3, MSG_AI_SLOT2),
-            add_talk(99, MSG_AI_BACK),
-            event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]),
-        ]);
-    }
-
-    // 6 个 callback state：SetEventFlag(...) → 回二级菜单。
-    // 选项下标（AddTalkListData 的 index）必须和这里 push 的顺序一致：
-    // 1=人数、2..4=号位、5=队友 AI、6=立即重召、7=友伤、8=装备配置、9=阵亡补召、99=返回。
-    let mut option_transitions: Vec<*mut Transition> = Vec::new();
-    option_transitions.push(transition(
-        callback_state(roster::FLAG_COUNT_CYCLE, menu_state),
-        talk_result_expr(1),
-    ));
-    for (i, flag) in roster::FLAG_SLOT.iter().enumerate() {
-        option_transitions.push(transition(
-            callback_state(*flag, menu_state),
-            talk_result_expr(i as i32 + 2),
-        ));
-    }
-    option_transitions.push(ai_transition);
-    option_transitions.push(transition(
-        callback_state(roster::FLAG_APPLY, menu_state),
-        talk_result_expr(6),
-    ));
-    option_transitions.push(transition(
-        callback_state(roster::FLAG_FRIENDLY_FIRE, menu_state),
-        talk_result_expr(7),
-    ));
-    option_transitions.push(transition(loadout_menu, talk_result_expr(8)));
-    option_transitions.push(transition(
-        callback_state(roster::FLAG_INSTANT_RECOVERY, menu_state),
-        talk_result_expr(9),
-    ));
-    option_transitions.push(return_transition);
-    unsafe {
-        (*branch_state).transitions = transitions_of(option_transitions);
-        (*menu_state).transitions = transitions_of(vec![transition(
-            branch_state,
-            expr_bytes(EXPR_MENU_CLOSED),
-        )]);
-        (*menu_state).entry_events = events_of(vec![
-            event(CMD_CLOSE_SHOP_MESSAGE, Vec::new()),
-            event(CMD_CLEAR_TALK_LIST_DATA, Vec::new()),
-            add_talk(1, MSG_COUNT),
-            add_talk(2, MSG_SLOT0),
-            add_talk(3, MSG_SLOT1),
-            add_talk(4, MSG_SLOT2),
-            add_talk(5, MSG_AI_MENU),
-            add_talk(6, MSG_RESUMMON),
-            add_talk(7, MSG_FRIENDLY),
-            add_talk(8, crate::ui::MSG_LOADOUT_MENU),
-            add_talk(9, crate::ui::MSG_INSTANT_RECOVERY),
-            add_talk(99, MSG_BACK),
-            // TalkOptionsType::Regular = 1（原版赐福菜单同款）
-            event(CMD_SHOW_SHOP_MESSAGE, vec![int_expr(1)]),
-        ]);
-    }
+    let return_transition = talk_menu(
+        menu_state,
+        [
+            (MSG_COUNT, callback(roster::FLAG_COUNT_CYCLE, menu_state)),
+            (ui::MSG_ROSTER_MENU, roster_menu),
+            (MSG_AI_MENU, ai_menu_state),
+            (MSG_RESUMMON, callback(roster::FLAG_APPLY, menu_state)),
+            (MSG_FRIENDLY, callback(roster::FLAG_FRIENDLY_FIRE, menu_state)),
+            (ui::MSG_LOADOUT_MENU, loadout_menu),
+            (ui::MSG_INSTANT_RECOVERY, callback(roster::FLAG_INSTANT_RECOVERY, menu_state)),
+        ],
+        ptr::null_mut(),
+    );
 
     Box::leak(Box::new(Inject {
+        local_actions,
         menu_state,
+        roster_menu,
         ai_menu_state,
+        loadout_menu,
         root_transition,
         return_transition,
     }))
+}
+
+#[test]
+fn all_ten_slots_have_accessible_roster_ai_and_loadout_actions() {
+    use crate::ui;
+
+    // Read the generated graph exactly as the grace menu does, without installing the hook.
+    unsafe fn rows(menu: *mut State, back: *mut State) -> Vec<(i32, *mut State)> {
+        let branch = (*(*menu).transitions.as_slice()[0]).target_state;
+        let options = (*branch).transitions.as_slice();
+        let entries: Vec<_> = (*menu).entry_events.as_slice().iter()
+            .filter_map(|event| add_talk_message(event)).collect();
+        assert_eq!(entries.len(), options.len());
+        assert_eq!(entries.last(), Some(&MSG_BACK));
+        assert_eq!((**options.last().unwrap()).target_state, back);
+        entries.into_iter().zip(options).take(options.len() - 1)
+            .map(|(message, &option)| (message, (*option).target_state)).collect()
+    }
+
+    unsafe fn assert_action(inj: &Inject, state: *mut State, flag: u32, back: *mut State) {
+        if flag >= roster::LOCAL_ACTION {
+            assert!((*state).entry_events.as_slice().is_empty());
+            assert!(inj.local_actions.contains(&(state, flag)));
+            assert_eq!((*(*state).transitions.as_slice()[0]).target_state, back);
+            return;
+        }
+        let event = (*state).entry_events.as_slice()[0];
+        assert_eq!(event.command.bank, CMD_SET_EVENT_FLAG.bank);
+        assert_eq!(event.command.id, CMD_SET_EVENT_FLAG.id);
+        assert_eq!(arg_int(event.args, 0), Some(flag as i32));
+        assert_eq!(arg_int(event.args, 1), Some(1));
+        assert_eq!((*(*state).transitions.as_slice()[0]).target_state, back);
+    }
+
+    // All pointers belong to this test's private, process-lifetime Inject.
+    unsafe {
+        let inj = &*build_inject();
+        let main = rows(inj.menu_state, ptr::null_mut());
+        let mut messages = std::collections::HashSet::new();
+        for (msg, menu, slot_msg) in [
+            (ui::MSG_ROSTER_MENU, inj.roster_menu, ui::roster_slot_msg as fn(usize) -> i32),
+            (MSG_AI_MENU, inj.ai_menu_state, ui::ai_slot_msg),
+            (ui::MSG_LOADOUT_MENU, inj.loadout_menu, ui::loadout_slot_msg),
+        ] {
+            assert!(main.contains(&(msg, menu)));
+            let slots = rows(menu, inj.menu_state);
+            assert_eq!(slots.len(), 10);
+            for (slot, (message, target)) in slots.into_iter().enumerate() {
+                assert_eq!(message, slot_msg(slot));
+                assert!(messages.insert(message));
+                if menu == inj.loadout_menu {
+                    let actions = rows(target, menu);
+                    assert_eq!(actions.len(), roster::LoadoutAction::ALL.len());
+                    for ((_, state), action) in actions.into_iter().zip(roster::LoadoutAction::ALL) {
+                        assert_action(inj, state, action.flag(slot), target);
+                    }
+                } else {
+                    let flags = if menu == inj.roster_menu { roster::FLAG_SLOT } else { roster::FLAG_AI_SLOT };
+                    assert_action(inj, target, flags[slot], menu);
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1195,11 +1213,21 @@ unsafe fn on_enter_state(state: *mut State, machine: *mut u8) {
     let inject_ptr = INJECT.load(Ordering::Acquire);
     if inject_ptr != 0 {
         let inject = &*(inject_ptr as *const Inject);
+        if let Some(&(_, action)) = inject.local_actions.iter().find(|&&(ptr, _)| ptr == state) {
+            LOCAL_ACTION.store(action as usize, Ordering::Release);
+            return;
+        }
         if state == inject.menu_state {
             log::info!("ezstate: entered menu state");
         }
+        if state == inject.roster_menu {
+            log::info!("ezstate: entered roster menu state");
+        }
         if state == inject.ai_menu_state {
             log::info!("ezstate: entered AI menu state");
+        }
+        if state == inject.loadout_menu {
+            log::info!("ezstate: entered loadout menu state");
         }
     }
     // 只在该 group 的初始 state 被进入时打补丁（此时还没开始跑 entry events）。

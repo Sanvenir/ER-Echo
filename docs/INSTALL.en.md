@@ -1,10 +1,32 @@
 # Install & portability (ER Echo)
 
-Short version: **it runs on another machine, but only if three hard gates pass** —
-exact game version, ModEngine2 config, and write access to the game folder. Plus one
-soft gate: you must export your **own** character profile.
+## Setup and upgrades
 
----
+Back up your save, close the game and quit any earlier Setup from the tray. Extract the entire Setup ZIP to a writable folder, keeping `_internal` beside `ER-Echo-Setup.exe`. Select `ELDEN RING\Game` or `Convergence3\ConvergenceER`. Click **Set up ER Echo**, then **Launch game**. Play offline only.
+
+### Party size and health bars
+
+Both vanilla and The Convergence support **up to 10 companions**, excluding the player. New parties default to 3, or fewer if fewer profiles are available. Upgrades keep your saved size and lineup. When updating manually, replace both `er_echo.dll` and `script\096720_logic.luabnd.dcx` from the same build so recall and follow distances stay in sync.
+
+1. At a Site of Grace, open **Comrades → Party size**. Each click adds one companion. After 10 it wraps to 0, which disables summons.
+2. Open **Party lineup** and click a slot from 1 to 10 to cycle through profiles. Extra slots reuse profiles in order when there are fewer candidates than companions.
+3. Return to **Comrades** and select **Resummon now**. Parties of 1–3 keep the native health bars and spawn positions. Larger parties spawn in one ring for 4–6 or two rings for 7–10, where terrain permits.
+
+For 4–10 companions, a separate window displays party health on the left. **Borderless Windowed** is recommended. If the bars are missing, leave the Site of Grace, close the inventory and bring the game to the foreground.
+
+### Comrades shows 0/10
+
+The 10 is the party limit. Open **Comrades** and check the first entry.
+
+- **Party size: 0/10** means the profiles loaded. Set the size to 1–10 and choose **Resummon now**.
+- **Select companions in Setup archives** means the current archive has no available candidates. Open **Companion archives** and check **In-game candidate** for at least one companion. If the list is empty or an old import missed weapons, use **Scan into new archive**. Activate the desired archive and resummon at a Site of Grace.
+- **Open Manual import in Setup** means the manual installation needs profiles. Open Setup, select your game folder and go straight to **Manual import**. Pick and scan a save, select the characters, click **Export selected** and confirm the `er_echo.ini` beside the DLL you load. Restart the game. No reinstall or Python required. This replaces the personal candidate list, keeps listed built-ins, backs up the ini and saves new files alongside older exports.
+
+### Other DLLs and startup audio
+
+With the game closed, keep the other mod and its dependencies outside the ER Echo plugin folder. After setup, use **Advanced settings → Add mod DLL…** and select a trusted DLL. Check the file in the confirmation dialog. Setup backs up and edits the current launch profile. Vanilla ME2 uses `Game\config-er-echo.toml`, vanilla me3 uses `Game\er-echo.me3` and Convergence uses the selected `me3\convergence*.me3`. Recheck after switching profiles. This registers a DLL path only. Mods replacing the same AI, grace menu or Spirit Ash can still conflict.
+
+If audio is missing, focus the game after loading and check the Windows volume mixer and output device for `eldenring.exe`. Quit the old Setup from the tray before trying the new build. If the issue persists, compare with the same loader profile launched directly.
 
 ## 0. Compatibility at a glance
 
@@ -13,8 +35,8 @@ soft gate: you must export your **own** character profile.
 | Game version | **1.17.2** — `eldenring.exe` product version `2.7.2.0` (worldwide) or `2.7.2.1` (JP) | DLL idles or the game crashes (RVA/AOB mismatch) |
 | OS | Windows 10/11 x64 | cannot load (x64 PE) |
 | Runtimes | **none** — no VC++ redist, no .NET, no Python | — |
-| Loader | ModEngine2 2.x (tested 2.1.0) with a correct `config_eldenring.toml` | DLL is never injected |
-| Network | offline only; launch with `launchmod_eldenring.bat` (bypasses EAC) | modded save online = soft-ban |
+| Loader | ME2 or me3 for vanilla, bundled me3 for Convergence | Missing DLL, menu or AI |
+| Network | Offline single player via Setup or the manual offline launcher | Online play risks a ban |
 | Saves | `.sl2` is never written; injection happens in memory | back it up anyway |
 
 Why these are hard limits:
@@ -22,9 +44,8 @@ Why these are hard limits:
 * `mod/vendor/fromsoftware-rs-main/crates/eldenring/src/rva.rs` registers only
   `(EN, "2.7.2.0")` and `(JP, "2.7.2.1")`; anything else panics in `rva::get()`.
 * `mod/src/ui.rs` / `ezstate.rs` hook by **byte-exact AOB**, matched against 1.17.2.
-* `er_echo.dll` imports only system DLLs (`kernel32`, `msvcrt`, `ntdll`, `oleaut32`,
-  `user32`, `ws2_32`, `bcryptprimitives`, `api-ms-win-core-synch-l1-2-0`) — that's why
-  no redistributable is needed.
+* `er_echo.dll` uses Windows system libraries, including `user32` and `gdi32` for the party
+  health overlay. No additional redistributable is needed.
 * The grace menu comes from a **version-bound ESD**
   (`mod/script/talk/m00_00_00_00.talkesdbnd.dcx`).
 
@@ -61,10 +82,6 @@ Run from the game root (next to `eldenring.exe`).
    `launchmod_eldenring.bat` (adds `-p ".\eldenring.exe"`, which avoids a ME2 2.1.0 launcher
    crash — `0xC0000409` in `ucrtbase.dll`) and `launchmod_eldenring_admin.bat` (self-elevating,
    for the 10-second Steam-overlay crash).
-2. **Easiest path:** run `ER-Echo-Setup.exe` from the release zip, point it at
-   `...\ELDEN RING\Game` (or a Convergence folder) and press Install — it copies the files,
-   exports your characters, writes `profiles=` and patches the loader config (with backups).
-   The manual steps below are the equivalent by hand.
 
 > **Path convention (since 2026-11-21):** the source tree lives at `D:\Projects\ER-Echo\`,
 > **not** inside the game folder. In the commands below, `er-echo\tools\...` means the repo
@@ -77,10 +94,12 @@ Run from the game root (next to `eldenring.exe`).
 > archive (extracted into the game root) the paths stay `er-echo\...`.
 2. Copy the release package over `...\ELDEN RING\Game`. Minimum set:
    `er_echo.dll`, `er_echo.ini`, `profiles\`, `er-echo\tools\`, `er-echo\bridge\`,
-   `er-echo\docs\`, and **`mod\script\talk\m00_00_00_00.talkesdbnd.dcx`** — the grace-menu
+   `er-echo\docs\`, `mod\script\096720_logic.luabnd.dcx` for companion AI
+   and **`mod\script\talk\m00_00_00_00.talkesdbnd.dcx`** — the grace-menu
    patch requires that ESD to be mounted (without it the log says
    `cannot find grace root list start state` and no "Comrades" entry appears).
-3. Make sure the DLL is in `config_eldenring.toml`, and mount the ESD:
+3. In the ME2 config used by your launcher, add the DLL and mount the mod folder.
+   Keep other entries in both arrays. Mount each folder only once.
    ```toml
    [modengine]
    external_dlls = ["er_echo.dll"]
@@ -90,7 +109,7 @@ Run from the game root (next to `eldenring.exe`).
    loose_params = false
    mods = [ { enabled = true, name = "er-echo", path = "mod" } ]
    ```
-4. Export your own character:
+4. Use **Manual import** in Setup as described above, or export via Python.
    ```powershell
    python er-echo\tools\export_profile_from_save.py --list
    python er-echo\tools\export_profile_from_save.py --slot 2 -o profiles\me.slot2.json
@@ -108,7 +127,7 @@ Run from the game root (next to `eldenring.exe`).
    ```
    and check `er_echo.log` for `er_echo attached`, `i18n: language=...`,
    `ui: message hook installed`. Sit at a Site of Grace: the first entry is
-   "Comrades (n/m)" / "战友（n/m）"; summon with a Spirit Ash or press **F8**.
+   "Comrades (n/10)" / "战友（n/10）". Summon with a Spirit Ash or press **F8**.
 7. Optional LLM director (stdlib only, no `pip install`):
    ```powershell
    python er-echo\bridge\director.py --llm mock

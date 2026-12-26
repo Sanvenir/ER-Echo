@@ -21,6 +21,17 @@ use crate::profile::{self, Pools, Profile, FACE_PAYLOAD_LEN, SLOT_COUNT};
 
 pub(crate) const BOLT_SLOTS: [usize; 2] = [7, 9];
 pub(crate) const BOLT_RESERVE: u16 = 99;
+pub(crate) const HAND_SLOTS: usize = 6;
+
+/// Birth and subsequent refreshes must use the same per-companion overrides.
+pub(crate) fn resolved_equipment(
+    profile_ids: &[i32],
+    loadout: &crate::roster::Loadout,
+) -> [i32; SLOT_COUNT] {
+    std::array::from_fn(|i| {
+        loadout.equipment[i].or_else(|| profile_ids.get(i).copied()).unwrap_or(-1)
+    })
+}
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Applied {
@@ -94,17 +105,11 @@ pub unsafe fn apply(
     let mut out = Applied::default();
 
     if target.equipment_param_ids.len() == SLOT_COUNT {
-        let mut ids = [0; SLOT_COUNT];
-        ids.copy_from_slice(&target.equipment_param_ids);
-        for (id, replacement) in ids.iter_mut().zip(loadout.equipment) {
-            if let Some(replacement) = replacement {
-                *id = replacement;
-            }
-        }
+        let mut ids = resolved_equipment(&target.equipment_param_ids, &loadout);
         if crate::spirit::is_clone(&p.chr_ins) {
             // Keep the NPC bank chosen at spawn across mimic transformations.
             p.player_game_data.as_mut().voice_type = target.companion_voice();
-            sync_bolt_stacks(p, &mut ids);
+            sync_weapon_slots(p, &mut ids);
         }
         // 1) PlayerIns 自己的 ChrAsm（玩家换装走的就是这条，已验证会重绘）
         {
@@ -194,7 +199,7 @@ pub unsafe fn apply(
     out
 }
 
-unsafe fn sync_bolt_stacks(p: &mut PlayerIns, ids: &mut [i32; SLOT_COUNT]) {
+unsafe fn sync_weapon_slots(p: &mut PlayerIns, ids: &mut [i32; SLOT_COUNT]) {
     let equipment = &mut p.player_game_data.as_mut().equipment;
     if equipment.is_main_player {
         return;
@@ -204,6 +209,11 @@ unsafe fn sync_bolt_stacks(p: &mut PlayerIns, ids: &mut [i32; SLOT_COUNT]) {
     let normal = items.normal_entries_mut();
     let asm = p.chr_asm.as_mut();
     let Ok(repo) = SoloParamRepository::instance() else { return };
+    for (slot, id) in ids[..HAND_SLOTS].iter_mut().enumerate() {
+        if *id != 110000 {
+            *id = crate::params::hand_weapon(repo, slot, *id);
+        }
+    }
     for slot in BOLT_SLOTS {
         let id = ids[slot];
         let valid = id > 0 && crate::params::bolt_for_slot(repo, id) == id;

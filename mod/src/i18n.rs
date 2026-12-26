@@ -480,8 +480,11 @@ fn parse_overrides(raw: &str) -> HashMap<String, String> {
 /// 内置文案表：`(语言, key, 模板)`。模板里的 `{name}` 由 [`text`] 的实参替换。
 const TABLE: &[(&str, &str, &str)] = &[
     // ---- 简体中文（原版，保持逐字不变） ----
-    ("zh-CN", "root", "战友（{count}/{n}）"),
-    ("zh-CN", "count_row", "队伍人数：{count}（点击切换）"),
+    ("zh-CN", "root", "战友（{count}/{max}）"),
+    ("zh-CN", "no_profiles", "请用 Setup 的「手动版导入」添加队友"),
+    ("zh-CN", "no_candidates", "请在 Setup 的「队友档案」勾选游戏候选"),
+    ("zh-CN", "count_row", "队伍人数：{count}/{max}（点击切换）"),
+    ("zh-CN", "roster_menu", "出战名单"),
     ("zh-CN", "slot", "{i}号位：{name}（点击切换）"),
     ("zh-CN", "resummon", "立即重新召唤"),
     ("zh-CN", "friendly_fire_on", "友伤：开（{rate}%，点击关闭）"),
@@ -508,8 +511,11 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("zh-CN", "ai_guardian", "守护"),
     ("zh-CN", "ai_aggressive", "激进"),
     // ---- 繁體中文 ----
-    ("zh-TW", "root", "戰友（{count}/{n}）"),
-    ("zh-TW", "count_row", "隊伍人數：{count}（點擊切換）"),
+    ("zh-TW", "root", "戰友（{count}/{max}）"),
+    ("zh-TW", "no_profiles", "請用 Setup 的「手動版匯入」新增隊友"),
+    ("zh-TW", "no_candidates", "請在 Setup 的「隊友檔案」勾選遊戲候選"),
+    ("zh-TW", "count_row", "隊伍人數：{count}/{max}（點擊切換）"),
+    ("zh-TW", "roster_menu", "出戰名單"),
     ("zh-TW", "slot", "{i}號位：{name}（點擊切換）"),
     ("zh-TW", "resummon", "立即重新召喚"),
     ("zh-TW", "friendly_fire_on", "友傷：開（{rate}%，點擊關閉）"),
@@ -536,8 +542,11 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("zh-TW", "ai_guardian", "守護"),
     ("zh-TW", "ai_aggressive", "激進"),
     // ---- English ----
-    ("en", "root", "Comrades ({count}/{n})"),
-    ("en", "count_row", "Party size: {count} (click to change)"),
+    ("en", "root", "Comrades ({count}/{max})"),
+    ("en", "no_profiles", "Open Manual import in Setup"),
+    ("en", "no_candidates", "Select companions in Setup archives"),
+    ("en", "count_row", "Party size: {count}/{max} (click to change)"),
+    ("en", "roster_menu", "Party lineup"),
     ("en", "slot", "Slot {i}: {name} (click to change)"),
     ("en", "resummon", "Resummon now"),
     ("en", "friendly_fire_on", "Friendly fire: ON ({rate}% damage, click to disable)"),
@@ -564,8 +573,11 @@ const TABLE: &[(&str, &str, &str)] = &[
     ("en", "ai_guardian", "Guardian"),
     ("en", "ai_aggressive", "Aggressive"),
     // ---- 日本語 ----
-    ("ja", "root", "戦友（{count}/{n}）"),
-    ("ja", "count_row", "人数：{count}（クリックで変更）"),
+    ("ja", "root", "戦友（{count}/{max}）"),
+    ("ja", "no_profiles", "Setup の Manual import で仲間を追加"),
+    ("ja", "no_candidates", "Setup で仲間の候補を選択"),
+    ("ja", "count_row", "人数：{count}/{max}（クリックで変更）"),
+    ("ja", "roster_menu", "出撃メンバー"),
     ("ja", "slot", "{i}番：{name}（クリックで変更）"),
     ("ja", "resummon", "いますぐ再召喚"),
     ("ja", "friendly_fire_on", "同士討ち：オン（{rate}%ダメージ，クリックで解除）"),
@@ -737,18 +749,21 @@ mod tests {
             ["steam", "manifest", "goldberg", "windows"].contains(&source),
             "unexpected language source {source}"
         );
-    }    #[test]
+    }
+
+    #[test]
     fn text_assembles_for_each_builtin_language() {
         let cases = [
-            ("zh-CN", "战友（2/3）"),
-            ("zh-TW", "戰友（2/3）"),
-            ("en", "Comrades (2/3)"),
-            ("ja", "戦友（2/3）"),
+            ("zh-CN", "战友（7/10）"),
+            ("zh-TW", "戰友（7/10）"),
+            ("en", "Comrades (7/10)"),
+            ("ja", "戦友（7/10）"),
         ];
         for (code, expected) in cases {
             configure(code);
-            assert_eq!(text("root", &[("count", "2"), ("n", "3")]), expected);
-            assert_eq!(text("back", &[]), text("back", &[]));
+            let params = [("count", "7"), ("n", "3"), ("max", "10")];
+            assert_eq!(text("root", &params), expected);
+            assert!(text("count_row", &params).contains("7/10"));
         }
     }
 
@@ -773,6 +788,7 @@ mod tests {
         let keys = [
             "root",
             "count_row",
+            "roster_menu",
             "slot",
             "resummon",
             "friendly_fire_on",

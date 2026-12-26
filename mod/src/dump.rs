@@ -333,6 +333,24 @@ pub unsafe fn dump_clone_info(world: &mut eldenring::cs::WorldChrMan) -> Result<
             // 三份「装备真相」的对照：引擎到底认哪一份？
             info["pgd_chr_asm"] = json!(pgd.equipment.chr_asm.equipment_param_ids);
             info["entries"] = json!(equipment_entry_param_ids(&pgd.equipment.equipment_entries));
+            // The visible model and the inventory used for weapon skills can disagree.
+            // Read only live handles, without mutating the shared inventory.
+            if let Ok(items) = eldenring::cs::CSGaitemImp::instance() {
+                let ids = asm.gaitem_handles[..crate::kit::HAND_SLOTS]
+                    .iter()
+                    .map(|handle| {
+                        if !handle.is_indexed() {
+                            return None;
+                        }
+                        let item = items.gaitems.get(handle.index() as usize)?.as_ref()?.as_ref();
+                        if item.gaitem_handle != *handle {
+                            return None;
+                        }
+                        item.item_id.param_id()
+                    })
+                    .collect::<Vec<_>>();
+                info["inventory_weapon_ids"] = json!(ids);
+            }
             info["gaitem_handles"] = json!(p
                 .chr_asm
                 .as_ref()

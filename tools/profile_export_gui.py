@@ -65,7 +65,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "open_dir": "打开目录",
         "ini_label": "er_echo.ini：",
         "ini_write": "写入 profiles",
-        "ini_hint_missing": "没找到 er_echo.ini（装插件后通常在 mods\\ER-Echo\\）",
+        "ini_hint_missing": "请选择实际加载的 er_echo.dll 旁的 er_echo.ini",
         "lang_label": "安装器界面语言：",
         "menu_lang_label": "游戏内菜单语言：",
         "menu_lang_hint": "推荐「跟随游戏文本」：自动和游戏当前文本语言一致（不会出现方块）。改完立即写进 er_echo.ini，重启游戏生效。",
@@ -88,9 +88,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "no_complete": "没有可导出的角色",
         "no_complete_msg": "选中的角色缺 FaceData/装备，无法导出。",
         "done_title": "导出完成",
-        "done_msg": "写出 {n} 个文件：\n{d}\n\n是否把它们写进 er_echo.ini 的 profiles=？",
+        "done_msg": "已导出 {n} 名队友到 {d}。\n\n用这批队友替换以下配置里的出战候选吗？\n{ini}\n\n会备份原配置，并保留内置队友。",
         "ini_done_title": "已写入配置",
-        "ini_done_msg": "已更新：\n{p}\n\nprofiles={v}\n\n原文件备份为 {b}",
+        "ini_done_msg": "已写入 {p}\n备份在 {b}\n\n重新进入游戏。如果赐福显示「战友（0/10）」，请把队伍人数调到 1 至 10，再点「立即重新召唤」。",
         "ini_fail_title": "写入失败",
         "ini_no_profiles": "还没有导出任何 profile，先导出一次。",
         "ini_missing_msg": "没有找到 er_echo.ini，请先安装插件，或手动选择。",
@@ -116,7 +116,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "row_count": "{n} 个角色",
         "lang_name": "中文",
         "tab_setup": "安装 / 配置",
-        "tab_export": "角色导出",
+        "tab_export": "手动版导入",
+        "manual_hint": "手动版无需重装。选存档 → 读取存档 → 导出角色 → 确认写入 DLL 旁的 er_echo.ini。用 Setup 安装请到「队友档案」。",
         "path_label": "游戏路径：",
         "path_hint": r"...\ELDEN RING\Game   或   ...\Convergence3\ConvergenceER",
         "unknown_short": "未知",
@@ -266,7 +267,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "open_dir": "Open folder",
         "ini_label": "er_echo.ini:",
         "ini_write": "Write profiles",
-        "ini_hint_missing": "er_echo.ini not found (usually in mods\\ER-Echo\\)",
+        "ini_hint_missing": "Select the er_echo.ini next to the loaded er_echo.dll",
         "lang_label": "Installer language:",
         "menu_lang_label": "In-game menu language:",
         "menu_lang_hint": "\"Follow game text\" is recommended: the menu matches the language the game itself is using (no missing-glyph boxes). Changes are written to er_echo.ini immediately; restart the game to apply.",
@@ -289,9 +290,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "no_complete": "Nothing to export",
         "no_complete_msg": "The selected characters have no face/equipment data.",
         "done_title": "Export finished",
-        "done_msg": "Wrote {n} file(s):\n{d}\n\nWrite them into er_echo.ini (profiles=) now?",
+        "done_msg": "Exported {n} companion(s) to {d}.\n\nReplace the candidate list in this file?\n{ini}\n\nSetup will back up the configuration and keep built-in companions.",
         "ini_done_title": "Config updated",
-        "ini_done_msg": "Updated:\n{p}\n\nprofiles={v}\n\nBackup: {b}",
+        "ini_done_msg": "Updated {p}\nBackup saved to {b}\n\nRestart the game. If Comrades shows 0/10 at a Site of Grace, set the party size to 1–10 and resummon.",
         "ini_fail_title": "Write failed",
         "ini_no_profiles": "Nothing exported yet - export first.",
         "ini_missing_msg": "er_echo.ini not found. Install the plugin or pick it manually.",
@@ -317,7 +318,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "row_count": "{n} character(s)",
         "lang_name": "English",
         "tab_setup": "Setup",
-        "tab_export": "Profiles",
+        "tab_export": "Manual import",
+        "manual_hint": "Scan your save, export companions and confirm the er_echo.ini next to the DLL. For Setup installs, use Companion archives.",
         "path_label": "Game path:",
         "path_hint": r"...\ELDEN RING\Game   or   ...\Convergence3\ConvergenceER",
         "unknown_short": "unknown",
@@ -501,7 +503,8 @@ def scan_save(save: pathlib.Path, on_slot=None) -> list[dict]:
     return found
 
 
-def export_profiles(save: pathlib.Path, rows: list[dict], outdir: pathlib.Path) -> list[pathlib.Path]:
+def export_profiles(save: pathlib.Path, rows: list[dict], outdir: pathlib.Path,
+                    *, keep_existing: bool = False) -> list[pathlib.Path]:
     outdir.mkdir(parents=True, exist_ok=True)
     written: list[pathlib.Path] = []
     for row in rows:
@@ -510,7 +513,10 @@ def export_profiles(save: pathlib.Path, rows: list[dict], outdir: pathlib.Path) 
             continue
         profile = core.build_profile(row["slot"], ch, row["payload"], source=save.parent.name)
         out = outdir / f"slot{row['slot']}_{core.sanitize(ch['name'])}.json"
-        out.write_text(json.dumps(profile, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if keep_existing and out.exists():
+            # An older export may now hold progress earned in game.
+            out = out.with_name(f"{out.stem}_{time.time_ns()}.json")
+        archives.write_json(out, profile)
         written.append(out)
     return written
 
@@ -561,6 +567,34 @@ def default_out_dir() -> pathlib.Path:
     return pathlib.Path.cwd() / "profiles"
 
 
+def manual_ini(target: setup_core.Target | None) -> pathlib.Path | None:
+    """Use the selected game's root layout, even when Setup runs from Downloads."""
+    if target is None or target.kind != setup_core.KIND_ME2:
+        return None
+    ini = target.root / "er_echo.ini"
+    if ini.is_file() and (target.root / "er_echo.dll").is_file():
+        return ini
+    return None
+
+
+def manual_save_edition(save: pathlib.Path, target: setup_core.Target | None) -> str:
+    if edition := core.save_edition(save):
+        return edition
+    name = save.name.casefold().removesuffix(".bak")
+    if target and target.kind == setup_core.KIND_ME3 and name in setup_core.save_names(target):
+        return target.edition
+    return "vanilla"
+
+
+def manual_default_save(target: setup_core.Target | None) -> pathlib.Path:
+    if target is None or target.kind == setup_core.KIND_UNKNOWN:
+        return core.pick_default_save()
+    save, why = setup_core.pick_save(target)
+    if not save:
+        raise SystemExit(why)
+    return save
+
+
 def find_inis() -> list[pathlib.Path]:
     seen: list[pathlib.Path] = []
     for d in _app_dirs():
@@ -580,9 +614,7 @@ def find_inis() -> list[pathlib.Path]:
 def game_root_for(ini: pathlib.Path) -> pathlib.Path | None:
     """插件布局 mods/ER-Echo/er_echo.ini → 游戏根目录。
 
-    不在游戏目录里（例如 Convergence 的 `<Conv>\\er-echo\\er_echo.ini`，DLL 的 CWD 仍是
-    Steam 的 Game 目录）时返回 None —— 这时 profiles 必须写绝对路径，否则会被解析到
-    Game 根目录下。
+    对旧版 DLL 也能识别的游戏目录保留相对路径，其他布局使用绝对路径。
     """
     p = ini.parent
     if p.name.lower() == "er-echo" and p.parent.name.lower() == "mods":
@@ -628,12 +660,17 @@ def write_profiles(ini: pathlib.Path, profiles: list[pathlib.Path]) -> tuple[str
                                        "Manage this configuration from Companion archives."))
     root = game_root_for(ini)
     parts = [ini_rel(p, root) for p in profiles]
+    if any("," in part for part in parts):
+        raise ValueError(setup_core.tr("请将档案放入路径不含逗号的目录。",
+                                       "Choose a profile folder without commas in its path."))
     for keep in _builtin_entries(text):
         if keep not in parts:
             parts.append(keep)
     value = ",".join(parts)
     line = f"profiles={value}"
     backup = ini.with_name(ini.name + ".bak-" + time.strftime("%Y%m%d-%H%M%S"))
+    if backup.exists():
+        backup = ini.with_name(backup.name + f"-{time.time_ns()}")
     shutil.copy2(ini, backup)
     if re.search(r"(?m)^\s*profiles\s*=.*$", text):
         text = re.sub(r"(?m)^\s*profiles\s*=.*$", lambda _: line, text)
@@ -641,7 +678,7 @@ def write_profiles(ini: pathlib.Path, profiles: list[pathlib.Path]) -> tuple[str
         text = re.sub(r"(?m)^(\s*\[clone\]\s*)$", lambda m: m.group(1) + "\n" + line, text, count=1)
     else:
         text = text.rstrip() + "\n\n[clone]\n" + line + "\n"
-    ini.write_text(text, encoding="utf-8")
+    archives.atomic_write(ini, text)
     return value, backup
 
 
@@ -653,6 +690,8 @@ def selftest(out_path: str) -> int:
     except SystemExit as exc:
         pathlib.Path(out_path).write_text(f"no save: {exc}\n", encoding="utf-8")
         return 2
+    edition = manual_save_edition(save, None)
+    lookup_tables(core.bundled_tables(edition))
     rows = scan_save(save)
     data = {"save": str(save), "count": len(rows),
             "chars": [{"slot": r["slot"], "name": r["ch"]["name"], "level": r["ch"]["level"],
@@ -779,6 +818,10 @@ def run_gui(start_lang: str | None = None) -> int:
             self.lang_box.setCurrentIndex(0 if self.lang == "zh" else 1)
             self.lang_box.currentIndexChanged.connect(self.on_lang_changed)
             self.masthead.controls.addWidget(self.lang_box)
+
+            self.manual_hint = theme.label("Gold")
+            self.manual_hint.setWordWrap(True)
+            root.addWidget(self.manual_hint)
 
             # 存档
             row1 = QHBoxLayout()
@@ -998,6 +1041,9 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_dump = QPushButton()
             self.btn_dump.clicked.connect(self.setup_dump_tables)
             srow3.addWidget(self.btn_dump)
+            self.btn_add_mod = QPushButton()
+            self.btn_add_mod.clicked.connect(self.add_mod_dll)
+            srow3.addWidget(self.btn_add_mod)
             srow3.addStretch(1)
             advanced.addLayout(srow3)
 
@@ -1109,9 +1155,11 @@ def run_gui(start_lang: str | None = None) -> int:
             self.tabs.addTab(self.setup_tab, "")
             self.tabs.addTab(self.archive_tab, "")
             self.tabs.addTab(export_tab, "")
-            self.tabs.setTabVisible(2, False)
+            self._manual_root = None
+            self.tabs.currentChanged.connect(self.prepare_manual_import)
+            self.save_edit.textChanged.connect(self.clear_scan)
+            self.ini_edit.textChanged.connect(self._update_ini_button)
             self.advanced_toggle.toggled.connect(self.advanced_panel.setVisible)
-            self.advanced_toggle.toggled.connect(lambda checked: self.tabs.setTabVisible(2, checked))
             outer.addWidget(self.tabs, 1)
             self.tabs.setCurrentIndex(0)
 
@@ -1124,9 +1172,8 @@ def run_gui(start_lang: str | None = None) -> int:
             self._save_timer.setSingleShot(True)
             self._save_timer.timeout.connect(self._save_settings)
             self._connect_persistence()
-            self._restore_window_state()
-
             self._restore_settings()
+            self._restore_window_state()
 
         @staticmethod
         def style_table(table):
@@ -1207,7 +1254,7 @@ def run_gui(start_lang: str | None = None) -> int:
                 except TypeError:
                     pass
             self.tabs.setCurrentIndex(
-                max(0, min(1, self._saved_int("tab", 0))))
+                max(0, min(self.tabs.count() - 1, self._saved_int("tab", 0))))
 
         def _restore_settings(self):
             inis = find_inis()
@@ -1278,9 +1325,9 @@ def run_gui(start_lang: str | None = None) -> int:
                     self.log(self.t("log_nosave"))
             else:
                 try:
-                    self.save_edit.setText(str(core.pick_default_save()))
+                    self.save_edit.setText(str(manual_default_save(self.current_target)))
                     self.log(self.t("log_autosave"))
-                except SystemExit:
+                except (SystemExit, OSError, ValueError):
                     self.log(self.t("log_nosave"))
             self._update_ini_button()
 
@@ -1435,6 +1482,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self.tabs.setTabText(0, self.t("tab_setup"))
             self.tabs.setTabText(1, tr("队友档案", "Companion archives"))
             self.tabs.setTabText(2, self.t("tab_export"))
+            self.manual_hint.setText(self.t("manual_hint"))
             self.advanced_toggle.setText(tr("高级设置", "Advanced settings"))
             self.btn_rename_archive.setText(tr("重命名…", "Rename…"))
             self.btn_rename_archive.setAccessibleName(tr("重命名档案", "Rename archive"))
@@ -1471,6 +1519,11 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_install.setText(tr("一键配置", "Set up ER Echo"))
             self.btn_uninstall.setText(self.t("uninstall"))
             self.btn_dump.setText(self.t("dump_tables"))
+            self.btn_add_mod.setText(tr("添加模组 DLL…", "Add mod DLL…"))
+            self.btn_add_mod.setToolTip(tr(
+                "配置好游戏后，可选择光荣商人等模组的 DLL，加入当前启动配置。不会复制或运行文件。",
+                "After setup, add a mod such as Glorious Merchant to the active loader profile. "
+                "The DLL stays in place and loads the next time you launch the game."))
             self.save2_label.setText(tr("额外存档位置", "Additional saves"))
             self.btn_save2.setText(self.t("browse"))
             self.btn_save_folder.setText(tr("选文件夹…", "Folder…"))
@@ -1529,7 +1582,9 @@ def run_gui(start_lang: str | None = None) -> int:
         def busy(self, on: bool, msg: str = ""):
             self._busy = on
             for b in (self.btn_scan, self.btn_export_sel, self.btn_export_all,
-                      self.btn_install, self.btn_uninstall, self.btn_detect, self.btn_dump,
+                      self.save_edit, self.btn_auto, self.btn_browse, self.btn_ini,
+                      self.ini_edit, self.out_edit, self.btn_out,
+                      self.btn_install, self.btn_uninstall, self.btn_detect, self.btn_dump, self.btn_add_mod,
                       self.btn_launch, self.chk_admin, self.btn_get_me2,
                       self.btn_get_me3, self.btn_loader_guide,
                       self.loader_box, self.me3_edit, self.btn_me3_browse,
@@ -1558,7 +1613,7 @@ def run_gui(start_lang: str | None = None) -> int:
             QMessageBox.critical(self, self.t("error_title"), msg[-1500:])
 
         def _update_ini_button(self):
-            ok = bool(self.ini_edit.text().strip()) and bool(self.written)
+            ok = not self._busy and bool(self.ini_edit.text().strip()) and bool(self.written)
             self.btn_write_ini.setEnabled(ok)
             self.btn_write_ini.setToolTip("" if ok else self.t("ini_no_profiles"))
 
@@ -1574,7 +1629,8 @@ def run_gui(start_lang: str | None = None) -> int:
             self.blocked_archives = bool(valid and permissions.archive_storage_denied(archives.archive_roots(target)))
             warnings = []
             if self.low_integrity:
-                warnings.append(tr("Setup 正在以低完整性运行。", "Setup is running at low integrity."))
+                warnings.append(tr("Setup 正在以低完整性运行。加载器可能无法写入临时文件或启动游戏。",
+                                   "Setup has low integrity. The loader may fail to write temporary files or launch the game."))
             if self.blocked_install:
                 warnings.append(tr("游戏配置位置拒绝写入。", "Windows denied write access to the game setup location."))
             if self.blocked_archives:
@@ -1695,7 +1751,10 @@ def run_gui(start_lang: str | None = None) -> int:
             self.archive_table.setRowCount(0)
             archive = self.selected_archive()
             if archive is None:
-                if self.current_target and self.current_target.kind != setup_core.KIND_UNKNOWN:
+                if manual_ini(self.current_target) and not self.current_target.ini_path.is_file():
+                    self.archive_status.setText(tr("检测到手动安装版。请在「手动版导入」添加队友。",
+                                                   "Manual installation detected. Use Manual import."))
+                elif self.current_target and self.current_target.kind != setup_core.KIND_UNKNOWN:
                     self.archive_status.setText(tr("当前游戏暂无队友档案。可从存档新建一份。",
                                                    "No companion archives for this game. Scan saves to create one."))
                 else:
@@ -1738,8 +1797,25 @@ def run_gui(start_lang: str | None = None) -> int:
                                              Qt.CheckState.Checked if candidates else Qt.CheckState.Unchecked)
             edition = (tr("原版", "Vanilla") if self.current_target.kind == setup_core.KIND_ME2
                        else tr("法魂版", "Convergence"))
-            self.archive_status.setText(tr(f"{edition} · {count} 名队友 · {candidates} 名游戏候选",
-                                           f"{edition} · {candidates} of {count} included in game"))
+            status = tr(f"{edition} · {count} 名队友 · {candidates} 名游戏候选",
+                        f"{edition} · {candidates} of {count} included in game")
+            archive = self.selected_archive()
+            if not count:
+                status = tr("档案为空。选择「新建并扫描存档」导入角色。",
+                            "Empty archive. Scan saves into a new archive.")
+            elif not candidates:
+                status = tr("未勾选游戏候选。勾选队友后，回到赐福点「立即重新召唤」。",
+                            "No candidates. Check companions, then resummon at a Site of Grace.")
+            elif archive and archive != self.active_archive:
+                status += tr(" · 点「使用此档案」切换", " · Select Use this archive to switch")
+            elif archive:
+                try:
+                    if archives.read_json(archive.with_name("roster.json")).get("count") == 0:
+                        status = tr(f"已选 {candidates} 名候选。请在赐福的「战友」调高队伍人数，再立即重新召唤。",
+                                    f"{candidates} selected. Raise party size at a Site of Grace and resummon.")
+                except (OSError, ValueError):
+                    pass  # The first summon creates roster.json.
+            self.archive_status.setText(status)
 
         def archive_actions_changed(self):
             target = self.current_target
@@ -2202,6 +2278,7 @@ def run_gui(start_lang: str | None = None) -> int:
             """按当前路径/目标类型刷新「一键启动」按钮和说明（原版 vs Convergence）。"""
             def allow_launch(enabled):
                 self.btn_launch.setEnabled(enabled)
+                self.btn_add_mod.setEnabled(enabled and not self._busy)
                 theme.primary(self.btn_launch, enabled)
                 theme.primary(self.btn_install, not enabled)
 
@@ -2224,7 +2301,11 @@ def run_gui(start_lang: str | None = None) -> int:
             allow_launch(plan.ok)
             self.btn_launch.setToolTip("" if plan.ok else plan.reason)
             if not plan.ok:
-                if plan.code == "install-missing":
+                if plan.code == "install-missing" and manual_ini(self.current_target):
+                    self.launch_label.setText(setup_core.tr(
+                        "已检测到手动版。用「手动版导入」添加队友，仍从原加载器启动。",
+                        "Manual install found. Use Manual import and launch from your existing loader."))
+                elif plan.code == "install-missing":
                     self.launch_label.setText(setup_core.tr(
                         "点击「一键配置」扫描存档并启用启动按钮。",
                         "Set up ER Echo to scan saves and enable launch."))
@@ -2236,13 +2317,45 @@ def run_gui(start_lang: str | None = None) -> int:
                 return
             loader = "me3" if plan.method.startswith("me3") else "Mod Engine 2"
             mode = (" · Seamless Coop" if plan.seamless else "")
+            config = f" · {plan.loader_config.name}" if plan.loader_config else ""
             self.launch_label.setText(setup_core.tr(
-                f"可以启动 · {loader}{mode}", f"Ready to launch · {loader}{mode}"))
+                f"可以启动 · {loader}{mode}{config}", f"Ready to launch · {loader}{mode}{config}"))
             self.launch_label.setToolTip(plan.summary)
 
         def on_admin_toggled(self, _checked: bool):
             self._schedule_save()
             self.update_launch_state()
+
+        def add_mod_dll(self):
+            if not self.offline():
+                return
+            tr = setup_core.tr
+            title = tr("添加模组 DLL", "Add mod DLL")
+            try:
+                plan = setup_core.plan_launch(self.path_edit.text().strip(), me3_path=self._me3_override())
+                config = plan.loader_config
+                if not plan.ok or not config:
+                    raise ValueError(plan.reason)
+                filename, _ = QFileDialog.getOpenFileName(self, title, str(plan.cwd), "Mod DLL (*.dll)")
+                if not filename:
+                    return
+                question = tr(
+                    f"将以下文件加入 {config.name} 吗？\n{filename}\n\n"
+                    "下次启动游戏会加载此 DLL。请只选择可信的模组，并保留它的原文件和配套资源。Setup 会备份配置。",
+                    f"Add this file to {config.name}?\n{filename}\n\n"
+                    "The game will load it on the next launch. Choose only trusted mods and keep "
+                    "the DLL and its resources in place. Setup will back up the profile.")
+                if QMessageBox.question(self, title, question, QMessageBox.Yes | QMessageBox.No,
+                                        QMessageBox.No) != QMessageBox.Yes:
+                    return
+                changed = setup_core.add_mod_dll(plan, pathlib.Path(filename), self.setup_log)
+            except (OSError, ValueError, KeyError) as exc:
+                QMessageBox.warning(self, title, str(exc))
+                return
+            message = (tr("已添加，下次启动游戏时加载。", "Added. It will load on the next launch.")
+                       if changed else tr("此 DLL 已在启动配置中。", "This DLL is already registered."))
+            self.setup_log(f"{message} {config}")
+            QMessageBox.information(self, title, f"{message}\n{config}")
 
         def setup_launch(self):
             """一键启动：原版走 ME2 bat，Convergence 走 me3（自动选无缝/普通配置）。"""
@@ -2453,11 +2566,42 @@ def run_gui(start_lang: str | None = None) -> int:
                     n=len(res.get("removed") or []), m=len(res.get("restored") or [])))
 
         # ---------------- 选择
+        def prepare_manual_import(self, index):
+            if index != 2 or self._busy:
+                return
+            ini = manual_ini(self.current_target)
+            if ini is None:
+                if self._manual_root and self.ini_edit.text() == str(self._manual_root / "er_echo.ini"):
+                    self.ini_edit.clear()
+                    self.out_edit.clear()
+                    self.clear_scan()
+                self._manual_root = None
+                return
+            if self._manual_root == ini.parent:
+                return
+            if self._manual_root:
+                self.clear_scan()
+            self._manual_root = ini.parent
+            self.ini_edit.setText(str(ini))
+            self.out_edit.setText(str(ini.parent / "profiles"))
+            self.written = []
+            self._update_ini_button()
+            self.log(self.t("log_ini_found").format(p=ini))
+            extra = self.save2_edit.text().strip()
+            if extra and pathlib.Path(extra).is_file():
+                self.save_edit.setText(extra)
+
+        def clear_scan(self):
+            self.rows = []
+            self.table.setRowCount(0)
+            self.written = []
+            self._update_ini_button()
+
         def auto_detect(self):
             try:
-                self.save_edit.setText(str(core.pick_default_save()))
+                self.save_edit.setText(str(manual_default_save(self.current_target)))
                 self.log(self.t("log_autosave"))
-            except SystemExit as exc:
+            except (SystemExit, OSError, ValueError) as exc:
                 QMessageBox.warning(self, self.t("no_save"), str(exc))
 
         def browse_save(self):
@@ -2487,6 +2631,7 @@ def run_gui(start_lang: str | None = None) -> int:
 
         # ---------------- 读取
         def scan(self):
+            self.clear_scan()
             text = self.save_edit.text().strip()
             if not text:
                 return
@@ -2496,14 +2641,11 @@ def run_gui(start_lang: str | None = None) -> int:
                 return
             self.busy(True, self.t("scanning"))
             self.log(self.t("log_scan_start").format(p=save))
+            target = self.current_target
 
             def fn(log):
-                edition = "convergence" if save.suffix.lower() == ".cnv" else "vanilla"
-                try:
-                    tables_dir = setup_core.payload_dir() / "tables" / edition
-                except SystemExit:
-                    tables_dir = pathlib.Path(__file__).resolve().parents[1] / "install" / "tables" / edition
-                tables = lookup_tables(tables_dir if tables_dir.is_dir() else None)
+                edition = manual_save_edition(save, target)
+                tables = lookup_tables(core.bundled_tables(edition))
                 log(self.t("log_equip_table").format(n=tables["equip"]) if tables["equip"]
                     else self.t("log_no_equip"))
                 log(self.t("log_magic_table").format(n=tables["magic"]) if tables["magic"]
@@ -2562,7 +2704,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self.log(self.t("log_export").format(n=len(rows), d=outdir))
 
             def fn(log):
-                written = export_profiles(save, rows, outdir)
+                written = export_profiles(save, rows, outdir, keep_existing=True)
                 for p in written:
                     log(self.t("log_written").format(p=p))
                 log(self.t("log_export_done").format(n=len(written), d=outdir))
@@ -2575,15 +2717,22 @@ def run_gui(start_lang: str | None = None) -> int:
             self._update_ini_button()
             if not written:
                 return
+            if not pathlib.Path(self.ini_edit.text().strip()).is_file():
+                QMessageBox.information(self, self.t("done_title"), setup_core.tr(
+                    f"已导出到 {outdir}。要在游戏里使用，请浏览选择 DLL 旁的 er_echo.ini，再点「写入 profiles」。",
+                    f"Exported to {outdir}. Select er_echo.ini next to the DLL and click Write profiles."))
+                return
             answer = QMessageBox.question(
                 self, self.t("done_title"),
-                self.t("done_msg").format(n=len(written), d=outdir),
+                self.t("done_msg").format(n=len(written), d=outdir, ini=self.ini_edit.text().strip()),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
             if answer == QMessageBox.Yes:
                 self.write_ini_clicked()
 
         # ---------------- 写 ini
         def write_ini_clicked(self):
+            if not self.offline():
+                return
             ini = pathlib.Path(self.ini_edit.text().strip())
             if not ini.is_file():
                 QMessageBox.warning(self, self.t("ini_fail_title"), self.t("ini_missing_msg"))

@@ -22,21 +22,30 @@
 
 .PARAMETER OutDir
   输出目录，默认 dist\nexus\<Version>。
+
+.PARAMETER LocalOnly
+  本地验收包使用单独的暂存目录和输出目录，不更新仓库的发版校验清单。
 #>
 [CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')]
     [string]$Version = '0.4.0',
     [switch]$SkipBuild,
-    [string]$OutDir
+    [string]$OutDir,
+    [switch]$LocalOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot          # er-echo/
 . (Join-Path $PSScriptRoot 'gamedir.ps1')
 $game = Get-ErEchoGameDir   # 源码已搬出游戏目录，统一走探测（见 gamedir.ps1）
-if (-not $OutDir) { $OutDir = Join-Path $repo "dist\nexus\$Version" }
-$stageRoot = Join-Path $repo "build\nexus-stage\$Version"
+if ($LocalOnly) {
+    if (-not $OutDir) { $OutDir = Join-Path $repo "dist\local\$Version" }
+    $stageRoot = Join-Path $repo "build\local-stage\$Version"
+} else {
+    if (-not $OutDir) { $OutDir = Join-Path $repo "dist\nexus\$Version" }
+    $stageRoot = Join-Path $repo "build\nexus-stage\$Version"
+}
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 $mainDir = Join-Path $stageRoot "ER-Echo-$Version"
@@ -155,9 +164,9 @@ $iniText = ($iniText -split "`r?`n" | Where-Object { $_ -notmatch 'from_save_acc
 $header = @'
 ; ============================================================
 ; ER Echo (Nexus release)
-; 1) 导出你自己的角色：er-echo\tools\export_profile_from_save.py --slot N -o profiles\me.json
-; 2) 把 [clone] 的 profiles= 改成你的文件（保留末尾的 builtin_sanvenir.json 即可继续带内置角色）
-; 3) config_eldenring.toml 的 external_dlls 里加上 "er_echo.dll"
+; 1) 在 ME2 的 external_dlls 数组加入 "er_echo.dll"，在 mods 数组挂载随包的 mod 目录。
+; 2) 用独立下载的 Setup → 手动版导入，读取存档，导出角色并确认写入本文件。无需重装。
+; 3) 也可用 er-echo\tools\export_profile_from_save.py 导出，在 [clone] 的 profiles= 填写路径。
 ; 默认只带内置角色 Sanvenir（彩蛋 / 备用，Lv1）；profile.example.json 只是格式示例。
 ; ============================================================
 
@@ -212,15 +221,23 @@ INSTALL
          enabled = true
          loose_params = false
          mods = [ { enabled = true, name = "er-echo", path = "mod" } ]
-     See er-echo\install\config.snippet.toml. The mod folder carries the talk ESD that
-     the grace-menu patch needs; without it there is no "Comrades" entry.
-  3. Export a character:
+     Keep existing entries. The mod folder provides companion AI and the grace menu.
+  3. To import a character, download the full Setup ZIP separately. Open Setup, pick
+     this Game folder and choose "Manual import". Load a save, export your selection
+     and confirm the er_echo.ini beside the DLL. No reinstall or Python required.
+     Alternatively, export from the command line with Python:
         python er-echo\tools\export_profile_from_save.py --list
         python er-echo\tools\export_profile_from_save.py --slot 2 -o profiles\slot2.json
      then set  profiles=profiles/slot2.json  under [clone] in er_echo.ini.
      The bundled profiles\builtin_sanvenir.json (Sanvenir, Lv1) already works as a spare
      companion - keep it at the end of profiles= and append your own files.
   4. Launch with launchmod_eldenring.bat (not through Steam).
+
+手动版显示「战友（0/10）」时，可另下完整 Setup 包，选好游戏目录，直接打开「手动版导入」。
+读取存档，选中角色并导出，确认写入 er_echo.dll 旁的 er_echo.ini，重新进入游戏。
+导入会备份配置，保留已列出的内置队友，另存同名角色的档案。无需再点「一键配置」。
+已有游戏候选但显示 0/10 时，到赐福提高队伍人数，再点「立即重新召唤」。
+换武器后重召可更新武器自带战技，另装的战灰不会复制。
 
 IF IT DOES NOT START
   * Console flashes, nothing happens; Event Viewer: modengine2_launcher.exe /
@@ -368,7 +385,8 @@ Say ("DLL SHA256: {0}" -f $dllHash)
 # 发布目录保留本版本的清单，仓库中的副本便于在源码页上核对。
 $sumFile = Join-Path $OutDir 'release-checksums.txt'
 $lines = @()
-$lines += ("ER Echo " + $Version + " - Nexus release artifacts")
+$label = if ($LocalOnly) { 'local verification build' } else { 'Nexus release artifacts' }
+$lines += ("ER Echo " + $Version + " - " + $label)
 $lines += ("generated " + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'))
 $lines += ''
 $lines += ("er_echo.dll  {0} bytes  SHA256 {1}" -f (Get-Item -LiteralPath $builtDll).Length, $dllHash)
@@ -379,8 +397,9 @@ foreach ($z in @($setupZip, $mainZip, $fallbackZip)) {
     $lines += ("{0}  {1} bytes  SHA256 {2}" -f (Split-Path -Leaf $z), $len, $h)
 }
 [IO.File]::WriteAllText($sumFile, (($lines -join "`r`n") + "`r`n"), [Text.UTF8Encoding]::new($false))
-Copy-Item -LiteralPath $sumFile -Destination (Join-Path $repo 'nexus\release-checksums.txt') -Force
 Say ("[ok] 校验清单: {0}" -f $sumFile) 'Green'
+if ($LocalOnly) { exit 0 }
+Copy-Item -LiteralPath $sumFile -Destination (Join-Path $repo 'nexus\release-checksums.txt') -Force
 
 Say '下一步：按 nexus\checklist.md 上传；游戏内素材见 nexus\shotlist.md。'
 exit 0

@@ -268,6 +268,9 @@ pub fn trim_extra_buddy_groups(
     let mut marked = 0usize;
     for pair in mgr.groups.iter_mut() {
         for group in pair.second.iter_mut() {
+            if !rows.contains(&(group.buddy_param_id as u32)) {
+                continue;
+            }
             // 已经在消失（flag + delay=0）的组不算「保留名额」
             let despawning = group.disappear_requested && group.disappear_delay_sec <= 0.0;
             if despawning {
@@ -339,7 +342,7 @@ pub fn dismiss_defeated_groups(world: &mut WorldChrMan, rows: &[u32], members: &
     }
 }
 
-fn request_group_dismissal(group: &mut SummonBuddyGroup, source: &str) {
+pub(super) fn request_group_dismissal(group: &mut SummonBuddyGroup, source: &str) {
     group.disappear_requested = true;
     group.disappear_delay_sec = 0.0;
     log::info!(

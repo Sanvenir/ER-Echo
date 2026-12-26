@@ -584,11 +584,75 @@ pub unsafe fn copy_buddy_row(
 pub static BASE_BUDDY_TRIGGER: std::sync::atomic::AtomicI32 =
     std::sync::atomic::AtomicI32::new(0);
 
-/// 用 `BuddyParam.trigger_sp_effect_id` 控制实际召唤几个。
-///
-/// 3 个载体行共享同一个 trigger（232000 = 离群野狼），引擎按 trigger 找出整组；
-/// 把第 4 个以后的行 trigger 改成 -1，它们就不会被这次召唤带出来。
-/// `count = 0` 时全部改 -1 —— 等于「这次不召唤任何人」。
+/// Keep the configured rows first, including for existing INIs. Only borrow
+/// unused placeholders. A mod may have assigned a real NPC to one.
+pub fn companion_rows(repo: &SoloParamRepository, configured: &[u32]) -> Vec<u32> {
+    use crate::roster::MAX_SLOTS;
+    let mut rows = Vec::with_capacity(MAX_SLOTS);
+    for &id in configured {
+        if rows.len() == MAX_SLOTS {
+            break;
+        }
+        if repo.get::<BuddyParam>(id).is_none() {
+            log::warn!("config: BuddyParam {id} not found");
+        } else if !rows.contains(&id) {
+            rows.push(id);
+        }
+    }
+    if rows.is_empty() {
+        return rows;
+    }
+    for id in [32300000, 32400000, 32500000, 32600000, 32700000, 32800000,
+               32900000, 33000000, 20228000, 20229000, 20230000] {
+        if rows.len() == MAX_SLOTS {
+            break;
+        }
+        let Some(r) = repo.get::<BuddyParam>(id) else { continue };
+        if !rows.contains(&id) && r.npc_param_id() == -1 && r.npc_think_param_id() == -1
+            && r.npc_param_id_ridden() == -1 && r.npc_think_param_id_ridden() == -1
+            && r.npc_player_init_param_id() == -1
+        {
+            rows.push(id);
+        }
+    }
+    if rows.len() < MAX_SLOTS {
+        log::warn!("config: only {} usable companion rows", rows.len());
+    }
+    rows
+}
+
+/// Distinct native placement origins. Preserve the small party triangle, then use
+/// a single ring or two staggered rings, leaving the player's centre clear.
+fn spawn_offset(slot: usize, count: usize) -> (f32, f32) {
+    if count <= 3 {
+        return [(-0.95, -0.55), (0.95, -0.55), (0.0, 1.1)][slot];
+    }
+    let inner = if count <= 6 { count } else if count <= 8 { 3 } else { 4 };
+    let (radius, turns) = if slot < inner {
+        (if count <= 6 { 2.0 } else { 1.55 }, slot as f32 / inner as f32)
+    } else {
+        (3.4, ((slot - inner) as f32 + 0.5) / (count - inner) as f32)
+    };
+    let (x, z) = (std::f32::consts::TAU * turns).sin_cos();
+    (radius * x, radius * z)
+}
+
+#[cfg(test)]
+#[test]
+fn all_formations_have_separate_origins_within_recall_distance() {
+    for count in 1..=crate::roster::MAX_SLOTS {
+        for i in 0..count {
+            let (x, z) = spawn_offset(i, count);
+            assert!((1.0..=3.41).contains(&x.hypot(z)));
+            for j in 0..i {
+                let (u, v) = spawn_offset(j, count);
+                assert!((x - u).hypot(z - v) >= 1.8, "count={count} slots={i},{j}");
+            }
+        }
+    }
+}
+
+/// The manager caches the trigger chain separately. Keep its head when disabled.
 pub unsafe fn apply_buddy_count(rows: &[u32], count: usize) -> (usize, i32) {
     use std::sync::atomic::Ordering;
     let Some(repo) = repo() else { return (0, 0) };
@@ -609,6 +673,11 @@ pub unsafe fn apply_buddy_count(rows: &[u32], count: usize) -> (usize, i32) {
         };
         // 第 0 行永远保留 trigger：引擎的 trigger→BuddyParam 映射链以它为键，
         // 全改成 -1 会让键消失，之后再调回 1 人就召不出来了（实测）。
+        if i < count {
+            let (x, z) = spawn_offset(i, count);
+            row.set_x_offset(x);
+            row.set_z_offset(z);
+        }
         let want = if i == 0 || i < count { base } else { -1 };
         if row.trigger_sp_effect_id() != want {
             row.set_trigger_sp_effect_id(want);
@@ -637,17 +706,12 @@ pub unsafe fn buff_clone_rows() {
     }
 }
 
-// ---------------------------------------------------------------- 队友 AI（每号位一行 think）
+// ---------------------------------------------------------------- 队友 AI
 
-/// 队友号位数（和 `roster::MAX_SLOTS` 一致；roster 依赖 ui/i18n，这里不反向引用）。
-pub const AI_SLOT_COUNT: usize = 3;
+pub const AI_SLOT_COUNT: usize = crate::roster::MAX_SLOTS;
+pub const PRESET_THINK_ROWS: [u32; 5] = [100000020, 100000030, 100000040, 100000050, 100000060];
 
-/// 每个号位用哪一行 `NpcThinkParam`。0 = 没有独立行（该号位跟随全局 `think_row`）。
-///
-/// 为什么要独立行：`NpcThinkParam` 是按行共享的，三个克隆体都用 100000010 的话
-/// 改一个人的交战半径就是改所有人的。赐福菜单里选择「队友 AI」后，把
-/// `teammate_think_rows[i]` 作为第 i 个队友的 think 行（`BuddyParam.npc_think_param_id`），
-/// 每行先整行复制基准行、再只改这个队友的 4 个字段。
+/// Default pool is shared by identical AI weights. Custom lists retain one row per slot.
 static AI_THINK_ROWS: Mutex<[u32; AI_SLOT_COUNT]> = Mutex::new([0; AI_SLOT_COUNT]);
 static REDUCE_AVOIDANCE: AtomicBool = AtomicBool::new(true);
 
@@ -662,6 +726,7 @@ pub fn reduce_avoidance() -> bool {
 
 /// 设置每号位的 think 行（来自 ini `[ai] teammate_think_rows=` 或 IPC）。
 pub fn set_teammate_think_rows(rows: &[u32]) {
+    let rows = if rows == &PRESET_THINK_ROWS[..3] { &PRESET_THINK_ROWS[..] } else { rows };
     let mut out = [0u32; AI_SLOT_COUNT];
     for (dst, src) in out.iter_mut().zip(rows.iter()) {
         *dst = *src;
@@ -752,7 +817,7 @@ pub unsafe fn write_think_weights(
     })
 }
 
-/// 给第 `slot` 个队友位写 AI 到它的独立 think 行，返回实际使用的行。
+/// 将队友 AI 写入选定的 think 行，返回实际使用的行。
 ///
 /// `None` = 这个号位没有独立行（配置缺失 / 行在 regulation 里不存在），
 /// 该号位跟随全局 `think_row`（和加这个功能之前完全一样）。
@@ -880,7 +945,7 @@ pub unsafe fn apply_weights(w: &Weights) {
 /// 所以「每个队友自己的体型」必须让它在出生时就读到自己的 FACE_PARAM 行。
 ///
 /// 这个探针只读：列出 `CharaInitParam` / `FACE_PARAM` 的 id 空间、26050 的字段、
-/// 以及它指向的那一行体型值，用来判断能不能「复制几行给三个号位」。
+/// 以及它指向的那一行体型值，用来判断能不能「复制几行给各个号位」。
 pub unsafe fn probe_init(init_id: u32) -> Result<serde_json::Value, String> {
     let repo = repo().ok_or("no SoloParamRepository")?;
 
@@ -953,7 +1018,7 @@ pub unsafe fn probe_init(init_id: u32) -> Result<serde_json::Value, String> {
 /// `CharaInitParam(init_id).npc_player_face_gen_id` 指向的 FACE_PARAM 行。
 ///
 /// 验证用：改完 `resummon`，新召唤的克隆体会在建模型时读到这份体型。
-/// 注意这是**共享**行 —— 三个克隆体会用同一个体型；正式版要给每号位各复制一行。
+/// 注意这是**共享**行 —— 所有克隆体会用同一个体型；正式版要给每号位各复制一行。
 pub unsafe fn write_face_body_from_profile(
     init_id: u32,
     profile_index: usize,
@@ -1027,7 +1092,7 @@ pub unsafe fn write_face_body_from_profile(
 
 /// 拟态泪滴本体用的 init 行；我们的载体骨灰行默认也指向它。
 pub const MIMIC_INIT_ROW: u32 = 26050;
-const TEAMMATE_SLOTS: usize = 3;
+const TEAMMATE_SLOTS: usize = crate::roster::MAX_SLOTS;
 
 static TEAMMATE_INIT_ROWS: Mutex<[u32; TEAMMATE_SLOTS]> = Mutex::new([0; TEAMMATE_SLOTS]);
 static TEAMMATE_FACE_ROWS: Mutex<[u32; TEAMMATE_SLOTS]> = Mutex::new([0; TEAMMATE_SLOTS]);
@@ -1073,7 +1138,104 @@ pub(crate) fn bolt_for_slot(repo: &SoloParamRepository, id: i32) -> i32 {
     }
 }
 
-/// 给 1/2/3 号位各准备一行「出生参数」：把 26050 整行复制到空闲 init 行，
+/// ChrAsm alone only changes the visible weapon. The engine resolves GetArtsID
+/// and L2 through the equipped inventory item created from CharaInitParam.
+pub(crate) fn hand_weapon(repo: &SoloParamRepository, slot: usize, id: i32) -> i32 {
+    use eldenring::cs::{EquipParamWeapon, ReinforceParamWeapon};
+    resolve_hand_weapon(id, |base| {
+        let row = repo.get::<EquipParamWeapon>(base as u32)?;
+        let allowed = if slot % 2 == 0 {
+            row.left_hand_equipable()
+        } else {
+            row.right_hand_equipable()
+        };
+        Some((allowed, i32::from(row.reinforce_type_id())))
+    }, |row| repo.get::<ReinforceParamWeapon>(row as u32).is_some())
+}
+
+fn resolve_hand_weapon(
+    id: i32,
+    weapon: impl Fn(i32) -> Option<(bool, i32)>,
+    reinforced: impl Fn(i32) -> bool,
+) -> i32 {
+    if id <= 0 || id / 100 == 1100 {
+        return -1; // The engine creates its own bare-hand item for empty slots.
+    }
+    // An overhaul can define an exact custom row, even for a non-round ID.
+    if let Some((allowed, _)) = weapon(id) {
+        return if allowed { id } else { -1 };
+    }
+    let level = id % 100;
+    if !(1..=25).contains(&level) {
+        return -1;
+    }
+    let base = id - level;
+    let Some((true, kind)) = weapon(base) else { return -1 };
+    // A different edition may lack this upgrade. Keep the weapon and affinity
+    // at +0 in both the native inventory and ChrAsm, leaving the profile intact.
+    if reinforced(kind + level) { id } else { base }
+}
+
+fn set_spawn_weapons(
+    row: &mut eldenring::param::CHARACTER_INIT_PARAM,
+    ids: [i32; crate::kit::HAND_SLOTS],
+) {
+    let [left, right, left2, right2, left3, right3] = ids;
+    row.set_equip_wep_left(left);
+    row.set_equip_wep_right(right);
+    row.set_equip_subwep_left(left2);
+    row.set_equip_subwep_right(right2);
+    row.set_equip_subwep_left3(left3);
+    row.set_equip_subwep_right3(right3);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hand_weapons_follow_the_active_editions_reinforcement_table() {
+        let weapon = |id| match id {
+            3000100 | 3000178 => Some((true, 400)),
+            3000112 => Some((false, 400)),
+            _ => None,
+        };
+        let supported = |id| resolve_hand_weapon(id, weapon, |row| (400..=410).contains(&row));
+        assert_eq!(supported(3000109), 3000109);
+        assert_eq!(supported(3000125), 3000100);
+        assert_eq!(resolve_hand_weapon(3000125, weapon, |row| row == 425), 3000125);
+        assert_eq!(supported(3000178), 3000178);
+        for invalid in [-1, 0, 110000, 3000112, 3000126, 3000200, 3000205] {
+            assert_eq!(supported(invalid), -1);
+        }
+    }
+
+    #[test]
+    fn spawn_and_refresh_resolve_the_same_six_weapons() {
+        let base = [3100010, 1040009, 2000000, 3000125, 2200000, 2600000, -1, 52030000];
+        let mut overrides = crate::roster::Loadout::default();
+        overrides.equipment[1] = Some(3000105);
+        overrides.equipment[2] = Some(-1);
+        overrides.equipment[9] = Some(52000000);
+        let ids = crate::kit::resolved_equipment(&base, &overrides);
+        assert_eq!([ids[7], ids[9], ids[21]], [52030000, 52000000, -1]);
+
+        // The generated PARAM is a plain C record of numeric fields only.
+        let mut row = unsafe { std::mem::zeroed::<eldenring::param::CHARACTER_INIT_PARAM>() };
+        set_spawn_weapons(&mut row, ids[..6].try_into().unwrap());
+        assert_eq!(
+            [row.equip_wep_left(), row.equip_wep_right(),
+             row.equip_subwep_left(), row.equip_subwep_right(),
+             row.equip_subwep_left3(), row.equip_subwep_right3()],
+            [3100010, 3000105, -1, 3000125, 2200000, 2600000]
+        );
+        assert_eq!(base[1], 1040009);
+        set_spawn_weapons(&mut row, [-1; 6]);
+        assert_eq!([row.equip_wep_right(), row.equip_subwep_left3()], [-1, -1]);
+    }
+}
+
+/// 给所有出战号位各准备一行「出生参数」：把 26050 整行复制到空闲 init 行，
 /// 再把该行指向的 FACE_PARAM 行里的体型（5 个滑条 + gender）改成对应档案。
 ///
 /// 为什么要这么做：体型是**建模型时**从 `CharaInitParam -> FACE_PARAM` 烘焙的
@@ -1084,7 +1246,7 @@ pub unsafe fn setup_teammate_bodies(
     repo: &mut SoloParamRepository,
     profiles: &[crate::profile::Profile],
     buddy_rows: &[u32],
-    bolts: &[[i32; 2]; TEAMMATE_SLOTS],
+    equipment: &[[i32; crate::profile::SLOT_COUNT]; TEAMMATE_SLOTS],
 ) -> Result<serde_json::Value, String> {
     if profiles.is_empty() {
         return Err("no profiles loaded".into());
@@ -1127,7 +1289,7 @@ pub unsafe fn setup_teammate_bodies(
     used_face.sort_unstable();
     used_face.dedup();
 
-    // 2) 选行：优先复用上次我们自己建的 3 行（它们已经被载体行引用，不算“别人在用”），
+    // 2) 选行：优先复用上次为队友保留的行（它们已经被载体行引用，不算“别人在用”），
     //    不够再从大到小挑空闲行 —— 避免每次改人数/档案都吃掉新的备用行。
     let prev_init = teammate_init_rows();
     let prev_face = teammate_face_rows();
@@ -1177,8 +1339,9 @@ pub unsafe fn setup_teammate_bodies(
 
     // 3) 为每个号位复制 init + face 行，并按档案写体型
     let mut out = Vec::with_capacity(TEAMMATE_SLOTS);
-    let mut init_rows = [0u32; TEAMMATE_SLOTS];
-    let mut face_rows = [0u32; TEAMMATE_SLOTS];
+    // Keep reservations for temporarily inactive slots across 10 -> 3 -> 10.
+    let mut init_rows = prev_init;
+    let mut face_rows = prev_face;
     for i in 0..TEAMMATE_SLOTS {
         let Some(pi) = targets[i] else { continue };
         let target = &profiles[pi];
@@ -1195,8 +1358,10 @@ pub unsafe fn setup_teammate_bodies(
         }
 
         // Let the engine build the inventory stacks, item handles and equipped slot indices.
-        let [primary, secondary] = bolts[i].map(|id| bolt_for_slot(repo, id));
+        let weapons = std::array::from_fn(|slot| hand_weapon(repo, slot, equipment[i][slot]));
+        let [primary, secondary] = crate::kit::BOLT_SLOTS.map(|slot| bolt_for_slot(repo, equipment[i][slot]));
         if let Some(row) = repo.get_mut::<CharaInitParam>(init_row) {
+            set_spawn_weapons(row, weapons);
             row.set_voice_type(target.companion_voice());
             row.set_npc_player_sex(target.body_type);
             if body.is_some() {
@@ -1231,6 +1396,7 @@ pub unsafe fn setup_teammate_bodies(
             "save_voice": target.voice_type,
             "voice_type": target.companion_voice(),
             "body": body,
+            "weapons": weapons,
             "bolts": [primary, secondary],
         }));
     }
@@ -1238,7 +1404,7 @@ pub unsafe fn setup_teammate_bodies(
     // 4) 载体骨灰行按号位指向各自 init 行
     let mut changed = 0usize;
     for (i, row_id) in buddy_rows.iter().take(TEAMMATE_SLOTS).enumerate() {
-        if init_rows[i] == 0 {
+        if targets[i].is_none() || init_rows[i] == 0 {
             continue;
         }
         if let Some(row) = repo.get_mut::<BuddyParam>(*row_id) {

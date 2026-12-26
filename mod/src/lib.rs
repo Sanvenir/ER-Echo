@@ -483,6 +483,7 @@ fn with_companion_bars(fe: *mut eldenring::cs::CSFeManImp, draw: impl FnOnce()) 
             return;
         }
     }
+    party_hud::hide();
     draw();
 }
 
@@ -504,7 +505,7 @@ fn update_companion_visibility(_task: &FD4TaskData) {
     }
 }
 
-/// 把当前名单的「人数」落到载体骨灰行上（第 4 个以后不再召唤）。
+/// 把当前名单的「人数」落到载体骨灰行上并按人数重新分配站位。
 fn apply_roster_count() {
     let profiles = clone_profiles();
     let count = roster::active_count(profiles.len());
@@ -717,11 +718,11 @@ fn ai_code(ai: Option<ai::AiProfile>) -> &'static str {
     }
 }
 
-/// 把每个号位的 AI 落到「它自己的 think 行」+ 载体骨灰行。
+/// 把各号位的 AI 权重分配到 think 行并更新载体骨灰。
 ///
-/// * 档案设置了 `ai` 时，这个号位用**自己的一行** `NpcThinkParam`（ini
-///   `[ai] teammate_think_rows`，默认 100000020/30/40）：先整行复制全局 think 行
-///   （拟态泪滴 100000010，含全局权重），再只改这个队友的
+/// * 档案设置了 `ai` 时，按权重选择一行 `NpcThinkParam`（ini
+///   `[ai] teammate_think_rows`，默认共享 5 行预设）：先整行复制全局 think 行
+///   （拟态泪滴 100000010，含全局权重），再按预设写入
 ///   `aggression / guard_rate / target_switch`；
 /// * 档案没有 `ai`（旧 profile / 手改删掉）= 跟随全局：直接用 `think_row`，
 ///   不去碰那几行 —— 谁都没点过菜单时行为和加这个功能之前完全一样；
@@ -745,7 +746,7 @@ fn sync_teammate_ai_with(repo: &mut eldenring::cs::SoloParamRepository) {
     }
     let (_behavior_row, think_row, _npc_row) = params::rows::get();
     // 出生体型不依赖 think 行：先做（think 行没配也要能按档案长身体）。
-    sync_teammate_bodies_with(repo);
+    sync_teammate_bodies_with(repo, &profiles);
     if think_row == 0 {
         return;
     }
@@ -754,30 +755,51 @@ fn sync_teammate_ai_with(repo: &mut eldenring::cs::SoloParamRepository) {
     let buddy_rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
 
     let mut assigned = [think_row; params::AI_SLOT_COUNT];
+    let bank = params::teammate_think_rows();
+    let shared = bank.starts_with(&params::PRESET_THINK_ROWS)
+        && bank[params::PRESET_THINK_ROWS.len()..].iter().all(|&r| r == 0);
+    let mut weights: Vec<((f32, f32, f32), u32)> = Vec::with_capacity(ai::AiPreset::CYCLE.len());
+    let slots = roster::get().slots;
     let mut presets: Vec<&'static str> = Vec::with_capacity(params::AI_SLOT_COUNT);
     for i in 0..params::AI_SLOT_COUNT {
         // 没设置 ai 的档案 = 跟随全局：不占用独立 think 行，也不碰那几行，
         // 这样「谁都没在菜单里点过」时和加这个功能之前 100% 一样。
-        let Some(ai) = slot_profile_index(&profiles, i).and_then(|idx| profiles[idx].ai) else {
+        let Some(ai) = profiles.get(slots[i] as usize).and_then(|p| p.ai) else {
             presets.push("inherit");
             continue;
         };
+        presets.push(ai.preset.code());
         let a = ai.weights();
+        // Identical presets can share a row. Keep explicit custom row lists indexed by slot.
+        let row_index = if shared {
+            // spell_rate is applied to each actor's magic slots independently.
+            let key = (a.aggression, a.guard_rate, a.target_switch);
+            if let Some(j) = weights.iter().position(|&(k, _)| k == key) {
+                assigned[i] = weights[j].1;
+                continue;
+            }
+            weights.push((key, think_row));
+            weights.len() - 1
+        } else {
+            i
+        };
         let mut w = global;
         w.aggression = a.aggression;
         w.guard_rate = a.guard_rate;
         w.target_switch = a.target_switch;
         // 只用于 kit::apply 的每克隆体法术槽；写 think 行时用不到。
         w.spell_rate = a.spell_rate;
-        presets.push(ai.preset.code());
-        if let Some(row) = unsafe { params::apply_teammate_ai(repo, i, think_row, &w, leash) } {
+        if let Some(row) = unsafe { params::apply_teammate_ai(repo, row_index, think_row, &w, leash) } {
             assigned[i] = row;
+            if shared {
+                weights[row_index].1 = row;
+            }
         }
     }
     let changed = unsafe { params::set_buddy_think_rows(repo, &buddy_rows, &assigned) };
 
     // 只在「映射真的变了」时打日志（这个函数会被定时兜底调用）。
-    static LAST: std::sync::Mutex<Option<([u32; 3], [u32; 3])>> =
+    static LAST: std::sync::Mutex<Option<([u32; params::AI_SLOT_COUNT], [u32; params::AI_SLOT_COUNT])>> =
         std::sync::Mutex::new(None);
     let snapshot = (params::teammate_think_rows(), assigned);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -793,20 +815,22 @@ fn sync_teammate_ai_with(repo: &mut eldenring::cs::SoloParamRepository) {
 
 /// 把每个号位的「出生体型」落到 `CharaInitParam -> FACE_PARAM` 行上（§28）。
 ///
-/// 体型是建模型时烘焙的，出生后改不了；所以这里给 1/2/3 号位各复制一行
+/// 体型是建模型时烘焙的，出生后改不了；所以这里给每个出战号位各复制一行
 /// init + face 行、写入该号位档案的 5 个滑条和 body_type，并把载体骨灰行的
 /// `npc_player_init_param_id` 指过去。下次召唤生效。
 ///
 /// 只在「号位→档案/体型/载体行」真的变化时才重做（sync_teammate_ai 每 20 秒兜底调用）。
-fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
-    let profiles = clone_profiles();
-    if profiles.is_empty() {
+fn sync_teammate_bodies_with(
+    repo: &mut eldenring::cs::SoloParamRepository,
+    profiles: &[profile::Profile],
+) {
+    if roster::active_count(profiles.len()) == 0 {
         return;
     }
     let buddy_rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
-    let bolts = teammate_bolts(&profiles);
+    let equipment = teammate_equipment(profiles);
 
-    // Include the voice bank in the spawn cache even if the face is unchanged.
+    // A new weapon needs a new native item even when the face and voice are unchanged.
     let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
     let mut mix = |v: u64| {
         sig ^= v;
@@ -816,8 +840,11 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
         let slot = roster::slot_for_clone(i, profiles.len());
         mix(i as u64);
         mix(buddy_rows.get(i).copied().unwrap_or(0) as u64);
-        for id in bolts[i] {
+        for &id in &equipment[i][..kit::HAND_SLOTS] {
             mix(id as u64);
+        }
+        for slot in kit::BOLT_SLOTS {
+            mix(equipment[i][slot] as u64);
         }
         if slot < 0 {
             mix(0xFFFF_FFFF);
@@ -840,7 +867,7 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
             return;
         }
     }
-    match unsafe { params::setup_teammate_bodies(repo, &profiles, &buddy_rows, &bolts) } {
+    match unsafe { params::setup_teammate_bodies(repo, profiles, &buddy_rows, &equipment) } {
         Ok(value) => {
             log::info!("bodies: {value}");
             if let Ok(mut last) = LAST_BODY_SIG.lock() {
@@ -851,15 +878,18 @@ fn sync_teammate_bodies_with(repo: &mut eldenring::cs::SoloParamRepository) {
     }
 }
 
-fn teammate_bolts(profiles: &[profile::Profile]) -> [[i32; 2]; params::AI_SLOT_COUNT] {
+fn teammate_equipment(
+    profiles: &[profile::Profile],
+) -> [[i32; profile::SLOT_COUNT]; params::AI_SLOT_COUNT] {
     let paths = profile_paths();
     let roster = roster::get();
     std::array::from_fn(|slot| {
-        let index = roster::slot_for_clone(slot, profiles.len()) as usize;
-        let Some(profile) = profiles.get(index) else { return [-1; 2] };
+        let Ok(index) = usize::try_from(roster::slot_for_clone(slot, profiles.len())) else {
+            return [-1; profile::SLOT_COUNT];
+        };
+        let profile = &profiles[index];
         let loadout = roster.loadout(slot, &loadout_source(&paths, index, profile));
-        kit::BOLT_SLOTS.map(|i| loadout.equipment[i]
-            .or_else(|| profile.equipment_param_ids.get(i).copied()).unwrap_or(-1))
+        kit::resolved_equipment(&profile.equipment_param_ids, &loadout)
     })
 }
 
@@ -1060,6 +1090,11 @@ fn poll_roster_flags() {
     }
     let profiles = clone_profiles();
     if profiles.is_empty() {
+        // Setup can add the first candidate while the old roster is still empty.
+        // issue_summon refreshes the archive before checking the new party size.
+        if flag == roster::FLAG_APPLY && roster::archive_file().is_some() {
+            schedule_archive_summon(true);
+        }
         return;
     }
     // 三级菜单「队友 AI」：每个号位一个标志，点一次切到下一个预设并写回 profile。
@@ -1100,27 +1135,22 @@ fn poll_roster_flags() {
             apply_roster_count();
             log::info!("menu: companion count -> 3");
         }
-        roster::FLAG_SLOT_0 => {
-            roster::cycle_slot(0, profiles.len());
-        }
-        roster::FLAG_SLOT_1 => {
-            roster::cycle_slot(1, profiles.len());
-        }
-        roster::FLAG_SLOT_2 => {
-            roster::cycle_slot(2, profiles.len());
-        }
         roster::FLAG_APPLY => {
             log::info!("menu: apply roster -> dismiss + re-summon");
             apply_roster_count();
             start_resummon(30, 90);
         }
         roster::FLAG_COUNT_CYCLE => {
-            let next = (roster::get().count + 1) % 4;
+            let next = (roster::get().count + 1) % (roster::MAX_SLOTS as u8 + 1);
             roster::set_count(next, profiles.len());
             apply_roster_count();
             log::info!("menu: companion count -> {next} (cycle)");
         }
-        _ => {}
+        _ => {
+            if let Some(slot) = roster::FLAG_SLOT.iter().position(|&f| f == flag) {
+                roster::cycle_slot(slot, profiles.len());
+            }
+        }
     }
     // 名单/人数变了 → 每个号位的 AI 也要跟着换到新档案/新行。
     sync_teammate_ai();
@@ -1246,13 +1276,14 @@ fn tick(_task: &FD4TaskData) {
     // 引擎的 trigger→BuddyParam 映射是启动时建的，改 BuddyParam.trigger 不会少召
     // （实测人数=1 仍召 3 个），所以按 SummonBuddyGroup.buddy_param_id 后处理。
     if !world_busy() && !SAFE_MODE.load(Ordering::Acquire) {
-        let profiles = clone_profiles();
-        let want = roster::active_count(profiles.len());
-        if !profiles.is_empty() || roster::archive_file().is_some() {
+        let available = CLONE_PROFILES.lock().map(|profiles| profiles.len()).unwrap_or(0);
+        let want = roster::active_count(available);
+        if available != 0 || roster::archive_file().is_some() {
             let rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
             if !rows.is_empty() && want < rows.len() {
                 if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
-                    let group_count = spirit::group_buddy_ids(world).len();
+                    let group_count = spirit::group_buddy_ids(world).iter()
+                        .filter(|&&id| rows.contains(&(id as u32))).count();
                     if group_count > want {
                         let alive = world.summon_buddy_chr_set.characters().count();
                         let n = spirit::trim_extra_buddy_groups(world, want, &rows);
@@ -2053,10 +2084,14 @@ fn issue_summon() -> Result<(), String> {
     }
     // 人数 → 载体行 trigger；必须在引擎处理 request 之前写。
     apply_roster_count();
-    submit_summon(world)
+    submit_summon(world, &profiles)
 }
 
-fn submit_summon(world: &mut WorldChrMan) -> Result<(), String> {
+fn submit_summon(world: &mut WorldChrMan, profiles: &[profile::Profile]) -> Result<(), String> {
+    // Gifts, loadout edits and individual recoveries can precede the periodic AI refresh.
+    if let Some(repo) = unsafe { params::repo() } {
+        sync_teammate_bodies_with(repo, profiles);
+    }
     spirit::bypass_summon_gates(world);
     spirit::clear_alive_summon_flag(world);
 
@@ -3009,13 +3044,20 @@ fn clone_rows(world: &mut WorldChrMan, ppos: Option<(f32, f32, f32)>) -> Vec<ser
             (Some(a), Some(b)) => dist3(a, b),
             _ => -1.0,
         };
+        let slot = spirit::companion_slot(world, chr).unwrap_or(idx);
         let name = profiles
-            .get(idx % profiles.len().max(1))
+            .get(roster::slot_for_clone(slot, profiles.len()) as usize)
             .map(|p| p.name.clone())
             .unwrap_or_default();
         let mut row = serde_json::json!({
             "npc": chr.npc_param_id,
             "name": name,
+            "slot": slot + 1,
+            "actor": chr.field_ins_handle.to_string(),
+            "pos": world_pos(chr),
+            "animation": gesture::clip(chr).map(|a| a.0),
+            "alpha": chr.base_transparency,
+            "grounded": companion_command::grounded(chr),
             "dist": dist,
         });
         if let Some(p) = chr.as_subclass_mut::<PlayerIns>() {
@@ -4119,14 +4161,14 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
             log::info!("{msg}");
             Ok(())
         }
-        // 给 1/2/3 号位各准备一行 spawn 用的 init/FaceParam（体型在这里烘焙）。
+        // 给出战号位各准备一行 spawn 用的 init/FaceParam（体型在这里烘焙）。
         // 改完要 `resummon` 才会用新行出生。
         "setup_bodies" => {
             let profiles = clone_profiles();
             let rows = BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default();
             let repo = unsafe { params::repo() }.ok_or("no SoloParamRepository")?;
-            let bolts = teammate_bolts(&profiles);
-            let value = unsafe { params::setup_teammate_bodies(repo, &profiles, &rows, &bolts) }?;
+            let equipment = teammate_equipment(&profiles);
+            let value = unsafe { params::setup_teammate_bodies(repo, &profiles, &rows, &equipment) }?;
             log::info!("setup_bodies: {value}");
             Ok(())
         }
@@ -4210,12 +4252,7 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
                 .and_then(|v| v.as_array())
                 .map(|a| a.iter().filter_map(|x| x.as_u64()).map(|x| x as u32).collect())
                 .filter(|v: &Vec<u32>| !v.is_empty())
-                .unwrap_or_else(|| {
-                    CONFIG_DATA
-                        .get()
-                        .map(|c| c.buddy_rows.clone())
-                        .unwrap_or_default()
-                });
+                .unwrap_or_else(|| BUDDY_ROWS.lock().map(|g| g.clone()).unwrap_or_default());
             if to.is_empty() {
                 return Err("copy_buddy_row: no target rows (pass `to` or set config buddy_rows)".into());
             }
@@ -4806,7 +4843,8 @@ fn apply_config_once() {
         cfg.auto_status
     );
 
-    for &row_id in &cfg.buddy_rows {
+    let buddy_rows = params::companion_rows(repo, &cfg.buddy_rows);
+    for &row_id in &buddy_rows {
         let Some(row) = repo.get_mut::<eldenring::cs::BuddyParam>(row_id) else {
             log::warn!("config: BuddyParam {row_id} not found");
             continue;
@@ -4835,26 +4873,16 @@ fn apply_config_once() {
     // 整行复制：把「拟态泪滴本体」的 BuddyParam 行为照搬过来（保留各自 trigger spEffect）。
     // 这比逐字段改更省事，也更接近「完全走骨灰逻辑」—— 跟随/掉队处理本来就是骨灰行在管。
     if let Some(from) = cfg.buddy_copy_from {
-        if !cfg.buddy_rows.is_empty() {
-            let n = unsafe { params::copy_buddy_row(repo, from, &cfg.buddy_rows, true) };
+        if !buddy_rows.is_empty() {
+            let n = unsafe { params::copy_buddy_row(repo, from, &buddy_rows, true) };
             log::info!("config: buddy_copy_from={from} applied to {n} row(s)");
-        }
-    }
-
-    // The copied Mimic row gives every slot the same spawn point. Give the
-    // native placement search three distinct origins about 1.9 m apart.
-    let offsets = [(-0.95, -0.55), (0.95, -0.55), (0.0, 1.1)];
-    for (&id, (x, z)) in cfg.buddy_rows.iter().zip(offsets) {
-        if let Some(row) = repo.get_mut::<eldenring::cs::BuddyParam>(id) {
-            row.set_x_offset(x);
-            row.set_z_offset(z);
         }
     }
 
     // 召唤请求用的 trigger spEffect：优先用配置，否则取第一行载体骨灰自己的 tipgger。
     // 直接写这个字段就能绕过「骨灰物品 / 区域 / 召唤石 / 冷却」整套判定。
     let trigger = cfg.summon_trigger.unwrap_or_else(|| {
-        cfg.buddy_rows
+        buddy_rows
             .first()
             .and_then(|id| repo.get::<eldenring::cs::BuddyParam>(*id))
             .map(|r| r.trigger_sp_effect_id())
@@ -4863,7 +4891,7 @@ fn apply_config_once() {
     SUMMON_SP.store(trigger, Ordering::Release);
     log::info!("config: summon trigger spEffect = {trigger} (hotkey F8 / summon_force 用这个)");
     if let Ok(mut rows) = BUDDY_ROWS.lock() {
-        *rows = cfg.buddy_rows.clone();
+        *rows = buddy_rows.clone();
     }
     apply_roster_count();
     // 每个号位的 AI：把 think 行复制成基准行 + 覆盖该号位档案的预设，
@@ -4911,7 +4939,7 @@ fn apply_config_once() {
         AUTO_LEVEL.load(Ordering::Acquire),
         roster::get().friendly_fire,
         cfg.enemy_hp_scaling,
-        cfg.buddy_rows.len()
+        buddy_rows.len()
     );
     CONFIG_DONE.store(true, Ordering::Release);
 }
@@ -4961,7 +4989,7 @@ struct Config {
     think_row: u32,
     /// 权重落到 `NpcParam` 的哪一行（0 = 不写）
     npc_row: u32,
-    /// 每号位队友 AI 用的 `NpcThinkParam` 行（顺序 = 1/2/3 号位；0 / 行不存在 = 该号位跟随 `think_row`）。
+    /// 队友 AI 用的 `NpcThinkParam` 行（默认按权重共享，自定义列表按号位；0 / 行不存在则跟随 `think_row`）。
     /// 默认取拟态泪滴家族里行为相同的几行（运行时会把基准行整行复制过去，所以只借 id 不借语义）。
     teammate_think_rows: Vec<u32>,
     /// 置物包选择物品/法术时停止同伴移动（默认开）
@@ -5012,6 +5040,35 @@ fn parse_bool(v: &str) -> bool {
     matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
+/// Manual packs put profiles next to er_echo.ini. An external loader may
+/// choose a different working directory. Keep old game-relative paths (and
+/// the loadout keys derived from them) when they still point to the same file.
+fn config_profile_path(ini: &std::path::Path, value: &str) -> String {
+    let value = value.trim_matches(['"', '\'']);
+    let path = std::path::Path::new(value);
+    if path.is_relative() {
+        if let Some(dir) = ini.parent() {
+            let local = dir.join(path);
+            if local.is_file() && std::env::current_dir().as_deref().ok() != Some(dir) {
+                return local.to_string_lossy().into_owned();
+            }
+        }
+    }
+    value.to_owned()
+}
+
+#[cfg(test)]
+#[test]
+fn manual_profiles_load_from_the_ini_directory_without_changing_cwd() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../install");
+    let ini = root.join("er_echo.ini");
+    let resolved = config_profile_path(&ini, r#""profiles/builtin_sanvenir.json""#);
+    assert!(profile::Profile::load_disk(&resolved).is_ok());
+    assert_eq!(config_profile_path(&ini, &resolved), resolved);
+    let legacy = "mods/ER-Echo/profiles/slot0.json";
+    assert_eq!(config_profile_path(&ini, legacy), legacy);
+}
+
 impl Config {
     fn load(path: &std::path::Path) -> Self {
         let mut cfg = Config {
@@ -5042,7 +5099,7 @@ impl Config {
             behavior_row: 0,
             think_row: 100000010,
             npc_row: 0,
-            teammate_think_rows: vec![100000020, 100000030, 100000040],
+            teammate_think_rows: params::PRESET_THINK_ROWS.to_vec(),
             menu_stop: true,
             reduce_avoidance: true,
             safe_mode: false,
@@ -5078,7 +5135,7 @@ impl Config {
         let read = std::fs::read_to_string(path);
         let read_ok = read.is_ok();
         if let Ok(text) = read {
-            for line in text.lines() {
+            for line in text.trim_start_matches('\u{feff}').lines() {
                 let line = line.trim();
                 if line.is_empty() || line.starts_with([';', '#', '[']) {
                     continue;
@@ -5100,7 +5157,7 @@ impl Config {
                             .split(',')
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
-                            .map(str::to_string)
+                            .map(|value| config_profile_path(path, value))
                             .collect();
                     }
                     "archive_roster" if !value.is_empty() => {

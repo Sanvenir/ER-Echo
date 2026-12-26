@@ -134,6 +134,16 @@ local FOLLOW_DISTANCE = 7
 local HOME_DISTANCE = 3.5
 local BATTLE_DISTANCE = 22 -- just inside the native buddy follow limit (23)
 
+-- The DLL counts living companions for both normal follow and Beckon.
+-- Keep the original height tolerance when the party is on different floors.
+local function extraSpace(ai)
+    if not ai:IsEventFlag(6718) or ai:GetDistY(TARGET_HOSTPLAYER) > HOME_DISTANCE then
+        return 0
+    end
+    if ai:IsEventFlag(6719) then return 2 end
+    return 1
+end
+
 -- Don't run straight back out after regrouping to chase the same remote
 -- target. Keep fighting if the buddy is already in close contact.
 local function remoteEnemy(ai)
@@ -168,7 +178,7 @@ local function needsRegroup(ai, mode)
         or ai:GetStringIndexedNumber("EchoGestureHolding") == 1
         or ai:GetStringIndexedNumber("EchoGestureInput") ~= 0 then return false end
     local distance = ai:GetDist(TARGET_HOSTPLAYER)
-    if distance <= HOME_DISTANCE then return false end
+    if distance <= HOME_DISTANCE + extraSpace(ai) then return false end
     if ai:GetStringIndexedNumber("EchoRegroup") ~= 0 then return true end
     if distance > BATTLE_DISTANCE then return true end
     return distance > FOLLOW_DISTANCE and ai:GetStringIndexedNumber("EchoSightTicks") == 0
@@ -194,7 +204,8 @@ local function regroup(ai, mode)
         and not ai:IsLadderAct(TARGET_HOSTPLAYER) then
         ai:AddTopGoal(GOAL_COMMON_ToTargetWarp, 2, TARGET_HOSTPLAYER, AI_DIR_TYPE_B, 1.5, TARGET_HOSTPLAYER)
     else
-        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 2.5, TARGET_SELF, false, -1)
+        local stop = 2.5 + 0.5 * extraSpace(ai)
+        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, stop, TARGET_SELF, false, -1)
     end
     return true
 end
@@ -681,8 +692,9 @@ function erEcho96720_Logic(ai)
                 return
             end
         end
-        if ai:GetDist(TARGET_HOSTPLAYER) > 2 then
-            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 2, TARGET_HOSTPLAYER, 2, TARGET_SELF, false, -1)
+        local stop = 2 + 0.5 * extraSpace(ai)
+        if ai:GetDist(TARGET_HOSTPLAYER) > stop then
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 2, TARGET_HOSTPLAYER, stop, TARGET_SELF, false, -1)
         else
             ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
         end

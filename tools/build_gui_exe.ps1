@@ -190,29 +190,34 @@ $text = @"
 艾尔登回响 / ER Echo $Version - installer / profile exporter
 ============================================
 
-Run ER-Echo-Setup.exe, enter the game path, and click "Set up ER Echo".
-Setup scans local saves for the selected edition into one companion archive.
-Click "Launch game" on the same tab:
-  vanilla / ME2     -> mods\ER-Echo\launch-er-echo*.bat (tick "as administrator" if it crashes after ~10 s)
-  Convergence / me3 -> me3\Windows\me3.exe launch -p .\me3\convergence*.me3 (Seamless Coop auto-detected)
+先退出游戏和托盘里的旧 Setup，完整解压 ZIP，保留 _internal 目录。只在离线单人模式使用。
+打开 ER-Echo-Setup.exe，选择原版 ELDEN RING\Game 或法魂 Convergence3\ConvergenceER，
+点「一键配置」和「启动游戏」。原版支持 ME2 和 me3，法魂用自带 me3。
 
-Vanilla Setup can download the official portable me3 if no loader is available.
-Advanced settings also links to both official loader releases.
-Vanilla + me3: pick "me3 (standalone)", point at me3.exe (auto-detected or Browse); the installer
-writes <Game>\er-echo.me3 and the Launch button runs `me3 launch -p .\er-echo.me3`.
+赐福显示「战友（0/10）」时
+  Setup 版  在「队友档案」勾选「游戏候选」。列表为空时先「新建并扫描存档」。
+  手动版    在 Setup 选好游戏目录，直接打开「手动版导入」，无需重装或安装 Python。
+            读取存档，选角色并导出，确认写入 DLL 旁的 er_echo.ini，重进游戏。
+  已有游戏候选但显示 0/10 时，在赐福「战友」调高队伍人数，再点「立即重新召唤」。
 
-After exiting the game, open "Companion archives" to spend companions' runes, edit
-their loadouts, or switch archives. "Refresh appearance" updates the original
-character's appearance. "Scan into new archive" imports current save data again.
-The loadout editor reads item images and descriptions from the selected edition's
-local game files. Choose a slot, browse owned items, then equip and save.
-Use "In-game candidate" to choose which companions appear in the game roster.
-Select one or more companions to remove them from the current archive.
+换武器后重召可更新武器自带的战技，另装的战灰不会复制。旧档案缺武器时请新建档案重新扫描。
+合装其他 DLL 可用「高级设置 → 添加模组 DLL…」。只选可信文件，保留原文件和配套资源。
+若进入游戏后无声，请让游戏回到前台，检查 Windows 音量合成器里游戏的音量和输出设备。
 
-  vanilla + Mod Engine 2 : ...\steamapps\common\ELDEN RING\Game
-  Convergence 3.x        : ...\Convergence3\ConvergenceER
+Offline single player only. Extract the whole ZIP, including _internal.
+Run ER-Echo-Setup.exe, select ELDEN RING\Game or Convergence3\ConvergenceER,
+click "Set up ER Echo", then "Launch game". Vanilla supports ME2 or me3.
+Setup can download portable me3 for vanilla. Convergence uses its bundled me3.
 
-Advanced settings also exposes the manual character export tab.
+If Comrades shows 0/10, open "Companion archives" and check "In-game candidate".
+Use "Scan into new archive" for an empty list or an older import with missing gear.
+For manual installs, choose "Manual import" without reinstalling. Load a save,
+export selected characters and confirm the er_echo.ini beside the DLL. Restart the game.
+For 0/10 with candidates, raise party size at a Site of Grace and choose "Resummon now".
+Resummon after changing weapons to refresh their built-in skills. Custom Ashes of War
+are not copied. Use "Advanced settings" > "Add mod DLL..." to register a trusted DLL
+in the active launch profile. Leave it and its dependencies in place.
+
 Closing the window keeps Setup in the Windows notification area. Click its icon
 or run ER-Echo-Setup.exe again to reopen the same window. Use Quit from the tray
 menu to exit.

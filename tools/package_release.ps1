@@ -184,13 +184,15 @@ $i18nExample = @'
 ;   2) 把 er_echo.ini 里 [i18n] 的 language 改成下面的语言代码
 ;   3) 重启游戏（DLL 在启动时读一次）
 ; 只写想改的键；没写的键回退内置（zh-CN / zh-TW / en / ja），再回退英文。
-; 占位符 {count} {n} {i} {name} {level} 不要翻译、不要删。
+; {count} 是出战人数，{max} 是人数上限，{n} 是候选档案数。
+; 占位符 {count} {max} {n} {i} {name} {level} {preset} 不要翻译、不要删。
 ; 键表见 docs/i18n.md。
 ; ============================================================
 
 [en]
-; root=Comrades ({count}/{n})
-; count_row=Party size: {count} (click to change)
+; root=Comrades ({count}/{max})
+; count_row=Party size: {count}/{max} (click to change)
+; roster_menu=Party lineup
 ; slot=Slot {i}: {name} (click to change)
 ; resummon=Resummon now
 ; back=Back
@@ -199,8 +201,9 @@ $i18nExample = @'
 ; profile={name}  Lv{level}
 
 [ja]
-; root=戦友（{count}/{n}）
-; count_row=人数：{count}（クリックで変更）
+; root=戦友（{count}/{max}）
+; count_row=人数：{count}/{max}（クリックで変更）
+; roster_menu=出撃メンバー
 ; slot={i}番：{name}（クリックで変更）
 ; resummon=いますぐ再召喚
 ; back=戻る
@@ -209,8 +212,9 @@ $i18nExample = @'
 ; profile={name}  Lv{level}
 
 [ko]
-; root=동료 ({count}/{n})
-; count_row=파티 인원: {count} (클릭하여 변경)
+; root=동료 ({count}/{max})
+; count_row=파티 인원: {count}/{max} (클릭하여 변경)
+; roster_menu=출전 명단
 ; slot={i}번: {name} (클릭하여 변경)
 ; resummon=즉시 재소환
 ; back=돌아가기

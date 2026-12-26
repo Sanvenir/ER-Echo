@@ -8,8 +8,8 @@ addr=127.0.0.1:7811
 token=change-me
 
 [clone]
-; 逗号分隔的 profile 列表；相对路径以**游戏根目录**（进程 CWD）为基准，
-; 安装器写的是绝对路径，放在哪个盘都能用。
+; 逗号分隔的队友档案。相对路径先从本 ini 所在目录查找，找不到时兼容游戏工作目录。
+; Setup 管理的档案使用绝对路径。
 profiles=profiles/profile.example.json
 auto_apply=true
 apply_stats=true
@@ -41,6 +41,7 @@ gift_ground_check=true
 gift_animation=60071
 
 [summon]
+; 保留三个离群野狼载体，运行时用未配置角色的备用行补至 10 个。
 buddy_rows=23200000,23200001,23200002
 buddy_npc=100000010
 buddy_think=100000010
@@ -73,9 +74,8 @@ infinite_fp=true
 think_row=100000010
 behavior_row=0
 npc_row=0
-; 「队友 AI」给 1/2/3 号位各借一行 NpcThinkParam（拟态泪滴家族；
-; 运行时先从 think_row 整行复制，再只改该号位的 aggression/guard/target_switch）
-teammate_think_rows=100000020,100000030,100000040
+; 10 个号位中相同的 AI 预设共用一行，旧版默认的三行配置会自动补齐。
+teammate_think_rows=100000020,100000030,100000040,100000050,100000060
 ; Start 菜单（含置物包等子菜单）打开时立即停止同伴移动；关闭后恢复（不影响动画、物理和其它骨灰）
 menu_stop=true
 ; 关闭同伴的局部避让，减少在玩家身边绕行；保留正常导航、跟随和战斗

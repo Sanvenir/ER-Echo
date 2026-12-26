@@ -26,13 +26,28 @@ use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU16, AtomicU8, AtomicUsize, Ordering};
 
-use crate::i18n;
+use crate::{i18n, roster::MAX_SLOTS};
 
 const BASE_ID: u32 = 69100000;
 pub const MSG_LOADOUT_MENU: i32 = 69100009;
 pub const MSG_INSTANT_RECOVERY: i32 = 69100023;
-pub const MSG_LOADOUT_SLOT: i32 = 69100024;
 pub const MSG_LOADOUT_ACTION: i32 = 69100028;
+pub const MSG_ROSTER_MENU: i32 = 69100032;
+
+// The first three message IDs are also used by the fallback ESD and diagnostics.
+// Allocate the extensions after all original actions, leaving 100+ for profile names.
+pub(super) fn roster_slot_msg(slot: usize) -> i32 {
+    (if slot < 3 { 69100002 } else { 69100040 }) + slot as i32
+}
+
+pub(super) fn ai_slot_msg(slot: usize) -> i32 {
+    (if slot < 3 { 69100020 } else { 69100050 }) + slot as i32
+}
+
+pub(super) fn loadout_slot_msg(slot: usize) -> i32 {
+    (if slot < 3 { 69100024 } else { 69100060 }) + slot as i32
+}
+
 const ID_COUNT: usize = 256;
 const MSGBND_EVENT_TEXT_FOR_TALK: u32 = 33;
 
@@ -226,35 +241,31 @@ pub fn refresh_texts() {
     let profiles = crate::clone_profiles();
     let roster = crate::roster::get();
     let n = profiles.len();
-    let count = roster.count.min(3) as usize;
+    let count = if n == 0 { 0 } else { (roster.count as usize).min(MAX_SLOTS) };
 
     let count_s = count.to_string();
     let n_s = n.to_string();
+    let max_s = MAX_SLOTS.to_string();
+    // A profile may fill multiple slots. Keep n for overrides that show candidate count.
+    let params = [("count", count_s.as_str()), ("max", max_s.as_str()), ("n", n_s.as_str())];
     set_text(
         BASE_ID,
-        &i18n::text("root", &[("count", &count_s), ("n", &n_s)]),
+        &i18n::text("root", &params),
     );
     set_text(
         BASE_ID + 1,
-        &i18n::text("count_row", &[("count", &count_s)]),
-    );
-    for i in 0..3 {
-        let name = if n == 0 {
-            "—".to_string()
-        } else {
-            let slot = roster.slots[i];
-            if slot < 0 || slot as usize >= n {
-                "—".to_string()
+        &i18n::text(
+            if n != 0 {
+                "count_row"
+            } else if crate::roster::archive_file().is_some() {
+                "no_candidates"
             } else {
-                profiles[slot as usize].name.clone()
-            }
-        };
-        let index = (i + 1).to_string();
-        set_text(
-            BASE_ID + 2 + i as u32,
-            &i18n::text("slot", &[("i", &index), ("name", &name)]),
-        );
-    }
+                "no_profiles"
+            },
+            &params,
+        ),
+    );
+    set_text(MSG_ROSTER_MENU as u32, &i18n::text("roster_menu", &[]));
     set_text(BASE_ID + 5, &i18n::text("resummon", &[]));
     set_text(
         BASE_ID + 7,
@@ -277,37 +288,23 @@ pub fn refresh_texts() {
     {
         set_text(MSG_LOADOUT_ACTION as u32 + i as u32, &i18n::text(key, &[]));
     }
-    // 二级菜单入口 + 三级菜单「队友 AI」的三个号位（显示该号位档案自己的 AI 预设）。
+    // The three submenus share the same slot order and current profile names.
     set_text(BASE_ID + 8, &i18n::text("ai_menu", &[]));
-    let mut ai_labels = Vec::with_capacity(3);
-    for i in 0..3 {
-        let slot = roster.slots[i];
-        let (name, preset_key) = if slot < 0 || slot as usize >= n {
-            ("—".to_string(), "ai_default")
-        } else {
-            let p = &profiles[slot as usize];
-            (
-                p.name.clone(),
-                p.ai.map(|a| a.label_key()).unwrap_or("ai_default"),
-            )
-        };
+    let mut ai_labels = Vec::with_capacity(MAX_SLOTS);
+    for (i, &slot) in roster.slots.iter().enumerate() {
+        let profile = profiles.get(slot as usize);
+        let name = profile.map(|p| p.name.as_str()).unwrap_or("—");
+        let preset_key = profile.and_then(|p| p.ai).map(|a| a.label_key()).unwrap_or("ai_default");
         let preset = i18n::text(preset_key, &[]);
+        let index = (i + 1).to_string();
+        let params = [("i", index.as_str()), ("name", name)];
+        set_text(roster_slot_msg(i) as u32, &i18n::text("slot", &params));
+        set_text(loadout_slot_msg(i) as u32, &i18n::text("loadout_slot", &params));
         set_text(
-            MSG_LOADOUT_SLOT as u32 + i as u32,
-            &i18n::text("loadout_slot", &[("i", &(i + 1).to_string()), ("name", &name)]),
+            ai_slot_msg(i) as u32,
+            &i18n::text("ai_slot", &[("i", &index), ("name", name), ("preset", &preset)]),
         );
-        ai_labels.push(preset.clone());
-        set_text(
-            BASE_ID + 20 + i as u32,
-            &i18n::text(
-                "ai_slot",
-                &[
-                    ("i", &(i + 1).to_string()),
-                    ("name", &name),
-                    ("preset", &preset),
-                ],
-            ),
-        );
+        ai_labels.push(preset);
     }
     for i in 0..4u32 {
         let label = if i == 0 {
