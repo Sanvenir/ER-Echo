@@ -36,6 +36,8 @@ class ArchiveTests(unittest.TestCase):
         low_appdata = patch("profile_archives._local_low_appdata", return_value=None)
         low_appdata.start()
         self.addCleanup(low_appdata.stop)
+        # Keep the original AppData aliases as inputs. find_saves returns resolved paths.
+        saves = saves.resolve()
         self.sl2 = saves / "first" / "ER0000.sl2"
         self.second = saves / "second" / "ER0000.sl2"
         self.cnv = saves / "first" / "ER0000.cnv"
@@ -72,6 +74,28 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             archives.activate(self.vanilla, conv)
 
+    def test_aliased_appdata_round_trips_through_the_active_archive(self):
+        # Exercise two spellings of one directory even on volumes without 8.3 names.
+        alias = self.root / "roaming" / ".."
+        with patch.dict(os.environ, LOCALAPPDATA=str(alias / "local"),
+                        APPDATA=str(alias / "roaming")):
+            self.assertCountEqual(archives.discover_saves(self.vanilla, self.sl2),
+                                  [self.sl2, self.second])
+            archive = self.create(self.vanilla, "Campaign")
+            archives.activate(self.vanilla, archive)
+            self.assertEqual(archive, archive.resolve())
+            self.assertEqual(archives.archive_list(self.vanilla), [archive])
+            self.assertEqual(archives.active_archive(self.vanilla), archive)
+
+    def test_candidate_edit_through_an_alias_updates_the_active_ini(self):
+        archive = self.create(self.vanilla, "Campaign")
+        _, second = archives.activate(self.vanilla, archive)
+        alias = archive.parent / ".." / archive.parent.name / archive.name
+        first, _ = archives.profile_paths(self.vanilla, alias)
+        archives.update_candidates(self.vanilla, alias, [first], False)
+        ini = self.vanilla.ini_path.read_text(encoding="utf-8")
+        self.assertIn(f"profiles={second}", ini.splitlines())
+
     def test_archive_rename_changes_only_the_manifest_name(self):
         archive = self.create(self.vanilla, "Original")
         profiles = archives.activate(self.vanilla, archive)
@@ -106,7 +130,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(archives.read_json(other_edition)["name"], "档案#1")
 
     def test_save_selection_filters_a_mixed_folder_and_explicit_files(self):
-        extra = self.root / "extra"
+        extra = (self.root / "extra").resolve()
         extra.mkdir()
         vanilla, seamless, other, backup = (
             extra / name for name in

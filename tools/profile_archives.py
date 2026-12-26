@@ -50,7 +50,14 @@ def archive_roots(target: setup.Target) -> list[Path]:
         bases.append(low)
     data_dirs = [base / "ER-Echo" for base in bases or [Path.home()]]
     data_dirs.append(target.root / "ER-Echo-data")
-    return list(dict.fromkeys(root / "archives" / edition(target) for root in data_dirs))
+    # Match the paths written by write_ini even when AppData uses an 8.3 alias.
+    roots = []
+    for base in data_dirs:
+        try:
+            roots.append((base / "archives" / edition(target)).resolve())
+        except OSError:
+            continue
+    return list(dict.fromkeys(roots))
 
 
 @contextmanager
@@ -174,13 +181,7 @@ def active_archive(target: setup.Target) -> Path | None:
 
 
 def _read_archive(target: setup.Target, archive: Path) -> dict:
-    roots = []
-    for root in archive_roots(target):
-        try:
-            roots.append(root.resolve())
-        except OSError:
-            continue
-    if archive.name != "archive.json" or archive.resolve().parent.parent not in roots:
+    if archive.name != "archive.json" or archive.resolve().parent.parent not in archive_roots(target):
         raise ValueError(setup.tr("档案属于其他游戏版本。", "Archive is for another edition."))
     data = read_json(archive)
     if data.get("v") != 1 or data.get("edition") != edition(target):
@@ -305,14 +306,15 @@ def _update_candidates(target: setup.Target, archive: Path, paths: list[Path],
                 if "loadout_sources" in roster:
                     roster["loadout_sources"][slot] = None
 
-    active = previous != current and active_archive(target) == archive
+    active = active_archive(target) if previous != current else None
+    used_here = active is not None and active.resolve() == archive.resolve()
     write_json(archive, data)
     roster_written = False
     try:
         if roster is not None:
             write_json(roster_path, roster)
             roster_written = True
-        if active:
+        if used_here:
             setup.write_ini(target.ini_path, current, lambda _: None, archive_roster=roster_path)
     except (OSError, ValueError):
         atomic_write(archive, manifest_before)
