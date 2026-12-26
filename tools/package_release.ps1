@@ -159,7 +159,7 @@ $toolExclude = @(
     'live_*.ps1', 'restart_and_test*.ps1', 'restart_and_probe.ps1',
     '_probe_magic*.py', 'analyze_dump.py', 'profile.*.json', 'package_release.ps1',
     '_inspect_regulation.mjs',
-    'from_save', 'from_save_account', '__pycache__', '*.pyc'
+    'from_save', 'from_save_account', 'mambo_obs', '__pycache__', '*.pyc'
 )
 Copy-Tree (Join-Path $repo 'tools') (Join-Path $stage 'er-echo\tools') $toolExclude
 Copy-One (Join-Path $repo 'tools\profile.example.json') (Join-Path $stage 'er-echo\tools')

@@ -87,6 +87,11 @@ if (-not (Test-Path (Join-Path $payload 'shared\er_echo.dll'))) {
     throw "missing payload: $payload (run package_payload.ps1 first)"
 }
 
+# A cached payload built before the local tools exclusion must not be reused.
+if (Test-Path -LiteralPath (Join-Path $payload 'shared\tools\mambo_obs')) {
+    throw 'Local tools found in payload. Rebuild without -SkipPayload.'
+}
+
 # ---------------------------------------------------------------- icon
 $icon = Join-Path $tools 'setup_art\echo.ico'
 if (-not $SkipIcon) {

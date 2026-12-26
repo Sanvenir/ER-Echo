@@ -20,6 +20,7 @@
 /profiles/
 /tools/from_save/
 /tools/from_save_account/
+/tools/mambo_obs/
 /tools/profile.*.json
 !/tools/profile.example.json
 /shots/

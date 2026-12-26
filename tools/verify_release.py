@@ -32,6 +32,8 @@ def check_zip(archive):
     names = archive.namelist()
     if len(names) != len(set(names)) or any("\\" in name for name in names):
         raise ValueError(f"{archive.filename}: duplicate or nonportable entry names")
+    if any("mambo_obs" in name.casefold().split("/") for name in names):
+        raise ValueError(f"{archive.filename}: local-only tools/mambo_obs directory in archive")
     damaged = archive.testzip()
     if damaged:
         raise ValueError(f"{archive.filename}: invalid CRC for {damaged}")

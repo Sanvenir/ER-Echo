@@ -141,7 +141,7 @@ $toolExclude = @(
     'live_*.ps1', 'restart_and_test*.ps1', 'restart_and_probe.ps1', 'restart_with_new_dll.ps1',
     '_probe_magic*.py', 'analyze_dump.py', 'profile.*.json', '_inspect_regulation.mjs',
     'package_release.ps1', 'package_nexus.ps1', 'package_plugin.ps1', 'reset_to_vanilla.ps1', 'install_plugin.ps1',
-    'from_save', 'from_save_account', '__pycache__', '*.pyc'
+    'from_save', 'from_save_account', 'mambo_obs', '__pycache__', '*.pyc'
 )
 Copy-Tree (Join-Path $repo 'tools') (Join-Path $plugin 'tools') $toolExclude
 Copy-One (Join-Path $repo 'tools\profile.example.json') (Join-Path $plugin 'tools')
@@ -152,7 +152,7 @@ $guiSrc = Join-Path $repo 'dist\tools\ER-Echo-Setup'
 if (-not (Test-Path -LiteralPath $guiSrc)) {
     throw "缺少 GUI 产物：$guiSrc（先跑 tools\build_gui_exe.ps1）"
 }
-Copy-Tree $guiSrc (Join-Path $plugin 'tools\Setup') @('profiles', '*.json', '__pycache__')
+Copy-Tree $guiSrc (Join-Path $plugin 'tools\Setup') @('profiles', '*.json', '__pycache__', 'mambo_obs')
 
 New-Item -ItemType Directory -Force -Path (Join-Path $plugin 'docs') | Out-Null
 foreach ($doc in @('INSTALL.md', 'INSTALL.en.md', 'i18n.md', 'usage.md', 'PLUGIN.md', 'CONVERGENCE.md')) {
