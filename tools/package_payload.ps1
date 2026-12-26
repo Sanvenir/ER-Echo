@@ -23,6 +23,9 @@
 
   tools\build_gui_exe.ps1 会用 --add-data 把它塞进 exe（onedir 的 _internal\payload）。
 
+.PARAMETER CodeOnly
+  仅打包本次 DLL 和许可到 build\payload-code-only，用于 CI 验证，不能安装。
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\package_payload.ps1
 #>
@@ -30,13 +33,16 @@
 param(
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Version = '0.4.0'
+    [string]$Version = '0.4.0',
+    [switch]$CodeOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot          # er-echo/
-. (Join-Path $PSScriptRoot 'gamedir.ps1')
-$game = Get-ErEchoGameDir   # 源码已搬出游戏目录，统一走探测（见 gamedir.ps1）
+if ($CodeOnly) {
+    if ($OutDir) { throw '-CodeOnly uses a dedicated output directory' }
+    $OutDir = Join-Path $repo 'build\payload-code-only'
+}
 if (-not $OutDir) { $OutDir = Join-Path $repo 'build\payload' }
 
 function Say([string]$Text, [string]$Color = 'Gray') { Write-Host $Text -ForegroundColor $Color }
@@ -72,7 +78,7 @@ function Write-Crlf([string]$Path, [string]$Text) {
 $builtDll = Join-Path $repo 'mod\target\release\er_echo.dll'
 if (-not $SkipBuild) {
     Say '[1/4] cargo build --release ...' 'Cyan'
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'mod\build.ps1')
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'mod\build.ps1') -BuildOnly
     if ($LASTEXITCODE -ne 0) { throw "构建失败（exit $LASTEXITCODE）" }
 }
 if (-not (Test-Path -LiteralPath $builtDll)) { throw "找不到 $builtDll" }
@@ -81,8 +87,8 @@ $dllHash = (Get-FileHash -LiteralPath $builtDll -Algorithm SHA256).Hash
 # ---------------------------------------------------------------- 1) 清空
 Say '[2/4] 准备 payload 目录 ...' 'Cyan'
 if (Test-Path -LiteralPath $OutDir) {
-    $full = [IO.Path]::GetFullPath($OutDir)
-    $buildRoot = [IO.Path]::GetFullPath((Join-Path $repo 'build'))
+    $full = (Resolve-Path -LiteralPath $OutDir).ProviderPath.TrimEnd('\')
+    $buildRoot = [IO.Path]::GetFullPath((Join-Path $repo 'build')) + '\'
     if (-not $full.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase)) {
         throw "拒绝删除不在 build\ 里的路径: $full"
     }
@@ -91,11 +97,28 @@ if (Test-Path -LiteralPath $OutDir) {
 $shared = Join-Path $OutDir 'shared'
 $me2 = Join-Path $OutDir 'me2'
 $me3 = Join-Path $OutDir 'me3'
-New-Item -ItemType Directory -Force -Path $shared, (Join-Path $me2 'plugin'), $me3 | Out-Null
 
 # ---------------------------------------------------------------- 2) shared
 Say '[3/4] 拷贝公共文件 ...' 'Cyan'
 Copy-One $builtDll $shared
+$licDir = Join-Path $shared 'LICENSES'
+Copy-One (Join-Path $repo 'vendor\fromsoftware-rs-main\LICENSE-MIT-NON-AI') $licDir
+Copy-One (Join-Path $repo 'vendor\fromsoftware-rs-main\LICENSE-ASL2-NON-AI') $licDir
+Copy-One (Join-Path $repo 'nexus\THIRD-PARTY-LICENSES.txt') $shared
+$thirdParty = Join-Path $repo 'nexus\third-party'
+if ($CodeOnly) {
+    # Explicit inputs only. Never recurse into tools, install, ai or ui in a hosted build.
+    foreach ($name in @('Apache-2.0.txt', 'GPL-3.0.txt', 'LGPL-3.0.txt', 'libffi-LICENSE.txt',
+                        'PSF-Python-3.11.txt', 'PyInstaller-COPYING.txt', 'Qt-PySide6-NOTICE.txt')) {
+        Copy-One (Join-Path $thirdParty $name) $licDir
+    }
+    Say "[ok] code-only payload: $OutDir (DLL SHA256: $dllHash)" 'Green'
+    exit 0
+}
+if (Test-Path -LiteralPath $thirdParty) {
+    Copy-Item -Path (Join-Path $thirdParty '*') -Destination $licDir -Force
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $me2 'plugin'), $me3 | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $shared 'profiles') | Out-Null
 Copy-One (Join-Path $repo 'tools\profile.example.json') (Join-Path $shared 'profiles')
 # 菜单文案覆盖模板：docs/i18n.md 让用户复制这个文件；手动包和安装器都要带
@@ -148,16 +171,6 @@ foreach ($doc in @('INSTALL.md', 'INSTALL.en.md', 'i18n.md', 'usage.md', 'PLUGIN
     $src = Join-Path $repo ('docs\' + $doc)
     if (Test-Path -LiteralPath $src) { Copy-One $src (Join-Path $shared 'docs') }
 }
-$licDir = Join-Path $shared 'LICENSES'
-New-Item -ItemType Directory -Force -Path $licDir | Out-Null
-Copy-One (Join-Path $repo 'vendor\fromsoftware-rs-main\LICENSE-MIT-NON-AI') $licDir
-Copy-One (Join-Path $repo 'vendor\fromsoftware-rs-main\LICENSE-ASL2-NON-AI') $licDir
-# 安装器运行时（Qt6/PySide6/Python/OpenSSL/libffi/PyInstaller）的许可全文与 LGPL 声明
-$thirdParty = Join-Path $repo 'nexus\third-party'
-if (Test-Path -LiteralPath $thirdParty) {
-    Copy-Item -Path (Join-Path $thirdParty '*') -Destination $licDir -Force
-}
-Copy-One (Join-Path $repo 'nexus\THIRD-PARTY-LICENSES.txt') $shared
 
 $readme = @'
 艾尔登回响 · ER Echo 0.4.0

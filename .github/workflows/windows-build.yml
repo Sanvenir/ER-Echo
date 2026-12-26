@@ -1,0 +1,76 @@
+name: Windows unsigned build
+
+on:
+  push:
+    branches: [ci/windows-build]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      PYTHONUTF8: '1'
+      RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          # The built-in profile is a Rust test input only. No game binders or ID tables.
+          sparse-checkout: |
+            /.github/
+            /mod/
+            /vendor/
+            /tools/
+            /tests/
+            /install/profiles/builtin_sanvenir.json
+            /nexus/third-party/
+            /nexus/THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+          architecture: x64
+
+      - name: Prepare isolated Python build dependencies
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { throw 'venv failed' }
+          ./.venv/Scripts/python.exe -m pip install --disable-pip-version-check --no-input --require-hashes --only-binary=:all: --index-url https://pypi.org/simple -r .github/requirements-windows.txt
+          if ($LASTEXITCODE) { throw 'pip failed' }
+          (Resolve-Path .venv/Scripts).Path >> $env:GITHUB_PATH
+
+      - name: Run offline-compatible installer tests
+        working-directory: tests
+        run: |
+          python -m unittest -v test_profile_archives test_setup_compat.ProfileExportTests test_setup_compat.LoaderConfigTests.test_me2_appends_to_commented_arrays_with_trailing_commas
+
+      - name: Test the locked Rust dependencies and build the DLL
+        run: |
+          rustc -vV
+          if ($LASTEXITCODE) { throw 'Rust toolchain unavailable' }
+          cargo test --locked --lib --manifest-path mod/Cargo.toml
+          if ($LASTEXITCODE) { throw 'Rust tests failed' }
+          ./mod/build.ps1 -BuildOnly
+
+      - name: Build Setup and verify the extracted code-only ZIP
+        run: |
+          $version = python -c "import tomllib; print(tomllib.load(open('mod/Cargo.toml', 'rb'))['package']['version'])"
+          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid Cargo version' }
+          ./tools/build_gui_exe.ps1 -CodeOnly -SkipInstall -Version $version
+
+      - name: Upload the verified unsigned ZIP only
+        id: unsigned
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/ci/ER-Echo-Setup-unsigned-code-only.zip
+          archive: false
+          if-no-files-found: error
+          retention-days: 14

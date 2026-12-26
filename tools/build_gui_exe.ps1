@@ -13,6 +13,10 @@
 
   Dependencies go to er-echo\build\pydeps (does not touch the system Python).
 
+.PARAMETER CodeOnly
+  Create and check the unsigned CI ZIP in dist\ci. Requires an already built DLL and
+  installed Python dependencies. This artifact cannot install the mod.
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\build_gui_exe.ps1
   powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\build_gui_exe.ps1 -SkipInstall -SkipPayload
@@ -23,7 +27,8 @@ param(
     [switch]$SkipIcon,
     [switch]$SkipPayload,
     [switch]$Onefile,
-    [string]$Version = '0.4.0'
+    [string]$Version = '0.4.0',
+    [switch]$CodeOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,7 +38,14 @@ $cache = Join-Path $repo 'build\pipcache'
 $tools = Join-Path $repo 'tools'
 $dist = Join-Path $repo 'dist\tools'
 $payload = Join-Path $repo 'build\payload'
-New-Item -ItemType Directory -Force -Path $deps, $cache, $dist | Out-Null
+$work = Join-Path $repo 'build'
+if ($CodeOnly) {
+    if ($Onefile -or $SkipPayload) { throw '-CodeOnly requires a fresh onedir payload' }
+    $dist = Join-Path $repo 'dist\ci'
+    $payload = Join-Path $repo 'build\payload-code-only'
+    $work = Join-Path $repo 'build\ci'
+}
+New-Item -ItemType Directory -Force -Path $deps, $cache, $dist, $work | Out-Null
 
 $env:PIP_CACHE_DIR = $cache
 $env:PYTHONPATH = "$tools;$deps"
@@ -45,7 +57,7 @@ function Has-Module([string]$name) {
 }
 
 # ---------------------------------------------------------------- deps
-if (-not $SkipInstall) {
+if (-not $SkipInstall -and -not $CodeOnly) {
     $need = @()
     # GUI 用 PySide6（LGPLv3）。**不要**再用 PyQt5：它是 GPLv3/商业双许可，
     # 打包进安装器会让整个 exe 变成 GPL 作品（2026-11-23 迁移，见 nexus/credits-and-licenses.md）。
@@ -66,7 +78,9 @@ if (-not $SkipInstall) {
 # ---------------------------------------------------------------- payload
 if (-not $SkipPayload) {
     Write-Host '[..] building payload ...' -ForegroundColor Cyan
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'package_payload.ps1') -SkipBuild -Version $Version
+    $payloadArgs = @('-SkipBuild', '-Version', $Version)
+    if ($CodeOnly) { $payloadArgs += '-CodeOnly' }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'package_payload.ps1') @payloadArgs
     if ($LASTEXITCODE -ne 0) { throw "payload build failed (exit $LASTEXITCODE)" }
 }
 if (-not (Test-Path (Join-Path $payload 'shared\er_echo.dll'))) {
@@ -81,7 +95,7 @@ if (-not $SkipIcon) {
     if ($LASTEXITCODE -ne 0) { throw 'icon build failed' }
 }
 
-$verFile = Join-Path $repo 'build\version_info.txt'
+$verFile = Join-Path $work 'version_info.txt'
 $v = [version]$Version
 $tuple = "($($v.Major), $($v.Minor), $($v.Build), 0)"
 $resource = @"
@@ -107,10 +121,9 @@ $pyArgs = @(
     '--name', $name,
     '--paths', $tools,
     '--distpath', $dist,
-    '--workpath', (Join-Path $repo 'build\pyinstaller-onedir'),
-    '--specpath', (Join-Path $repo 'build'),
+    '--workpath', (Join-Path $work 'pyinstaller-onedir'),
+    '--specpath', $work,
     '--add-data', ($payload + ';payload'),
-    '--add-data', ((Join-Path $tools 'setup_art') + ';setup_art'),
     '--copy-metadata', 'Pillow',
     '--copy-metadata', 'zstandard',
     # Pillow can discover NumPy even though Setup only uses its image APIs.
@@ -119,6 +132,13 @@ $pyArgs = @(
     '--hidden-import', 'profile_export_gui',
     '--hidden-import', 'export_profile_from_save'
 )
+if ($CodeOnly) {
+    foreach ($asset in @('abbey.jpg', 'caret-disabled.png', 'caret.png', 'checked.png', 'echo.ico')) {
+        $pyArgs += @('--add-data', ((Join-Path $tools "setup_art\$asset") + ';setup_art'))
+    }
+} else {
+    $pyArgs += @('--add-data', ((Join-Path $tools 'setup_art') + ';setup_art'))
+}
 if (Test-Path $icon) { $pyArgs += @('--icon', $icon) }
 if (Test-Path $verFile) { $pyArgs += @('--version-file', $verFile) }
 $pyArgs += $script
@@ -156,6 +176,13 @@ foreach ($rel in $trim) {
 }
 Write-Host ("[ok] trimmed unused Qt modules: {0} MB" -f [math]::Round($freed / 1MB, 1)) -ForegroundColor Green
 Write-Host ("[ok] {0} ({1} MB)" -f $exe, [math]::Round((Get-Item $exe).Length / 1MB, 1)) -ForegroundColor Green
+
+if ($CodeOnly) {
+    # Keep the release readme, --selftest-setup and installable ZIP strictly separate.
+    & python (Join-Path $repo '.github\scripts\package_windows_ci.py') $Version
+    if ($LASTEXITCODE -ne 0) { throw 'CI ZIP verification failed' }
+    exit 0
+}
 
 $readme = Join-Path $dist 'README-Setup.txt'
 # Always regenerate: the instructions ship next to the exe and change with the GUI.

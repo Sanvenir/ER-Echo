@@ -2657,8 +2657,23 @@ def _pop_option(args: list[str], name: str) -> tuple[str | None, list[str]]:
     return value, rest
 
 
+def selftest_runtime(out_path: str) -> None:
+    """Exercise the frozen GUI dependencies without discovering games or saves."""
+    from PySide6.QtWidgets import QApplication
+    import archive_gui, setup_desktop, setup_theme, zstandard  # noqa: F401
+
+    app = QApplication(["ER-Echo-Setup", "-platform", "offscreen"])
+    dll = setup_core.payload_dir() / "shared" / "er_echo.dll"
+    report = {"frozen": bool(getattr(sys, "frozen", False)),
+              "platform": app.platformName(), "dll_sha256": sha256(dll.read_bytes()).hexdigest()}
+    pathlib.Path(out_path).write_text(json.dumps(report), encoding="utf-8")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
+    if args and args[0] == "--selftest-runtime":
+        selftest_runtime(args[1])
+        raise SystemExit(0)
     if args and args[0] == "--selftest":
         out = args[1] if len(args) > 1 else "selftest.json"
         raise SystemExit(selftest(out))

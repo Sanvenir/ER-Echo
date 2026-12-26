@@ -73,14 +73,28 @@ in this repository; use the manual archive if you prefer not to run an `.exe`.
 | Component | Requirement | Used for |
 |---|---|---|
 | Windows | 10/11 x64 | everything |
-| Rust | `rustup` with the `stable-x86_64-pc-windows-gnu` toolchain | `er_echo.dll` |
-| MSYS2 binutils | extracted to `%USERPROFILE%\er-tools\binutils` (provides `mingw64\bin\as.exe`) | GNU linker |
+| Rust | x64 Windows MSVC with Visual Studio C++ Build Tools, or x64 Windows GNU | `er_echo.dll` |
+| MSYS2 binutils | GNU only, `as.exe` on PATH or under `%USERPROFILE%\er-tools\binutils\mingw64\bin` | GNU linker |
 | Python | 3.11, `python` on PATH | installer and export tools |
-| Python packages | `PySide6`, `PyInstaller`, `Pillow` | installer build; scripts install them into `build\pydeps`, not system Python |
-| Game install | ELDEN RING 1.17.2 | payload build, optional Lua binder rebuild and local checks |
+| Python packages | `PySide6`, `PyInstaller`, `Pillow`, `zstandard` | installer build, local dependencies in `build\pydeps` |
+| Game install | ELDEN RING 1.17.2 | optional binder rebuilds and in-game checks |
 
-The GNU toolchain is used because it ships `rust-lld` + MinGW and does **not** need Visual Studio
-Build Tools, but it lacks `as.exe`, hence MSYS2 binutils.
+### Unsigned Windows CI
+
+The [workflow](.github/workflows/windows-build.yml) runs on pushes to `ci/windows-build`
+and supports manual dispatch once present on the default branch. It uses a GitHub-hosted
+Windows runner, MSVC, Cargo.lock and [pinned Python dependencies](.github/requirements-windows.txt).
+It tests the DLL and selected installer logic, builds the real Setup entry point with
+PyInstaller, then extracts the ZIP and tests Qt offscreen. It verifies that Setup and the
+embedded DLL are unsigned x64 builds and that the DLL matches the Cargo output.
+
+Only `dist/ci/ER-Echo-Setup-unsigned-code-only.zip` is uploaded as an Actions artifact.
+**This verification build cannot install the mod.** It leaves out the game-derived AI
+and talk binders, ID tables, profiles and deployment scripts. The regular installer still
+requires its full payload. No signing request or release is created. Before applying to
+[SignPath Foundation](https://signpath.org/terms), review the vendored NON-AI license
+terms and game-derived assets with the Foundation. Limit any future signing scope to
+the project's own binaries.
 
 ### One command
 

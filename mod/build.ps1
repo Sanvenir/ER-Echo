@@ -1,9 +1,7 @@
 ﻿# 构建 er_echo.dll（已验证可编译）
 #
-# 前置：
-#   1. rustup + x86_64-pc-windows-gnu 工具链（安装见 docs/implementation-log.md）
-#   2. MSYS2 binutils 解压到 %USERPROFILE%\er-tools\binutils
-#      （rust 的 gnu 工具链自带 dlltool 但缺 as.exe，需要 binutils 的 as.exe）
+# 支持 x64 MSVC（Windows 托管 runner）或 GNU（另需 MSYS2 binutils 的 as.exe）。
+# 优先使用 PATH 中的工具，保留 docs/implementation-log.md 的本机 GNU 布局作为后备。
 #
 # 用法：powershell -ExecutionPolicy Bypass -File .\build.ps1
 #
@@ -15,22 +13,37 @@ param([switch]$BuildOnly, [switch]$AttackTrace)
 $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot          # er-echo/
-. (Join-Path $root 'tools\gamedir.ps1')
-try { $game = Get-ErEchoGameDir } catch { $game = $null }   # 只用于顺手拷 DLL，找不到就跳过
-$binutils = Join-Path $env:USERPROFILE 'er-tools\binutils\mingw64\bin'
-$selfcontained = Join-Path $env:USERPROFILE '.rustup\toolchains\stable-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained'
-$cargoBin = Join-Path $env:USERPROFILE '.cargo\bin'
-
-foreach ($p in @($binutils, $selfcontained, $cargoBin)) {
-    if (-not (Test-Path $p)) { throw "missing toolchain dir: $p" }
-}
-$env:Path = "$binutils;$selfcontained;$cargoBin;$env:Path"
-
+$originalPath = $env:Path
 Push-Location $PSScriptRoot
 try {
+    if (-not (Get-Command cargo.exe -CommandType Application -ErrorAction SilentlyContinue)) {
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+        $env:Path = "$(Join-Path $cargoHome 'bin');$env:Path"
+    }
+    $rustInfo = & rustc.exe -vV
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot determine the active Rust toolchain' }
+    if ($rustInfo -match '^host: x86_64-pc-windows-gnu$') {
+        $sysroot = & rustc.exe --print sysroot
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot determine Rust sysroot' }
+        $selfcontained = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained'
+        $assembler = Get-Command as.exe -CommandType Application -ErrorAction SilentlyContinue
+        if ($assembler) {
+            $binutils = Split-Path -Parent $assembler.Source
+        } else {
+            $binutils = Join-Path $env:USERPROFILE 'er-tools\binutils\mingw64\bin'
+            if (-not (Test-Path -LiteralPath (Join-Path $binutils 'as.exe'))) {
+                throw 'GNU Rust requires MinGW binutils (as.exe) on PATH'
+            }
+        }
+        # Use the matching MinGW dlltool before Rust's copy, which may not find as.exe.
+        if (Test-Path -LiteralPath $selfcontained) { $env:Path = "$selfcontained;$env:Path" }
+        $env:Path = "$binutils;$env:Path"
+    } elseif (-not ($rustInfo -match '^host: x86_64-pc-windows-msvc$')) {
+        throw 'ER Echo requires an x86_64 Windows Rust toolchain'
+    }
     $options = @()
     if ($AttackTrace) { $options += @("--features", "attack-trace") }
-    & cargo.exe build --release @options
+    & cargo.exe build --release --locked @options
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
 
     $dll = Join-Path $PSScriptRoot 'target\release\er_echo.dll'
@@ -38,6 +51,9 @@ try {
     $size = [math]::Round((Get-Item $dll).Length / 1KB, 1)
     Write-Host "[ok] built  $dll ($size KB)"
     if ($BuildOnly) { return }
+
+    . (Join-Path $root 'tools\gamedir.ps1')
+    try { $game = Get-ErEchoGameDir } catch { $game = $null }
 
     # 游戏在跑时 er_echo.dll 被映射，覆盖会失败：退回写 er_echo.new.dll，
     # 由 tools/swap_dll_on_exit.ps1 在退出后替换。
@@ -70,5 +86,6 @@ try {
         Write-Host "       restart with tools/swap_dll_on_exit.ps1 (it swaps the DLL after exit)"
     }
 } finally {
+    $env:Path = $originalPath
     Pop-Location
 }
