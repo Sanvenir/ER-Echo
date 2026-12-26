@@ -1,11 +1,15 @@
-## ER Echo 0.3.0 — installer (main file)
+## ER Echo 0.5.0 — installer (main file)
 
 One-click installer for **ER Echo**, the companion mod that summons characters from your own save
 files as Spirit Ash allies. Requires **ELDEN RING 1.17.2** and a mod loader: **Mod Engine 2**
 (tested with 2.1.0) or **me3** (standalone, or bundled with The Convergence 3.x). Offline only.
 
-Version 0.3.0 adds companion archives and fixes recurring stutter from auto-loot.
-Use Setup to choose in-game candidates, level up companions, or edit owned gear and spells.
+Version 0.5.0 supports up to ten companions. At a Site of Grace, open **Comrades**,
+change **Party size**, choose **Party lineup** and select **Resummon now**.
+For parties of four or more, use Borderless Windowed to see the health panel.
+
+When upgrading, quit the previous Setup from the tray, extract this ZIP to a new folder
+and select your existing game installation. Update the DLL and AI binder together.
 
 ### Install
 
@@ -17,9 +21,9 @@ Use Setup to choose in-game candidates, level up companions, or edit owned gear 
 
 The installer:
 
-- copies `mods\ER-Echo\` (DLL, generated `er_echo.ini`, talk ESD, tools, docs, licences) and its own
-  `config-er-echo.toml`; it **adds** the er-echo entries to your `config_eldenring.toml` after a `.bak`
-  backup — it never replaces the file. For me3 it appends to the `.me3` profile instead;
+- uses `mods\ER-Echo\` and `config-er-echo.toml` for vanilla ME2. If compatible, Setup backs up
+  the existing `config_eldenring.toml` before adding entries. With me3 it updates the loader profile.
+  Use **Advanced settings → Add mod DLL** to register a trusted DLL in the active configuration.
 - scans matching saves to create the initial companion archive and writes the selected in-game companions to `er_echo.ini`;
 - backs up the config files it edits (`.bak-er-echo-*`); copied mod files are replaced in place;
   **Uninstall** is in the same window;
@@ -63,7 +67,7 @@ Then check `er_echo.log` in the game folder for `er_echo attached` and
 
 If you prefer not to run an installer, download the optional **ER Echo - Manual Install** archive,
 unzip it into `...\ELDEN RING\Game` and follow its `README.txt` (add `external_dlls` and the
-`mod_loader` entry to `config_eldenring.toml` yourself).
+`mod_loader` entry to `config_eldenring.toml` yourself). You can use **Manual import** in Setup to add characters without reinstalling.
 
 ### Notes
 

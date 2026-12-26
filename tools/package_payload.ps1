@@ -33,7 +33,7 @@
 param(
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Version = '0.4.0',
+    [string]$Version = '0.5.0',
     [switch]$CodeOnly
 )
 
@@ -173,7 +173,7 @@ foreach ($doc in @('INSTALL.md', 'INSTALL.en.md', 'i18n.md', 'usage.md', 'PLUGIN
 }
 
 $readme = @'
-艾尔登回响 · ER Echo 0.4.0
+艾尔登回响 · ER Echo 0.5.0
 ========================
 
 只在离线单人模式使用。打开完整解压的 ER-Echo-Setup.exe，选择原版 ELDEN RING\Game

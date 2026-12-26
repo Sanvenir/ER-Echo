@@ -27,7 +27,7 @@ param(
     [switch]$SkipIcon,
     [switch]$SkipPayload,
     [switch]$Onefile,
-    [string]$Version = '0.4.0',
+    [string]$Version = '0.5.0',
     [switch]$CodeOnly
 )
 

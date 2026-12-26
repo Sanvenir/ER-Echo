@@ -98,10 +98,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\build_all.ps1 -Rebuild
 产物：
 
 ```
-dist\nexus\0.3.0\ER-Echo-Setup-0.3.0.zip         ← Main files（一键安装器）
-dist\nexus\0.3.0\ER-Echo-0.3.0.zip               ← Optional files（手动安装）
-dist\nexus\0.3.0\ER-Echo-0.3.0-ESD-fallback.zip  ← Optional files（备用赐福菜单）
-dist\nexus\0.3.0\release-checksums.txt            ← 校验清单
+dist\nexus\0.5.0\ER-Echo-Setup-0.5.0.zip         ← Main files（一键安装器）
+dist\nexus\0.5.0\ER-Echo-0.5.0.zip               ← Optional files（手动安装）
+dist\nexus\0.5.0\ER-Echo-0.5.0-ESD-fallback.zip  ← Optional files（备用赐福菜单）
+dist\nexus\0.5.0\release-checksums.txt            ← 校验清单
 ```
 
 核对同目录清单中的 SHA-256 和大小，按 [发布手册](../docs/RELEASING.md) 和 [Nexus 清单](checklist.md) 继续。

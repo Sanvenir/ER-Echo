@@ -21,18 +21,18 @@ A one-click installer ([b]ER-Echo-Setup.exe[/b]) does the setup, the character e
 nothing else needs to be edited by hand. A built-in companion ([b]Sanvenir[/b], Lv1) is included, so the mod is
 playable before you export anything.
 
-[b][size=4]What's new in 0.3.0[/size][/b]
+[b][size=4]What's new in 0.5.0[/size][/b]
 
 [list]
-[*][b]Companion archives in Setup.[/b] Keep separate archives for vanilla and The Convergence. Pick which companions appear in-game, spend their runes to level them up, and equip gear and spells they own. Active companions record runes and equipment you acquire.
-[*][b]Individual loadouts at Sites of Grace.[/b] In the Comrades menu, copy your current weapons, armour or spells to one companion, or restore their saved loadout.
-[*][b]Nearby loot pickup.[/b] Companions walk over to collect map items and enemy drops. This update fixes the recurring stutter caused by item scans.
-[*][b]Cleaner summons.[/b] Companions become visible once their armour is ready and appear in their own colours. They also react to player actions, combat and activity at camp.
+[*][b]Up to ten companions.[/b] Open Comrades at a Site of Grace, change Party size, edit Party lineup, then select Resummon now. Upgrades keep your previous lineup.
+[*][b]Large parties.[/b] Four or more companions get a separate health panel. Borderless Windowed is recommended. The game limits how many overhead names it can show.
+[*][b]Regrouping.[/b] Larger groups form rings and leave more space when returning. A stranded companion can recover individually.
+[*][b]Equipment and Setup.[/b] Resummon after changing weapons to refresh their built-in skills. Manual import adds characters to an existing manual installation. Advanced settings lets you register another trusted DLL in the active loader profile.
 [/list]
 
 [b]Availability[/b]
 
-This description covers 0.3.0. Check the [b]Files[/b] tab for the versions currently available on Nexus Mods.
+This description covers 0.5.0. Check the [b]Files[/b] tab for the versions currently available on Nexus Mods.
 [url=https://github.com/Sanvenir/ER-Echo]ER Echo on GitHub[/url] has the source code, build instructions and issue tracker.
 
 [b][size=4]Features[/size][/b]
@@ -43,7 +43,7 @@ This description covers 0.3.0. Check the [b]Files[/b] tab for the versions curre
    spells.
 [*][b]Works before you export anything.[/b] A built-in Lv1 companion (**Sanvenir**) ships with the mod and is
    pinned at the end of the profile list, so a fresh machine still has someone to summon.
-[*][b]Up to 3 companions at once[/b], each from a different profile, switchable in-game.
+[*][b]Up to 10 companions at once.[/b] A profile can occupy multiple slots. Those slots share its AI settings.
 [*][b]Native behaviour.[/b] Clones use the game's own AI think/behaviour params. They detect enemies, engage,
    guard, cast, and follow through the same systems a Spirit Ash uses — including the ash's own catch-up
    teleport when they fall behind.
@@ -51,9 +51,9 @@ This description covers 0.3.0. Check the [b]Files[/b] tab for the versions curre
    here" dead zone, no one-party-at-a-time limit. (Using the Spirit Ash [i]item[/i] itself still follows the
    vanilla dead-zone rule - the item is checked by the game's own menu code.)
 [*][b]Sites of Grace menu.[/b] A new entry at the top of the grace menu opens a nested sub-menu: party size
-   (0–3), slot assignment, per-companion AI, resummon, friendly fire, back. Injected into the live menu at
+   (0–10), slot assignment, per-companion AI, resummon, friendly fire, back. Injected into the live menu at
    runtime; the archive includes the talk ESD it needs (mounted through mod_loader).
-[*][b]Per-companion AI.[/b] Give each of the three slots its own style — Default / Balanced / Melee / Caster /
+[*][b]Per-companion AI.[/b] Give each profile its own style — Default / Balanced / Melee / Caster /
    Guardian / Aggressive. The choice is saved into that companion's profile JSON, so it follows the character
    across sessions. Spell count applies immediately; engage range / guard / target switching apply on the next
    summon. Profiles with no AI setting keep following the global weights.
@@ -66,8 +66,8 @@ This description covers 0.3.0. Check the [b]Files[/b] tab for the versions curre
 [*][b]Optional friendly fire.[/b] The menu can enable player ↔ companion hits at 20% damage
    (configurable). Companions keep their buddy AI (they never treat you as an enemy) and cannot be
    locked on, so you won't accidentally snap the camera to them. Damage to ordinary enemies is unchanged.
-[*][b]Comrade-mode enemy HP correction.[/b] Enemy max HP scales with the number of [b]living[/b] companions:
-   1 / 2 / 3 → ×1.5 / ×1.8 / ×2.0 (×1.0 with none). Bosses already in combat scale immediately and keep
+[*][b]Comrade-mode enemy HP correction.[/b] The default enemy HP multiplier reaches its cap at three companions.
+   1 / 2 / 3–10 → ×1.5 / ×1.8 / ×2.0 (×1.0 with none). Bosses already in combat scale immediately and keep
    their current HP percentage. Implemented at runtime; [i]NpcParam[/i] / [i]regulation.bin[/i] are untouched.
    Configurable in [i]er_echo.ini[/i] (the balance section) and diagnosable with [i]enemy_hp_status[/i].
 [*][b]Auto-summon[/b] after resting, fast travel or resurrection (optional).
@@ -111,7 +111,7 @@ your .sl2.
 [b]Using Setup[/b]
 
 1. Back up your save and exit the game.
-2. Extract the entire [b]ER-Echo-Setup-0.3.0.zip[/b] and run the included [b]ER-Echo-Setup.exe[/b]. Keep the extracted files together.
+2. Extract the entire [b]ER-Echo-Setup-0.5.0.zip[/b] and run the included [b]ER-Echo-Setup.exe[/b]. Keep the extracted files together.
 3. Select [b]ELDEN RING\Game[/b] for vanilla or [b]ConvergenceER[/b] for The Convergence. If upgrading, select your existing installation. Click [b]Set up ER Echo[/b] to install the mod, configure the loader and scan the matching saves on first import.
 4. Click [b]Launch game[/b] in Setup. At a Site of Grace, open [b]Comrades[/b] to select your party, or press [b]F8[/b] to summon.
 
@@ -180,8 +180,8 @@ or a character from an old, backed-up save folder.
 [b][size=4]Using it[/size][/b]
 
 [list]
-[*]Sit at a Site of Grace → the first entry is [b]Comrades (n/m)[/b] → party size, slot 1–3,
-   [b]Companion AI[/b] (per-slot style), resummon, friendly fire, back.
+[*]Sit at a Site of Grace → the first entry is [b]Comrades (n/10)[/b] → Party size, Party lineup,
+   [b]Companion AI[/b] (saved per profile), resummon, friendly fire, back.
 [*]Summon with any Spirit Ash you have (the mod rewrites the Lone Wolf Ashes rows by default — configure
    buddy_rows for other ashes), or press [b]F8[/b] to summon directly.
 [*][b]F6[/b] status, [b]F7[/b] dismiss, [b]F9[/b] reload profile, [b]F11[/b] toggle injection, [b]F12[/b] give
@@ -210,19 +210,18 @@ See er-echo/docs/i18n.md.
 [spoiler][b]艾尔登回响 · 简体中文说明[/b]
 
 艾尔登回响把「骨灰」变成你自己另一个存档里的角色：外观、体型、装备、等级、法术全部一致，战斗用游戏原生 AI。
-支持一次召 1-3 个、赐福菜单里切换人数和号位、每个号位单独的「队友 AI」、玩家升级时队友跟着升级（并写回
-profile）、队友伤害修正与玩家褪色者一致、敌人生命按出场人数补正、菜单开关友伤
-（队友不会被当成敌人、也不会被锁定）、F12 把选中的装备给队友（没选中则把队友装备/法术恢复成档案原样），
-以及可选的 LLM 战斗导演。随包带一个内置角色 **Sanvenir**（Lv1，彩蛋 / 备用），不导出也能直接玩。
+原版和法魂版最多可以带 10 名队友。到赐福打开「战友」，调高「队伍人数」，在「出战名单」里选好角色，再点「立即重新召唤」。同一个角色可占多个号位，共享档案中的 AI 设置。
 
-0.3.0 为原版和法魂版提供独立的队友档案。可在 Setup 勾选游戏候选、花费队友自己的卢恩升级，并装备已拥有的物品和法术。实际出战的队友会记录玩家获得的卢恩和装备。赐福「战友」菜单可为单名队友复制玩家当前的武器、防具或法术，也可恢复该队友的档案配置。队友能拾取附近地图道具和敌人掉落，本版修复了拾取扫描引起的周期性卡顿。召唤时会等防具装配完再显形，并移除仿身泪滴的银色材质。
+4 人以上使用独立血条面板，建议无边框窗口。召唤时队友分圈站位，跟随和招手时会留出更多空间。敌人血量倍率在 3 人时封顶。换武器后重召可刷新武器自带的战技，另装的战灰不会复制。
 
-本页介绍 0.3.0。Nexus 上已开放的版本请查看 [b]Files[/b] 标签页。[url=https://github.com/Sanvenir/ER-Echo]GitHub 项目页[/url]提供源码、构建说明和问题反馈入口。
+原版与法魂版的队友档案独立保存。若显示 0/10，在「队友档案」勾选「游戏候选」并在赐福调高人数。手动安装可以直接用 Setup 的「手动版导入」。合装其他 DLL 时，在「高级设置」中将可信文件添加到当前启动配置。
+
+本页介绍 0.5.0。Nexus 上已开放的版本请查看 [b]Files[/b] 标签页。[url=https://github.com/Sanvenir/ER-Echo]GitHub 项目页[/url]提供源码、构建说明和问题反馈入口。
 
 安装（推荐，一键）：
 
 1. 备份存档并退出游戏。
-2. 完整解压 [b]ER-Echo-Setup-0.3.0.zip[/b]，运行包内的 [b]ER-Echo-Setup.exe[/b]。
+2. 完整解压 [b]ER-Echo-Setup-0.5.0.zip[/b]，运行包内的 [b]ER-Echo-Setup.exe[/b]。
 3. 选原版 [b]ELDEN RING\Game[/b] 或法魂版 [b]ConvergenceER[/b] 目录。升级时沿用原安装目录，再点「一键配置」。首次导入会扫描对应版本的存档；原版缺少可用加载器时，Setup 可以下载官方便携版 me3。
 4. 点「启动游戏」离线游玩。在赐福打开「战友」选择队伍，或按 [b]F8[/b] 召唤。
 

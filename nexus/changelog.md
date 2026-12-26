@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.5.0
+
+- Vanilla and The Convergence now support ten companions. Change party size and lineup at a Site of Grace. Existing parties keep their saved lineup.
+- Parties of four or more use a separate health panel and spawn in rings. Recall gives larger groups more room. A stranded companion can recover individually.
+- Weapon imports retain valid upgrades and affinities. Resummoning refreshes built-in weapon skills.
+- Setup supports manual imports and adding another DLL to the active loader profile. Reinstalls and removal preserve other mods' entries. Windows path aliases now resolve to the same active archive.
+
+## 0.4.0
+
+- Added party health bars, nearby nameplates and appearance refresh with voice data.
+- Improved healing, ranged combat, pursuit and follow retries. Each fallen companion has an independent resummon timer.
+
 ## 0.3.0 — 2026-12-05
 
 This release fixes recurring stutter from companion auto-loot and adds companion archives.

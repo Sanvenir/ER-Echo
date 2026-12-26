@@ -11,7 +11,7 @@
 |---|---|
 | Mod name | `ER Echo - Companions From Your Own Saves` |
 | Summary（一句话） | `Summon characters from your own save files as Spirit Ash companions - real face, gear, level and spells, driven by the game's native AI. Offline only.` |
-| Version | `0.3.0`（Beta；待 Nexus 的 0.3.0 文件可下载后更新页面版本字段） |
+| Version | `0.5.0`（候选版，文件可下载后再更新页面版本） |
 | Language | English, Chinese (Simplified)（正文末尾有简体中文段；繁中/日文不在页面上列） |
 | Category | `Gameplay`（备选：`Utilities`） |
 | Adult content | No |
@@ -82,12 +82,12 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 
 - `description.bbcode` 的 `Availability` 和中文段引导玩家到 **Files** 查看已开放的版本，并提供 GitHub 源码、构建和反馈入口。发布草稿前确认 Nexus 页面仍有可用文件。当前公开版状态以 [Nexus 模组页](https://www.nexusmods.com/eldenring/mods/11724) 和 [GitHub Releases](https://github.com/Sanvenir/ER-Echo/releases) 为准。
 - 若 Setup 被隔离，先请 Nexus 核对 `_internal/base_library.zip`（PyInstaller 自带的标准库归档）及按需从 GitHub 获取官方便携版 me3 的行为。外链文件也要符合 Nexus 托管规则。可以询问手动包能否独立作为主文件，但仍需核对其游戏数据的分发依据。[文件提交指南](https://help.nexusmods.com/article/28-file-submission-guidelines) · [隔离文件说明](https://help.nexusmods.com/article/117-why-has-my-mod-been-quarantined)
-- 以下是备用文案。等 Nexus 确认可列出该下载入口，且 GitHub 的 0.3.0 发布页已公开并有对应的 Setup ZIP，再将两句分别加到英文 `Availability` 和中文下载段。
+- 以下是备用文案。等 Nexus 确认可列出该下载入口，且 GitHub 的 0.5.0 发布页已公开并有对应的 Setup ZIP，再将两句分别加到英文 `Availability` 和中文下载段。
 
 ```bbcode
-[url=https://github.com/Sanvenir/ER-Echo/releases/tag/v0.3.0]ER Echo 0.3.0 on GitHub Releases[/url]. Under [b]Assets[/b], download [b]ER-Echo-Setup-0.3.0.zip[/b] and extract the entire archive.
+[url=https://github.com/Sanvenir/ER-Echo/releases/tag/v0.5.0]ER Echo 0.5.0 on GitHub Releases[/url]. Under [b]Assets[/b], download [b]ER-Echo-Setup-0.5.0.zip[/b] and extract the entire archive.
 
-[url=https://github.com/Sanvenir/ER-Echo/releases/tag/v0.3.0]GitHub Releases 的 ER Echo 0.3.0 发布页[/url]。在 [b]Assets[/b] 下下载 [b]ER-Echo-Setup-0.3.0.zip[/b]，并完整解压。
+[url=https://github.com/Sanvenir/ER-Echo/releases/tag/v0.5.0]GitHub Releases 的 ER Echo 0.5.0 发布页[/url]。在 [b]Assets[/b] 下下载 [b]ER-Echo-Setup-0.5.0.zip[/b]，并完整解压。
 ```
 
 ## Files 标签页
@@ -95,20 +95,20 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 | 字段 | 值 |
 |---|---|
 | File name | `ER Echo - Installer` |
-| File version | `0.3.0` |
+| File version | `0.5.0` |
 | Category | `Main files` |
 | 勾选 | `This is the latest version` |
 | Description | 用 `file-description.md` 的内容（安装器版） |
-| 上传文件 | `dist/nexus/0.3.0/ER-Echo-Setup-0.3.0.zip` |
+| 上传文件 | `dist/nexus/0.5.0/ER-Echo-Setup-0.5.0.zip` |
 
 可选文件 1（手动安装）：
 
 | 字段 | 值 |
 |---|---|
 | File name | `ER Echo - Manual Install (optional)` |
-| Version | `0.3.0` |
+| Version | `0.5.0` |
 | Category | `Optional files` |
-| 文件 | `dist/nexus/0.3.0/ER-Echo-0.3.0.zip` |
+| 文件 | `dist/nexus/0.5.0/ER-Echo-0.5.0.zip` |
 | 说明 | 不想跑安装器时用；解压到 Game 目录，按包内 `README.txt` 手动加 `external_dlls` + `mod_loader` |
 
 可选文件 2（ESD fallback）：
@@ -116,9 +116,9 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 | 字段 | 值 |
 |---|---|
 | File name | `ER Echo - Root Menu ESD Fallback (optional)` |
-| Version | `0.3.0` |
+| Version | `0.5.0` |
 | Category | `Optional files` |
-| 文件 | `dist/nexus/0.3.0/ER-Echo-0.3.0-ESD-fallback.zip` |
+| 文件 | `dist/nexus/0.5.0/ER-Echo-0.5.0-ESD-fallback.zip` |
 | 说明 | 只在「运行时菜单注入失败」时用；会替换 `mod/script/talk/*.dcx`，和其它改该文件的 mod 冲突 |
 
 ## 媒体（Images）
@@ -140,18 +140,18 @@ Nexus 的标签要在表单里从候选列表选，不要自己造词。优先�
 
 ## 发布前检查
 
-- [ ] 版本号与 DLL 一致（`0.3.0`）
+- [ ] 版本号与 DLL 一致（`0.5.0`）
 - [ ] `description.bbcode` 的 AI 段是 `AI-Generated Content`（已定，见上）
 - [ ] 图片全部是游戏内截图、无 FPS 叠加层、无 debug 文本，且都是 1920×1080 / 1400×400
-- [ ] 主文件（`ER-Echo-Setup-0.3.0.zip`）里**不含** `config_eldenring.toml`、ME2 / me3 / Convergence 的
+- [ ] 主文件（`ER-Echo-Setup-0.5.0.zip`）里**不含** `config_eldenring.toml`、ME2 / me3 / Convergence 的
       可执行文件、作者存档导出的 profile（`_internal\payload\tables\convergence\*.json` 只是参数 ID 表，
       用来校验装备 id，页面上已说明）
 - [ ] 主文件 payload 里**含** `mod\script\talk\m00_00_00_00.talkesdbnd.dcx`（赐福菜单必需）、
       `tools\doctor.ps1` + `bridge\`（CLI 工具，和插件包一致）、
       `profiles\builtin_sanvenir.json`、`THIRD-PARTY-LICENSES.txt`、`LICENSES\`
-- [ ] 手动包（`ER-Echo-0.3.0.zip`）里**含** `launchmod_eldenring.bat` + `launchmod_eldenring_admin.bat`
+- [ ] 手动包（`ER-Echo-0.5.0.zip`）里**含** `launchmod_eldenring.bat` + `launchmod_eldenring_admin.bat`
       （CRLF、都带 `-p`）
-- [ ] 三个 ZIP 的 SHA-256 与 `dist/nexus/0.3.0/release-checksums.txt` 一致
+- [ ] 三个 ZIP 的 SHA-256 与 `dist/nexus/0.5.0/release-checksums.txt` 一致
 - [ ] Requirements 里 ME2 / me3 链接可用
 - [ ] 描述里有启动三分法排障（launcher `0xC0000409` / 10 秒 `0x1EBCEF9` / 无 mod 也崩）
 - [ ] 先点 **Publish** 前用预览看一眼 BBCode 有没有漏标签
