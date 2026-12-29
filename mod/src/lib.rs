@@ -1575,14 +1575,12 @@ fn watch_summon() {
 /// 常驻维持已按用户要求去掉：只在**坐火 / 传送 / 复活**三个事件之后召唤。
 ///
 /// 三个事件各自都有可靠的引擎状态：
-///   - 坐火：`CSLuaEventMan.lua_event_proxy.control_flags.bonfire_sitting_loop_active`
-///     （bit7，坐下为真、起身为假）；
+///   - 坐火：与队伍血条共用 `spirit::sitting_from_flags` 判断；
 ///   - 传送/世界重置：`CSNowLoadingHelper.menu_load_counter`（每次进加载画面 +1），
 ///     外加 player `block_id` 变化兜底；
 ///   - 复活：`PlayerGameData.current_hp` 从 0 变回 >0。
 ///
-/// 触发后不立刻召：先排一个延迟帧，执行时如果还在坐着/加载中就往后推 ——
-/// 因为世界重置会把召唤物清掉（实测「起身就召」会被重置清空）。
+/// 坐下时排队，给世界重置留出时间。执行时仅在死亡或刚加载时推后。
 const SRC_REST: u32 = 1;
 const SRC_TRAVEL: u32 = 2;
 const SRC_RESPAWN: u32 = 3;
@@ -1632,7 +1630,7 @@ fn detect_summon_events(in_game: bool) {
     // 坐火：**坐下那一刻**就排（世界刷新/敌人重生是坐下时做的，不是起身时；
     // 用户实测确认）。起身只记一条日志，不再作为触发点。
     if let Some(flags) = spirit::bonfire_flags() {
-        let sitting = flags.bonfire_sitting_loop_active();
+        let sitting = spirit::sitting_from_flags(flags);
         let prev = SITTING.swap(sitting, Ordering::AcqRel);
         if sitting && !prev {
             log::info!("event: sat at grace -> summon scheduled in 150 frames");

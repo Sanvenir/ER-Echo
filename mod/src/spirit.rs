@@ -47,16 +47,37 @@ pub fn player_block(world: &WorldChrMan) -> Option<u32> {
     Some(world.main_player.as_ref()?.chr_ins.block_id.0 as u32)
 }
 
-///
-/// 赐福菜单是 ESD + 前端驱动的，DLL 塞不进菜单项；但引擎把「坐下/起身」的
-/// 动画状态放在 `CSLuaEventMan.lua_event_proxy.control_flags` 里：
-///   bit5 `bonfire_loop_begin_requested`、bit7 `bonfire_sitting_loop_active`、
-///   bit8 `bonfire_stand_up_in_progress`。
-/// 用它就能把「召唤」挂到休息流程上：坐下 → 世界重置 → 起身 → 自动召唤。
-pub fn is_sitting_at_grace() -> Option<bool> {
-    bonfire_flags().map(|flags| flags.bonfire_sitting_loop_active())
+/// 起身后引擎可能一直保留坐姿和起身两位（0x180），直到下次坐火或读图。
+/// 起身标记优先，避免在正常游玩时继续隐藏队伍血条或误判坐火重置。
+pub(super) fn sitting_from_flags(flags: LuaEventControlFlags) -> bool {
+    flags.bonfire_sitting_loop_active() && !flags.bonfire_stand_up_in_progress()
 }
 
+pub fn is_sitting_at_grace() -> Option<bool> {
+    bonfire_flags().map(sitting_from_flags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sitting_from_flags, LuaEventControlFlags};
+
+    #[test]
+    fn standing_ends_rest_even_when_the_sitting_flag_stays_set() {
+        // Two successive rests, including the flags retained during exploration.
+        for (bits, sitting) in [
+            (0, false),
+            (0x20, false),
+            (0xa0, true),
+            (0x180, false),
+            (0x182, false),
+            (0x20, false),
+            (0xa0, true),
+            (0x180, false),
+        ] {
+            assert_eq!(sitting_from_flags(LuaEventControlFlags(bits)), sitting, "{bits:#x}");
+        }
+    }
+}
 
 /// `WorldChrMan::summon_buddy_manager` 的字节偏移（编译期算出来，别手写 0x1e538）。
 const SUMMON_MGR_OFFSET: usize =
