@@ -20,9 +20,10 @@ RATE = 16000
 MAX_BYTES = RATE * 2 * 15
 
 
-def load(engine: str, model: str | None = None, *, hotwords=(), context_enabled=False):
+def load(engine: str, model: str | None = None, *, hotwords=(), context_enabled=False,
+         feedback=False):
     """Load a local decoder. hotwords are optional *names*, not commands."""
-    if type(context_enabled) is not bool:
+    if type(context_enabled) is not bool or type(feedback) is not bool:
         raise ValueError("expected a boolean context switch")
     if engine == "sapi":
         if model is not None:
@@ -35,7 +36,8 @@ def load(engine: str, model: str | None = None, *, hotwords=(), context_enabled=
             raise OSError("SAPI requires Windows")
         exe = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         return _Decoder(engine, [str(exe), "-NoProfile", "-NonInteractive", "-Command", _SAPI],
-                        dict(names=tuple(dict.fromkeys(hotwords)), context=context_enabled))
+                        dict(names=tuple(dict.fromkeys(hotwords)), context=context_enabled,
+                             feedback=feedback))
     if engine in ("sensevoice", "paraformer"):
         if not model or not isinstance(model, (str, Path)):
             raise ValueError("missing local speech model directory")
@@ -136,6 +138,15 @@ try {
     $grammar = [System.Speech.Recognition.Grammar]::new($g)
     $grammar.Priority = 5
     $r.LoadGrammar($grammar)
+    if ($settings.feedback) {
+        $review = [System.Speech.Recognition.GrammarBuilder]::new()
+        $review.Culture = $culture
+        if ($names.Count -gt 0) { $review.Append((New-PhraseBuilder $names), 0, 1) }
+        $review.Append((New-PhraseBuilder @('一号','二号','三号','四号','五号','六号','七号','八号','九号','十号')), 0, 1)
+        $review.Append((New-PhraseBuilder @('刚才你做了什么','刚才做了什么','执行了吗','完成了吗',
+                                            '任务怎么样了','结果怎么样','成功了吗','为什么没奶上')))
+        $r.LoadGrammar([System.Speech.Recognition.Grammar]::new($review))
+    }
     if ($settings.context) {
         # A separate, lower-priority grammar for elliptical references. It
         # does not remove prefixes from dictation or replace the command grammar.

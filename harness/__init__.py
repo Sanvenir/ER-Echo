@@ -5,6 +5,7 @@ from contextlib import suppress
 import voice_contract as vc
 from ._acp import ACP
 from ._launch import Child, command
+from .speech import speakable
 
 
 def create_provider(kind, *, argv=None, model=None):
@@ -23,7 +24,7 @@ class _Provider:
         self.active = None
         self.last_stats = {}
 
-    def _detach(self):
+    def _detach(self, *, cancel=None):
         if self.child is None:
             return
         child, launch, acp = self.child, self.launch, self.acp
@@ -38,9 +39,17 @@ class _Provider:
                 if acp:
                     with suppress(asyncio.CancelledError):
                         await acp.read_task
-                    # Give the cancellation notification a chance to leave the pipe.
+                if acp or cancel:
+                    # Only this detached reaper waits for the retiring peer.
+                    # Never read a late reply back into a new decision.
                     with suppress(OSError, TimeoutError, RuntimeError):
-                        await asyncio.wait_for(child.proc.stdin.drain(), 0.05)
+                        async with asyncio.timeout(0.1):
+                            if cancel:
+                                child.proc.stdin.write(vc.encode(cancel))
+                            await child.proc.stdin.drain()
+                            if cancel:
+                                child.proc.stdin.close()
+                                await child.proc.wait()
             finally:
                 await child.close()
 
@@ -70,6 +79,7 @@ class _Provider:
     async def _run(self, request, deadline):
         async with asyncio.timeout_at(deadline):
             async with self.lock:
+                stdio_pending = False
                 try:
                     self.active = asyncio.current_task()
                     stats = self.last_stats = {}
@@ -86,6 +96,7 @@ class _Provider:
                     else:
                         proc = self.child.proc
                         proc.stdin.write(vc.encode(request))
+                        stdio_pending = True
                         await proc.stdin.drain()
                         raw = await proc.stdout.readline()
                         if not raw:
@@ -93,14 +104,22 @@ class _Provider:
                         reply = vc.loads(raw)
                     if vc.now_ms() - start >= request["budget_ms"]:
                         raise TimeoutError("voice decision expired")
-                    vc.accept(request, reply)
+                    intent = vc.accept(request, reply)
+                    if "say" in intent:
+                        line = speakable(intent["say"])
+                        if line is None:
+                            stats["speech_filtered"] = 1
+                        reply = reply | dict(intent={} if line is None else dict(say=line))
                     stats["elapsed_ms"] = vc.now_ms() - start
                     stats.setdefault("intent_ms", stats["elapsed_ms"])
                     if stats["elapsed_ms"] >= request["budget_ms"]:
                         raise TimeoutError("voice decision expired")
                     return reply
                 except asyncio.CancelledError:
-                    if self.closed or not self.acp or not self.acp.retire():
+                    if stdio_pending:
+                        self._detach(cancel=vc.event("cancel", request["sid"], request["turn"],
+                                                     request["epoch"]))
+                    elif self.closed or not self.acp or not self.acp.retire():
                         self._detach()
                     raise
                 except BaseException:

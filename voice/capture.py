@@ -334,9 +334,10 @@ class Capture:
     wait for native calls or callbacks on the event loop.
     """
     def __init__(self, mode, callback, *, device=None, key="F3", threshold=400,
-                 silence_ms=260, max_ms=8000):
+                 silence_ms=260, max_ms=8000, frame_filter=None):
         self._segmenter = Segmenter(mode, threshold=threshold, silence_ms=silence_ms, max_ms=max_ms)
         self._callback = callback
+        self._filter = frame_filter
         self._key = validate_key(key) if mode == "ptt" else None
         self._cv = threading.Condition()
         self._cancel = threading.Event()
@@ -442,6 +443,8 @@ class Capture:
                     if _name(device) != name:
                         raise OSError("device changed")
                     check_at = perf_counter() + 0.5
+                if self._filter and (self._key is None or held):
+                    pcm = self._filter(pcm, int(perf_counter() * 1000))
                 for kind, data in self._segmenter.feed(pcm, pressed=held):
                     self._emit(gen, kind, data)
 

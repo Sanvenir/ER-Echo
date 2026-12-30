@@ -16,7 +16,7 @@ import voice_contract as wire
 
 
 def arguments():
-    p = argparse.ArgumentParser(description="ER Echo Voice V1.5 | text or opt-in local speech input",
+    p = argparse.ArgumentParser(description="ER Echo Voice V2 | opt-in local speech and captions",
                                 allow_abbrev=False)
     p.add_argument("--slots", type=parse_slots, help="2, 2,3 or all")
     p.add_argument("--mode", choices="ABC")
@@ -28,6 +28,16 @@ def arguments():
     p.add_argument("--timing", action="store_true", help="local timing diagnostics")
     p.add_argument("--json", action="store_true", help="NDJSON events on stderr, dialogue on stdout")
     p.add_argument("--list-devices", action="store_true", help="list recording devices and exit without recording")
+    p.add_argument("--list-voices", action="store_true", help="list installed speech voices and exit")
+    p.add_argument("--list-outputs", action="store_true", help="list playback devices and exit")
+    p.add_argument("--tts", choices=("off", "sapi", "silent"), default="off",
+                   help="enable local speech or synthesize silently for testing")
+    p.add_argument("--subtitles", choices=("console", "overlay"), help="enable local feedback and captions")
+    p.add_argument("--voice", help="installed Windows speech voice")
+    p.add_argument("--volume", type=int, default=70)
+    p.add_argument("--rate", type=int, default=0)
+    p.add_argument("--output-device", type=int)
+    p.add_argument("--mood", choices=("auto", "neutral", "calm", "urgent", "happy", "sad"), default="auto")
     p.add_argument("--listen", choices=("ptt", "wake", "open"), help="enable local speech input")
     p.add_argument("--context", choices=("on", "off"), default="on",
                    help="resolve references locally in this session (default on)")
@@ -36,8 +46,12 @@ def arguments():
     p.add_argument("--share-transcript", action="store_true",
                    help="allow accepted speech to be sent to a trusted stdio role or push-to-talk DSH")
     args = p.parse_args()
-    if args.list_devices:
+    if args.list_devices or args.list_voices or args.list_outputs:
         return args
+    if not (0 <= args.volume <= 100 and -10 <= args.rate <= 10
+            and (args.output_device is None or 0 <= args.output_device < 0xffffffff)
+            and (args.voice is None or wire.printable(args.voice, 128))):
+        p.error("invalid voice, volume (0..100), rate (-10..10) or output device")
     if args.mode is None or args.slots is None or args.provider is None:
         p.error("--mode, --slots and --provider are required")
     if not args.listen and (args.voice_config or args.replay_wav or args.share_transcript):
@@ -168,7 +182,7 @@ class Decisions:
             stats = getattr(self.adapter, "last_stats", {})
             counts = {key: stats[key] for key in ("ready_ms", "first_text_ms", "intent_ms",
                       "inputTokens", "outputTokens", "totalTokens", "cachedReadTokens",
-                      "context_used", "tool_calls", "denied")
+                      "context_used", "tool_calls", "denied", "speech_filtered")
                       if wire.integer(stats.get(key))}
             self.emit("provider_time", dict(info, status=status, elapsed_ms=wire.now_ms()-start, **counts))
 
@@ -181,6 +195,7 @@ class Console:
         self.playing = None
         self.host = None
         self.speech = None
+        self.replies = None
         self.quit = asyncio.Event()
 
     def report(self, kind, data):
@@ -189,6 +204,14 @@ class Console:
                                      ensure_ascii=False, allow_nan=False), diagnostic=kind == "timing")
         elif kind == "ready":
             self.err.send("文字指挥已就绪。输入 /status 查状态，/pause 暂停并退出。")
+            if self.replies:
+                self.err.send("已启用回应。/skip 跳过当前回复，/quiet 静音，/speak 恢复已启用的播音。")
+        elif kind == "played" and data["status"] == "failed":
+            self.err.send("播音失败，本次回复改用文字。")
+        elif kind == "caption" and data["state"] == "failed":
+            self.err.send("字幕浮窗不可用，仍可查看控制台。")
+        elif kind == "playback" and (self.args.timing or data["state"] == "playing"):
+            self.err.send(kind + " " + json.dumps(data), diagnostic=True)
         elif kind == "audio":
             from voice.live import audio_notice
             message = audio_notice(data)
@@ -196,7 +219,7 @@ class Console:
                 self.err.send(message)
             if self.args.timing and "asr_ms" in data:
                 self.err.send("audio " + json.dumps(data), diagnostic=True)
-        elif kind == "clarify":
+        elif kind == "clarify" and not self.replies:
             from agent.voice_host import clarify_text
             self.err.send(clarify_text(data))
         elif kind == "receipt":
@@ -220,14 +243,33 @@ class Console:
                 self.report("simulated_audio", dict(status=message["status"], turn=message["turn"]))
 
     def interrupt(self):
+        if self.replies:
+            self.replies.interrupt()
         if self.playing:
             sid, epoch, turn = self.playing
             self.receipts(self.audio.receive(wire.event("stop", sid, turn, epoch)))
             self.playing = None
 
+    def barge_in(self, at_ms=None):
+        if self.replies:
+            self.replies.interrupt(at_ms)
+            self.host.interrupt_playback()
+        else:
+            self.interrupt()
+
     def emit(self, kind, data):
-        if kind == "say":
+        if kind == "interrupt":
+            self.interrupt()
+        elif kind in ("say", "feedback"):
+            from harness.speech import speakable
             if self.quit.is_set():
+                return
+            data = speakable(data)
+            if data is None:
+                self.report("discard", "unsafe_speech")
+                return
+            if self.replies:
+                self.replies.say(data, self.host.epoch)
                 return
             self.interrupt()
             self.output_turn += 1
@@ -244,12 +286,22 @@ class Console:
         if self.quit.is_set():
             return
         if line is None or line.strip() in ("/pause", "/quit"):
+            self.interrupt()
             self.quit.set()
             return
         if line.strip() == "/status":
             self.report("status", dict(self.host._summary(), context=self.args.context,
+                                       output=self.replies.describe() if self.replies else "off",
                                        audio=self.speech.describe() if self.speech else "off"))
             return
+        if self.replies and line.startswith("/"):
+            try:
+                if self.replies.control(line.strip(), self.barge_in):
+                    self.report("status", dict(output=self.replies.describe()))
+                    return
+            except (ValueError, OSError, RuntimeError):
+                self.report("rejected", "output")
+                return
         if self.speech and line.startswith("/"):
             try:
                 if self.speech.control(line.strip()):
@@ -262,7 +314,7 @@ class Console:
             return
         if self.speech:
             self.speech.reset(replacing_with_text=True)
-        self.interrupt()
+        self.barge_in()
         self.input_turn += 1
         try:
             messages = self.audio.capture(line, turn=self.input_turn, epoch=self.host.epoch,
@@ -279,12 +331,15 @@ class Console:
         from agent.voice_host import VoiceHost
         self.host = VoiceHost(role, call, Decisions(adapter, self.emit), self.emit,
                               sid=self.sid, timing=self.args.timing, local_commands=True,
+                              spoken_feedback=bool(self.replies), coalesce_feedback=bool(self.replies),
                               allow_speech_provider=self.args.share_transcript,
                               context_enabled=self.args.context == "on")
         worker = None
         try:
             await self.host.start()
             self.epoch = self.host.epoch
+            if self.replies:
+                self.replies.set_epoch(self.epoch)
             if self.speech:
                 self.speech.start()
             self.report("ready", dict(provider=self.args.provider, mode=role.mode,
@@ -315,6 +370,8 @@ class Console:
                 if self.speech:
                     self.speech.reset()
                 self.epoch = self.host.epoch
+                if self.replies:
+                    self.replies.set_epoch(self.epoch)
             self.receipts(self.audio.advance())
 
 
@@ -323,12 +380,19 @@ async def main(args):
         from voice.capture import devices
         print(json.dumps(devices(), ensure_ascii=False))
         return 0
+    if args.list_voices or args.list_outputs:
+        from voice.render import voices, output_devices
+        print(json.dumps(await (voices() if args.list_voices else output_devices()), ensure_ascii=False))
+        return 0
     from voice import FakeAudio
     role = Role(args.slots, args.mode, args.goal, args.persona)
     sid = uuid4().hex
     cli = Console(args, sid, FakeAudio(sid))
     adapter = None
     try:
+        if args.tts != "off" or args.subtitles:
+            from voice.presentation import Replies
+            cli.replies = Replies(sid, args, cli.out.send, cli.report)
         if args.listen:
             from voice.live import Settings, Speech
             cli.speech = Speech(cli, Settings.read(args.voice_config), args.listen, args.replay_wav)
@@ -362,8 +426,12 @@ async def main(args):
                 if cli.speech:
                     await cli.speech.close()
             finally:
-                if adapter:
-                    await adapter.aclose()
+                try:
+                    if cli.replies:
+                        await cli.replies.close()
+                finally:
+                    if adapter:
+                        await adapter.aclose()
         finally:
             cli.out.finish()
             cli.err.finish()

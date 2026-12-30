@@ -9,6 +9,8 @@ def choose(request):
     text = request["text"]
     if request["source"] == "event" and view["player"]["hp"] * 10 <= view["player"]["max_hp"] * 4:
         return next((a for a in view["actions"] if a["action"] == "recall"), {})
+    if text == "说两句" and view["can_speak"]:
+        return {"say": "小心前面。等你准备好再走！"}
     if "跟" in text:
         if "绕" in text:
             time.sleep(3)

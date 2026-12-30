@@ -156,7 +156,9 @@ foreach ($file in @(
     'voice\__init__.py', 'harness\__init__.py', 'harness\_acp.py',
     'harness\_launch.py', 'docs\voice\start.md',
     'voice\capture.py', 'voice\asr.py', 'voice\live.py', 'docs\voice\input.json',
-    'agent\voice_context.py', 'voice\context.py'
+    'agent\voice_context.py', 'voice\context.py',
+    'agent\voice_feedback.py', 'harness\speech.py', 'voice\presentation.py',
+    'voice\subtitles.py', 'voice\playback.py', 'voice\render.py', 'voice\echo.py'
 )) {
     $parent = Split-Path -Parent $file
     $dest = if ($parent) { Join-Path $shared $parent } else { $shared }

@@ -28,13 +28,27 @@ finally:
 
 ## 运行范围和限制
 
-- B 的安装文件只有 `harness/__init__.py`、`harness/_acp.py`、`harness/_launch.py`。依赖 G 的 `voice_contract.py`、既有 `agent` 与 schema。无需另装 Python 包。保留 M4 的 CLI 和 MCP。没有游戏写通道。
+- B 的安装文件为 `harness/__init__.py`、`harness/_acp.py`、`harness/_launch.py` 和 `harness/speech.py`。依赖 G 的 `voice_contract.py`、既有 `agent` 与 schema。无需另装 Python 包。保留 M4 的 CLI 和 MCP。没有游戏写通道。
 - 预热只启动子进程，完成 ACP initialize、session/new 和会话级设置。不开旧会话，不触发模型决策。每个 sid、epoch 使用一个进程。切换二者之一重启子进程。标准流角色收到 UTF-8 LF 终止的 decide，需要返回一行 reply。stdout 只准输出协议，stderr 丢弃。子进程工作目录为空，环境采用白名单，Windows 使用 Job Object 清理，Unix 使用独立进程组。受信任的 stdio 程序以当前用户权限运行，不能当作操作系统沙箱使用。
 - ACP 只发送 source、text、view 的 JSON 和固定规则作为单个文本块。不带 sid、请求编号、场景答案或主机诊断。客户端无 fs、terminal 等能力，mcpServers 为空，权限请求统一答 cancelled，其他反向调用返回方法不支持。忽略思考，遇到工具调用作废。最终必须是 end_turn 和一个无额外包装的 JSON 对象。用 respond 包装后再走 accept，超时或无效不补发。
 - DSH 限制本次启动的 native 工具白名单为空，停用 PTC、工具插件、目录提示、技能读取、会话遥测，设置只读和临时会话存储。MiniMax 用临时 --config 将 tools、builtinTools、skills 配为空，关闭 PTC、记忆、子任务派发和网络搜索，选 default 询问权限。两端都优先选取所公布的 off，其次 low 推理档。实测 DSH 为 off，MiniMax 为 low。
 - **只用于受控文字。** MiniMax 0.9.2 的本地配置解析器会给空 tools 补入 task_query、task_output、task_stop。ACP 无法枚举完整厂商内部工具集，也不能保证宿主本地插件一律不可用。两端均未验证不可信开放麦克风输入。正式客户端管理登录，可能附加自身的运行目录等元信息或保存会话记录。入口不会复制凭据，也不接入私人角色或控制台。不要把来路不明的程序作为 argv。
-- 取消决策时，支持 session/close 的 ACP 服务收到 session/cancel 与 session/close。旧 sessionId 和旧 RPC id 都不再接收决策。下次在另一空目录创建新 session，最多连续隔离 32 次，随后换进程。其余情况（包括 stdio 和预热取消）直接分离并异步终止子进程。`aclose()` 可重复调用并等待清理。调用返回取消不证明云端推理已经停止或不再计费。
+- 取消决策时，支持 session/close 的 ACP 服务收到 session/cancel 与 session/close。旧 sessionId 和旧 RPC id 都不再接收决策。下次在另一空目录创建新 session，最多连续隔离 32 次，随后换进程。其余情况直接分离并异步清理子进程。`aclose()` 可重复调用并等待清理。调用返回取消不证明云端推理已经停止或不再计费。
 - `last_stats` 只有计数和时间。ready_ms、first_text_ms、intent_ms、elapsed_ms 都从原始 decide.at_ms 计时，分别为就绪、首个正文块、最终有效对象最后一个正文块到齐、完整结束并通过校验。预热时 ready_ms 从 warmup 调用计算。context_used 是 ACP 报告的上下文占用，不能当作计费量。
+
+## V2 台词与插话
+
+DSH 和 MiniMax Code 只拼接当前请求的正文，在 `end_turn` 后才读取意图。即使提前收齐了完整 JSON，也要等该轮结束。思考块、用量、stderr 和错误消息不作台词。工具调用、非正常结束、格式错误或权限不符令整轮无效。标准流角色仍须返回一行完整的 Voice 0.1 `reply`。
+
+通过身份、预算、授权和候选检查后，三种适配器都只从 `say` 取台词。G 将最终台词和本地回执传给同步函数 `harness.speech.speakable(text)`，再做字幕和分句播放。返回值是去掉首尾空格的原文，或表示整句丢弃的 `None`。包含控制符、代码、标签及常见工具、推理、诊断标记的句子不播，连同前面的安全片段一起丢弃。协议合法但含这些标记的外部台词变为沉默，`last_stats.speech_filtered` 记 1。自然语言没有标记时无法保证识别所有泄漏，仍应只连接可信角色。动作和沉默的原有语义保持不变。
+
+通用 stdio 角色收到 `decide` 后，如遇插话或超时，B 先分离旧进程。后台尽力发送同一 sid、turn、epoch 的无载荷 `cancel`，关闭输入，最多给 100 毫秒退出，然后清理进程。角色无需应答。取消排队中或尚未发出的请求不会误停其他轮次。下一轮使用新进程，不读取旧回复。
+
+### V2 离线验证
+
+- [专项测试](../../tests/test_voice_harness_v2.py)用独立模拟进程覆盖 DSH、MiniMax Code 和 stdio。验证未定稿不播、含诊断的整句丢弃、控制字符和混合动作拒绝、正常动作保留、取消通知与迟到回复隔离。6 项通过，契约 11 项和原有适配器 12 项通过。
+- [模拟故障测试](../../tests/test_voice_harness_context.py)设置 `$env:ECHO_ACP_CONTEXT="1"`，使用安装清单中的控制台、真实 Bridge、模拟 ACP 和模拟游戏。两种 ACP 配置、卡住或断线、插入「停」或「二号回来」、上下文关或开共 16 组。首轮和补充诊断标记后的复测均 16/16 通过。文字输入至 Bridge 写出的 P50 和最慢值首轮分别为 204.0、272.8 毫秒，复测为 181.0、322.3 毫秒。每轮只写入初始跟随和一次本地急令。stdio 的站位后召回追问与慢回复时改口两项[集成测试](../../tests/test_voice_integration.py)也通过。
+- 这些结果只覆盖文本输入和模拟后端。没有使用厂商模型、麦克风、扬声器或游戏，不能推断人声至游戏执行的延迟。
 
 ## 复跑
 
@@ -42,6 +56,7 @@ finally:
 
 ```powershell
 python -X utf8 -B -m unittest discover -s tests -p test_voice_contract.py -v
+python -X utf8 -B -m unittest discover -s tests -p test_voice_harness_v2.py -v
 python -X utf8 -B -m unittest discover -s tests -p 'test_voice_harness*.py' -v
 
 $env:ECHO_LIVE_ACP = 'dsh'
@@ -56,7 +71,7 @@ Remove-Item Env:ECHO_LIVE_ARGV,Env:ECHO_LIVE_ACP -ErrorAction SilentlyContinue
 
 离线测试 `test_voice_harness.py` 和 `test_voice_harness_acp.py` 启动独立假进程。覆盖无效 JSON、重复键、过长行、错误身份、额外输出、权限拒绝、工具调用、排队超时、主动取消、旧 ACP 消息插入新一轮、换代与重复关闭。真实回放不开 Bridge、游戏或端口，不能据此推断游戏已移动、治疗成功或本地召回的耗时。
 
-## 2026-12-30 交接记录
+## V0 交接记录（2026-12-30）
 
 Windows、Python 3.11.9。SHA-256 前缀依次为契约 `48A785DB`、合法消息 `27967D`、场景 `3E8DF0`。运行文件依次为 `__init__.py 2AC0D9AB`、`_acp.py 80F5FB17`、`_launch.py F4AC9109`。基线契约 11/11 通过。最终离线 12/12 通过，10.153 秒，另有 1 个默认跳过的真实模型测试，按上面命令分端实际运行。
 

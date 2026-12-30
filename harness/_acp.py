@@ -200,19 +200,23 @@ class ACP:
         self.messages.append(text)
 
     async def decide(self, request, stats):
-        self.messages = []
         self.size = 0
         self.last_text_ms = None
         self.stats = stats
         self.start_ms = request["at_ms"]
-        result = await self.rpc("session/prompt", sessionId=self.session,
-                                prompt=[{"type": "text", "text": prompt(request)}])
-        require(result.get("stopReason") == "end_turn" and self.messages)
+        try:
+            result = await self.rpc("session/prompt", sessionId=self.session,
+                                    prompt=[{"type": "text", "text": prompt(request)}])
+            require(result.get("stopReason") == "end_turn" and self.messages)
+            raw = "".join(self.messages).strip().encode("utf-8")
+        finally:
+            # Nothing from a completed, failed or interrupted utterance is
+            # reusable, even on the same warm session.
+            self.messages.clear()
         for key in ("inputTokens", "outputTokens", "totalTokens", "cachedReadTokens"):
             n = (result.get("usage") or {}).get(key)
             if type(n) is int:
                 stats[key] = n
-        raw = "".join(self.messages).strip().encode("utf-8")
         require(b"\n" not in raw and b"\r" not in raw)
         reply = vc.respond(request, decode(raw))
         stats["intent_ms"] = self.last_text_ms
@@ -229,7 +233,6 @@ class ACP:
         self.ignored.add(self.serial)
         self.serial += 1
         self.ignored.add(self.serial)
-        self.messages.clear()
         try:
             self.send(method="session/cancel", params=params)
             self.send(id=self.serial, method="session/close", params=params)

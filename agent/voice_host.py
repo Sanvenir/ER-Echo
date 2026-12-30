@@ -12,10 +12,10 @@ from .host import Host, Stopped, low, scope
 from .role import (cast, choices, equipped_spells, expression_safe, focus, intent_kind,
                    observation, player_threat, position, spell_error, visible)
 from .stdio import project_history
+from .voice_feedback import Feedback, FRESH_MS, NUMBERS, follow_up
 
 
 BUDGET_MS = 12000
-NUMBERS = "一二三四五六七八九十"
 SLOT = rf"10|[1-9{NUMBERS}]"
 ADDRESS = re.compile(rf"(?:第)?({SLOT})号")
 ADDRESS_AHEAD = rf"(?=(?:第)?(?:{SLOT})号)"
@@ -65,6 +65,7 @@ class Utterance:
     instruction: Instruction | None = None
     alternatives: tuple = ()
     resolution: object | None = None
+    playback: int = 0
 
 
 @dataclass
@@ -77,11 +78,13 @@ class Decision:
     command: str
     low_alert: bool
     interrupted: bool = False
+    playback: int = 0
 
 
 CHAT = Instruction("chat")
 AMBIGUOUS = Instruction("clarify")
 LOCAL = {"recall", "cancel", "lock", "heal", "protect", "clarify"}
+DANGER = {"hit", "death", "player_low_hp"}
 
 # Require a complete clause. Never extract an order from a sentence merely
 # because a speech recognizer put a comma or a full stop before the verb.
@@ -274,12 +277,17 @@ def _matches(command, item, field):
 
 class VoiceHost(Host):
     def __init__(self, role, call, provider, emit, *, sid, clock=perf_counter, timing=False,
-                 local_commands=False, allow_speech_provider=False, context_enabled=False):
+                 local_commands=False, allow_speech_provider=False, context_enabled=False,
+                 spoken_feedback=False, coalesce_feedback=False):
         super().__init__(role, call, provider, emit, clock=clock, timing=timing)
-        if not all(type(v) is bool for v in (local_commands, allow_speech_provider, context_enabled)):
+        if not all(type(v) is bool for v in (local_commands, allow_speech_provider,
+                                             context_enabled, spoken_feedback, coalesce_feedback)):
             raise ValueError("expected boolean voice options")
         self.local_commands = local_commands or context_enabled
         self.allow_speech_provider = allow_speech_provider
+        self._feedback = Feedback(coalesce=coalesce_feedback) if spoken_feedback else None
+        self._cue = 0
+        self._external_line = False
         self.dialogue = self._resolving = self._speaking = self._advice = None
         self._cancel_ok = False
         if context_enabled:
@@ -340,10 +348,18 @@ class VoiceHost(Host):
     async def _cancel_turn(self):
         self._drop()
 
+    def interrupt_playback(self, reason="barge in", *, clear=False):
+        """Invalidate lines only. Even a late game reply must still be polled."""
+        if self._feedback:
+            self._feedback.interrupt(clear=clear)
+            self._external_line = False
+            self.emit("interrupt", reason)
+
     async def close(self):
         if self._closed:
             return
         self._closed = True
+        self.interrupt_playback("closed", clear=True)
         self._input = self._passive = None
         self._stopped_slots.clear()
         self._drop()
@@ -359,6 +375,7 @@ class VoiceHost(Host):
 
     async def _forget(self, reason, *, keep_requests=False):
         self.epoch += 1
+        self.interrupt_playback(reason, clear=True)
         self._binding_ms = self._now()
         self._bound_role = self.role
         self._input = self._passive = None
@@ -385,6 +402,7 @@ class VoiceHost(Host):
 
     def discard_speech(self):
         """Invalidate speech without cancelling text, autonomous turns or game writes."""
+        self.interrupt_playback("speech stopped")
         self._passive = None
         self._drop_advice()
         if self._input and self._input.source != "text":
@@ -433,6 +451,9 @@ class VoiceHost(Host):
             self._last_start = turn
             self._passive = None
             current = Utterance(turn, at, deepcopy(self.field), self.observed, message["source"])
+            if self._feedback:
+                self.interrupt_playback("new input")
+                current.playback = self._feedback.version
             # A capture callback can reach the loop after a newer observation.
             # Its lock cannot establish which enemy the player meant at onset.
             current.lock_lost = int(self.received * 1000) > at
@@ -459,6 +480,9 @@ class VoiceHost(Host):
                     order = _short(message["text"])
                     if order != CHAT or current.instruction.kind in LOCAL:
                         current.instruction = order
+                if (self._feedback and current.instruction == CHAT
+                        and follow_up(message["text"].translate(WIDE_DIGITS))):
+                    current.instruction = Instruction("review")
                 current.alternatives = alternatives
                 uncertain = uncertain or bool(self.dialogue and alternatives and self.dialogue.conflict(current))
                 if self.dialogue:
@@ -469,6 +493,7 @@ class VoiceHost(Host):
                     else:
                         self._input = None
                     self._last_ms = at
+                    self._advice_cue = current.playback, at
                     from .voice_context import advice
                     rows = alternatives or ((message["text"], None),)
                     self._advice = asyncio.create_task(advice(rows, self.dialogue.vocabulary.current,
@@ -498,6 +523,13 @@ class VoiceHost(Host):
             raise Stopped("inactive voice session")
         try:
             await super().step()
+            if (self._feedback and self.ready and self.role is self._bound_role
+                    and self.cursor == self.field["cursor"] and not self._closed
+                    and self.clock() - self.observed < 1.9):
+                line = self._feedback.take(self._now())
+                if line:
+                    self._external_line = False
+                    self.emit("feedback", line)
         except (Stopped, OSError, ValueError):
             await self._forget("session lost")
             await self.close()
@@ -517,6 +549,8 @@ class VoiceHost(Host):
         return field
 
     def _merge(self, events):
+        if self._external_line and any(e["kind"] in DANGER for e in events):
+            self.interrupt_playback("combat changed")
         if self.dialogue and self.dialogue.last and any(e["kind"] == "lock_changed" for e in events):
             self.dialogue.changed_lock = True
         for utterance in (self._passive, self._input, self.turn and self.turn.utterance):
@@ -589,7 +623,9 @@ class VoiceHost(Host):
                 reason, slots = job.result()
             except (asyncio.CancelledError, TimeoutError, OSError, ValueError, TypeError, RuntimeError):
                 reason, slots = "uncertain", ()
-            self._hint(reason, slots)
+            self._cue, at = self._advice_cue
+            if not self._feedback or self._now() - at < FRESH_MS:
+                self._hint(reason, slots)
         current = self._input
         if current:
             if self._now() >= (current.final["at_ms"] + BUDGET_MS if current.final
@@ -599,6 +635,7 @@ class VoiceHost(Host):
                 self.emit("discard", "expired input")
                 return
             if current.final and self.cursor == self.field["cursor"] and not draining:
+                self._cue = current.playback
                 if self._resolving:
                     if not self._resolving.done():
                         await super()._advance(finished, draining)
@@ -607,7 +644,21 @@ class VoiceHost(Host):
                         self._input = None
                         return
                 command = current.instruction.kind
-                if self.local_commands and (command in LOCAL or command in ("redirect", "stop_focus")):
+                if self._feedback and command == "review":
+                    # If a result event arrived with this question, let the normal
+                    # single-writer poll collect it first. A new order can preempt.
+                    if (self._now() - current.final["at_ms"] < FRESH_MS
+                            and any(r.poll_at <= self.clock() for r in self.pending.values())):
+                        await super()._advance(finished, draining)
+                        return
+                    self._input = None
+                    if (current.playback == self._feedback.version
+                            and self._now() - current.final["at_ms"] < FRESH_MS):
+                        self._decision("say", current)
+                        self._external_line = False
+                        text = current.final["text"].translate(WIDE_DIGITS)
+                        self.emit("feedback", self._feedback.review(text, self._now()))
+                elif self.local_commands and (command in LOCAL or command in ("redirect", "stop_focus")):
                     self._input = None
                     self.events.clear()
                     self.result = None
@@ -632,6 +683,10 @@ class VoiceHost(Host):
         await super()._advance(finished, draining)
 
     def _decision(self, action, utterance, request=None):
+        if (self._feedback and action not in ("say", "silent")
+                and (not utterance or not utterance.resolution
+                     or utterance.resolution.order.kind != "redirect")):
+            self._feedback.begin(self._cue)
         self.emit("decision", action)
         self.emit("voice_decision", dict(source="provider" if request else "local",
                   turn=request["turn"] if request else utterance.turn, action=action,
@@ -640,6 +695,8 @@ class VoiceHost(Host):
 
     def _hint(self, reason, slots=()):
         self.emit("clarify", dict(reason=reason, slots=list(slots)))
+        if self._feedback:
+            self._feedback.hint(self._cue, reason, slots, _HINTS.get(reason, _HINTS["uncertain"]), self._now())
 
     def _heal(self, utterance, slots):
         explicit = utterance.instruction.slots or utterance.instruction.everyone
@@ -816,6 +873,9 @@ class VoiceHost(Host):
             return False
         if not redirect:
             self._decision("cancel", utterance)
+        elif self._feedback:
+            # One player correction can stop one actor and assign another.
+            self._feedback.begin(self._cue)
         self._stop_id, self._cancel_ok = ref.key, False
         tool = self.pending[ref.key].tool
         self._sending = (self.epoch, self._last_input, utterance.source != "text")
@@ -989,6 +1049,7 @@ class VoiceHost(Host):
             self.events.clear()
             return
         command = utterance.instruction.kind if utterance else "event"
+        playback = utterance.playback if utterance else (self._feedback.version if self._feedback else 0)
         epoch, generation = self.epoch, self._last_input
         history = await self._history(self.history_limit)
         if (history is None or self._closed or epoch != self.epoch or self._input is not utterance
@@ -999,6 +1060,10 @@ class VoiceHost(Host):
         field = utterance.field if utterance else self.field
         observed = utterance.observed if utterance else self.observed
         data = observation(self.role, field, self.targets, self.events, self.pending, self.result)
+        if self._feedback and not utterance and self.result:
+            # Evidence for an expression is not permission to narrate a result.
+            # Only the local aggregate has all groups' receipts.
+            data["can_speak"] = False
         # Legacy tools and an empty Bridge history can still have verified local receipts.
         if not any(row["kind"] != row["code"] for row in history):
             cutoff = self.field["context"]["sample_ms"] - 120000
@@ -1035,7 +1100,7 @@ class VoiceHost(Host):
         # Keep an independent copy of the invitation for accept(), even for an in-process B.
         decision = self._decide(deepcopy(request), field["context"]["snapshot_seq"], self.clock())
         self.turn = Decision(asyncio.create_task(decision), request, field["context"],
-                             observed, utterance, command, alert)
+                             observed, utterance, command, alert, playback=playback)
 
     async def _expire(self):
         turn = self.turn
@@ -1095,9 +1160,18 @@ class VoiceHost(Host):
                 item.get("action") == "gesture" for item in intent.get("orders", [intent])))):
             self.emit("discard", "unavailable")
             return
+        self._cue = turn.playback
         if kind in ("silent", "say"):
+            if (kind == "say" and self._feedback
+                    and (turn.playback != self._feedback.version or self._passive
+                         or (explicit and any(e["kind"] in DANGER for e in self.events))
+                         or (not explicit and not turn.low_alert
+                             and (turn.interrupted or self._now() - req["at_ms"] >= FRESH_MS)))):
+                self.emit("discard", "stale speech")
+                return
             self._decision(kind, turn.utterance, req)
             if kind == "say":
+                self._external_line = bool(self._feedback)
                 self.emit("say", intent["say"])
             return
         if explicit and not turn.utterance.instruction.agrees(intent, self.targets):
@@ -1146,7 +1220,11 @@ class VoiceHost(Host):
         await super()._record(key, reply, query=query)
         if key not in self.pending:
             self._stopped_slots.pop(key, None)
-        if epoch != self.epoch or request.detached or request.receipt is before:
+        if epoch != self.epoch or request.detached or self._closed:
+            return
+        if self._feedback and (not reply["ok"] or request.receipt == reply["data"]):
+            self._feedback.record(request, query=query, error=not reply["ok"], now=self._now())
+        if request.receipt is before:
             return
         if self.dialogue and not query:
             if request.tool == "cancel" and self._stop_id:

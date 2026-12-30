@@ -10,6 +10,8 @@ V1 沿用四方协作。G 整合入口、权限、音频回放和游戏实测，
 
 V1.5 在 V2 之前加入[会话内指代与改口](voice/v15.md)。G 负责上下文开关、交叉回放和实机验证。B 处理同次识别的候选与慢模型抢占，R 核对点名、任务与回执，V 维护[异步词表](voice-audio/context.md)。游戏协议仍为 Agent 1.2，语音协议仍为 Voice 0.1。
 
+V2 增加[双向语音与插话](voice/v2.md)。G 负责控制台、字幕、输入与播音协调和双版本离线实测。B 负责[最终台词过滤和取消](voice-harness/README.md)，R 负责[回执播报与追问](voice-role/README.md)，V 负责[本机合成、停播与回声过滤](voice-audio/playback.md)。实际设备录放单独说明，自动回归只使用合成数据。V3 再接外部角色控制台。
+
 | 会话 | 负责什么 | 建议主写路径 | V0 首次交付 |
 |---|---|---|---|
 | **G · 主会话** | 契约、共用样例、游戏能力、安装、集成、性能与实测 | `docs/voice*.md`、`docs/voice/`、`tests/fixtures/voice/`、`tests/test_voice_contract*.py`、`tests/test_voice_integration*.py`、`mod/`、`ai/`、`tools/` | V0a 契约、样例、校验器和基线清单。V0b 组装入口与跨进程回放 |

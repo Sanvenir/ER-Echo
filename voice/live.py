@@ -168,6 +168,7 @@ class Speech:
         self.waves = waves
         self.gate = Gate(mode, cfg)
         self.context = getattr(console.args, "context", "off") == "on"
+        self.replies = getattr(console, "replies", None)
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="echo-asr")
         self.backend = self.mic = self.pending = self.playback = self.keys = None
         self.turn = None
@@ -189,7 +190,7 @@ class Speech:
         from . import asr
         self.loop = asyncio.get_running_loop()
         loader = partial(asr.load, self.cfg.engine, self.cfg.model, hotwords=(self.cfg.name,),
-                         context_enabled=self.context)
+                         context_enabled=self.context, feedback=bool(self.replies))
         self.backend = await self.loop.run_in_executor(self.pool, loader)
 
     def start(self):
@@ -201,7 +202,8 @@ class Speech:
             self.report(self.status, files=len(self.waves))
             return
         self.mic = Capture(self.mode, self._post, device=self.cfg.device, key=self.cfg.key,
-                           threshold=self.cfg.threshold, silence_ms=self.cfg.silence_ms)
+                           threshold=self.cfg.threshold, silence_ms=self.cfg.silence_ms,
+                           frame_filter=self.replies.filter_frame if self.replies else None)
         self.mic.start()
         self.keys = self.loop.create_task(self._watch_key())
 
@@ -255,12 +257,16 @@ class Speech:
                 self.report("stale")
                 return
             c = self.console
+            if self.replies:
+                # Stop audible output at onset, before decoding or wake checks.
+                # The role still needs a valid final to issue any game command.
+                c.barge_in(at_ms)
             c.input_turn += 1
             token = (c.input_turn, c.host.epoch, at_ms, generation)
             msg = wire.event("start", c.sid, *token[:2], source=self.mode, at_ms=at_ms)
             if c.host.feed(msg):
                 self.turn = token
-                if self.mode == "ptt":
+                if self.mode == "ptt" and not self.replies:
                     c.interrupt()
                 self.report("speech", turn=token[0])
             else:
@@ -286,6 +292,8 @@ class Speech:
         # Retain verified assignments so a typed follow-up can refer to speech.
         if not replacing_with_text:
             self.console.host.discard_speech()
+            if self.replies:
+                self.console.barge_in()
         if self.playback and not self.playback.done():
             self.playback.cancel()
 
@@ -328,6 +336,12 @@ class Speech:
             self.abort()
             self.report("stale")
             return
+        if self.replies:
+            hypotheses = rows if self.context else ((raw, confidence),)
+            if any(self.replies.is_echo(text, token[2]) for text, _ in hypotheses if text):
+                self.abort()
+                self.report("echo", turn=token[0])
+                return
         if self.context:
             text, reason, candidates = self.gate.hypotheses(rows, token[2], now)
         else:
@@ -387,6 +401,8 @@ class Speech:
                     return
                 held = 0 <= off < len(pcm)
                 frame = pcm[off:off + FRAME_BYTES].ljust(FRAME_BYTES, b"\0") if held else block
+                if self.replies and (held or self.mode != "ptt"):
+                    frame = self.replies.filter_frame(frame, wire.now_ms())
                 for kind, chunk in detector.feed(frame, pressed=held):
                     self.capture(self.generation, kind, chunk, wire.now_ms())
             self.report("replayed")

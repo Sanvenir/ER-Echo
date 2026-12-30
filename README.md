@@ -220,7 +220,7 @@ Most documents are written in Chinese; the code, comments and Nexus page are bil
 | [docs/i18n.md](docs/i18n.md) | menu language resolution and custom strings |
 | [docs/design.md](docs/design.md) | design notes and research |
 | [Agent quick start](docs/agent/start.md) · [Roadmap](docs/agent-roadmap.md) | optional local MCP and CLI, companion role host, [M2 targeting and formation tests](docs/agent/m2.md), [M3 casting and rescue tests](docs/agent/m3.md), [M4 compatibility and latency](docs/agent/m4.md) |
-| [Voice V1.5](docs/voice/start.md) · [Validation](docs/voice/v15.md) · [Roadmap](docs/voice-roadmap.md) | optional local Chinese speech commands with follow-ups and corrections, push-to-talk, wake name or open mic, and text sessions with DeepSeek Harness, MiniMax Code or a local agent |
+| [Voice V2](docs/voice/start.md) · [Validation](docs/voice/v2.md) · [Roadmap](docs/voice-roadmap.md) | optional local Chinese voice commands, spoken feedback, interruptible replies and game captions. Supports push-to-talk, wake name, open mic and text with DeepSeek Harness, MiniMax Code or a local agent |
 | [docs/implementation-log.md](docs/implementation-log.md) | day-by-day implementation log |
 | [docs/RELEASING.md](docs/RELEASING.md) | publishing to GitHub Releases |
 | [nexus/](nexus/README.md) | mod page copy, fields, screenshots, upload checklist |
