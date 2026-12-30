@@ -1,0 +1,52 @@
+{
+  "v": 2,
+  "type": "snapshot",
+  "frame": {
+    "context": {
+      "session_id": "11111111111111111111111111111111",
+      "controller_id": "local_role",
+      "world_id": "W1",
+      "snapshot_seq": 10,
+      "sample_ms": 10000,
+      "control_seq": 3
+    },
+    "control": "ready",
+    "perception": "shared",
+    "grants": [{"slot": 2, "actor_id": "A2"}],
+    "player": {
+      "hp": 900, "max_hp": 1000, "fp": 60, "max_fp": 60,
+      "pos": {"x": 0, "y": 0, "z": 0}, "action": "combat",
+      "stamina": 80, "max_stamina": 100, "heading_deg": 0,
+      "enemy_id": "T7", "attacker_id": "T7", "damage": 100, "damage_age_ms": 150
+    },
+    "party": [
+      {
+        "target": {"slot": 2, "actor_id": "A2"}, "name": "Echo",
+        "hp": 820, "max_hp": 1000, "fp": 40, "max_fp": 60,
+        "pos": {"x": 2, "y": 0, "z": 0}, "action": "combat",
+        "distance_m": 2, "task_id": null,
+        "stamina": null, "max_stamina": null, "heading_deg": null,
+        "enemy_id": "T7", "attacker_id": null, "order_enemy_id": null,
+        "damage": 0, "damage_age_ms": null,
+        "spells": [
+          {"spell_id": 1001, "slot": 0, "kind": "heal", "fp_cost": 30, "range_m": 4, "reason": "ready"},
+          {"spell_id": 1002, "slot": 1, "kind": "buff", "fp_cost": 45, "range_m": 0, "reason": "no_fp"},
+          {"spell_id": 1003, "slot": 3, "kind": "sorcery", "fp_cost": 10, "range_m": 20, "reason": "ready"},
+          {"spell_id": 1004, "slot": 4, "kind": "incantation", "fp_cost": 20, "range_m": 15, "reason": "no_catalyst"}
+        ]
+      }
+    ],
+    "abilities": {"recall": true, "gesture_ids": [20, 22, 23, 60, 92], "cancel": true, "focus": true, "position": true, "cast": true, "set_rule": true},
+    "cursor": 1,
+    "candidates": [
+      {
+        "ref": "T7", "source": "player_lock", "distance_m": 5, "hp": 400, "max_hp": 600,
+        "pos": {"x": 3, "y": 0, "z": 4}, "bearing_deg": 36.87, "height_m": 0,
+        "boss": false, "engaged_by": [2], "attacking": 0
+      }
+    ],
+    "events": [
+      {"seq": 1, "sample_ms": 10000, "kind": "contacts_changed", "subject": null, "request_id": null}
+    ]
+  }
+}

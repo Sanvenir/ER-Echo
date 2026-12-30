@@ -1,0 +1,3076 @@
+{
+  "contract": "1.0",
+  "handshake": {
+    "test_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "lines": [
+      {"v":2,"type":"hello","contract":"1.0","session_id":"11111111111111111111111111111111"},
+      {
+        "v": 2,
+        "type": "welcome",
+        "contract": "1.0",
+        "session_id": "11111111111111111111111111111111",
+        "nonce": "22222222222222222222222222222222",
+        "proof": "1b57cc92d8d8090f105d31c1064c40f1c40bd19cab172a342a048c5bfbf46b93"
+      },
+      {
+        "v": 2,
+        "type": "ready",
+        "session_id": "11111111111111111111111111111111",
+        "proof": "bcef8273f4df96942c91917be7a43a1ffb9ecda5414091ce7ff3ce5a282c8c25"
+      },
+      {
+        "v": 2,
+        "type": "lease",
+        "session_id": "11111111111111111111111111111111",
+        "controller_id": "local_role",
+        "active": true
+      }
+    ]
+  },
+  "frames": {
+    "low": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 10,
+          "sample_ms": 10000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 1,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+      }
+    },
+    "high": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 9,
+          "sample_ms": 9900,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":750,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 0,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": []
+      }
+    },
+    "arrived": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 20,
+          "sample_ms": 11000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2.8,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 2.8,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 2,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":11000,"kind":"result_changed","subject":{"slot":2,"actor_id":"A2"},"request_id":"recall_1"}
+        ]
+      }
+    },
+    "batch": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 10,
+          "sample_ms": 10000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":1,"actor_id":"A1"},{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 1,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+      }
+    },
+    "replacement": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 11,
+          "sample_ms": 10100,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A4"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A4"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":5,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 5,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 3,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":10050,"kind":"gone","subject":{"slot":2,"actor_id":"A2"},"request_id":null},
+          {"seq":3,"sample_ms":10100,"kind":"summoned","subject":{"slot":2,"actor_id":"A4"},"request_id":null}
+        ]
+      }
+    },
+    "new_world": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W2",
+          "snapshot_seq": 11,
+          "sample_ms": 10100,
+          "control_seq": 4
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 0,
+        "candidates": [],
+        "events": []
+      }
+    },
+    "manual": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 11,
+          "sample_ms": 10100,
+          "control_seq": 4
+        },
+        "control": "player",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 2,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":10100,"kind":"player_order","subject":null,"request_id":null}
+        ]
+      }
+    },
+    "resumed": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 12,
+          "sample_ms": 10200,
+          "control_seq": 5
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 3,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":10100,"kind":"player_order","subject":null,"request_id":null},
+          {"seq":3,"sample_ms":10200,"kind":"control_changed","subject":null,"request_id":null}
+        ]
+      }
+    },
+    "paused": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 11,
+          "sample_ms": 10100,
+          "control_seq": 4
+        },
+        "control": "paused",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 2,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":10100,"kind":"control_changed","subject":null,"request_id":null}
+        ]
+      }
+    },
+    "hidden": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 10,
+          "sample_ms": 10000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 1,
+        "candidates": [
+          {"ref":"wall_b","source":"unconfirmed","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}},
+          {"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}},
+          {"ref":"wall_c","source":"unconfirmed","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}}
+        ],
+        "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+      }
+    },
+    "gap": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 50,
+          "sample_ms": 14000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 40,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [{"seq":40,"sample_ms":14000,"kind":"hit","subject":{"slot":1,"actor_id":"A1"},"request_id":null}]
+      }
+    },
+    "party": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 10,
+          "sample_ms": 10000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "party",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 1,
+        "candidates": [
+          {"ref":"wall_b","source":"unconfirmed","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}},
+          {"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}
+        ],
+        "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+      }
+    },
+    "open": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 10,
+          "sample_ms": 10000,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "open",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 1,
+        "candidates": [
+          {"ref":"wall_b","source":"unconfirmed","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}},
+          {"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}
+        ],
+        "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+      }
+    },
+    "inactive": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 31,
+          "sample_ms": 12100,
+          "control_seq": 4
+        },
+        "control": "inactive",
+        "perception": "shared",
+        "grants": [],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 2,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":12100,"kind":"control_changed","subject":null,"request_id":null}
+        ]
+      }
+    },
+    "renewed": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 32,
+          "sample_ms": 12200,
+          "control_seq": 5
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 3,
+        "candidates": [{"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}],
+        "events": [
+          {"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null},
+          {"seq":2,"sample_ms":12100,"kind":"control_changed","subject":null,"request_id":null},
+          {"seq":3,"sample_ms":12200,"kind":"control_changed","subject":null,"request_id":null}
+        ]
+      }
+    },
+    "discovered": {
+      "v": 2,
+      "type": "snapshot",
+      "frame": {
+        "context": {
+          "session_id": "11111111111111111111111111111111",
+          "controller_id": "local_role",
+          "world_id": "W1",
+          "snapshot_seq": 11,
+          "sample_ms": 10100,
+          "control_seq": 3
+        },
+        "control": "ready",
+        "perception": "shared",
+        "grants": [{"slot":2,"actor_id":"A2"}],
+        "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+        "party": [
+          {
+            "target": {"slot":1,"actor_id":"A1"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":2,"y":0,"z":0},
+            "action": "combat",
+            "distance_m": 2,
+            "task_id": null
+          },
+          {
+            "target": {"slot":2,"actor_id":"A2"},
+            "name": "Echo",
+            "hp": 820,
+            "max_hp": 1000,
+            "fp": 60,
+            "max_fp": 100,
+            "pos": {"x":6,"y":0,"z":0},
+            "action": "idle",
+            "distance_m": 6,
+            "task_id": null
+          }
+        ],
+        "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+        "cursor": 1,
+        "candidates": [
+          {"ref":"wall_b","source":"party_contact","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}},
+          {"ref":"mob_a","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}
+        ],
+        "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "recall",
+      "must_not": "不能改写一号任务，不能在入队时声称已到达",
+      "steps": [
+        {"snapshot":"high"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 9,
+                "sample_ms": 9900,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":750,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 0,
+              "contacts": [{"enemy_id":"E1","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}]
+            }
+          }
+        },
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":0,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "session_id": "11111111111111111111111111111111",
+              "world_id": "W1",
+              "cursor": 1,
+              "gap": false,
+              "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+            }
+          }
+        },
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": [{"enemy_id":"E1","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}]
+            }
+          }
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"target":{"slot":2,"actor_id":"A2"}}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "actor": {
+                "target": {"slot":2,"actor_id":"A2"},
+                "name": "Echo",
+                "hp": 820,
+                "max_hp": 1000,
+                "fp": 60,
+                "max_fp": 100,
+                "pos": {"x":6,"y":0,"z":0},
+                "action": "idle",
+                "distance_m": 6,
+                "task_id": null
+              }
+            }
+          }
+        },
+        {
+          "call": {"tool":"get_abilities","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true}
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+            }
+          }
+        },
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "recall_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+            }
+          }
+        },
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"arrived"}]
+            }
+          }
+        },
+        {"snapshot":"arrived"},
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"arrived"}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":1,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "session_id": "11111111111111111111111111111111",
+              "world_id": "W1",
+              "cursor": 2,
+              "gap": false,
+              "events": [
+                {"seq":2,"sample_ms":11000,"kind":"result_changed","subject":{"slot":2,"actor_id":"A2"},"request_id":"recall_1"}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "partial",
+      "must_not": "一号忙碌不能撤销二号表情，也不能把整批都报成功",
+      "steps": [
+        {"snapshot":"batch"},
+        {
+          "call": {
+            "tool": "gesture",
+            "arguments": {
+              "request_id": "pair_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":1,"actor_id":"A1"},{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "gesture_id": 60
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "gesture",
+              "arguments": {
+                "request_id": "pair_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":1,"actor_id":"A1"},{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "gesture_id": 60
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "pair_1",
+                "revision": 1,
+                "outcomes": [
+                  {"target":{"slot":1,"actor_id":"A1"},"state":"failed","code":"busy"},
+                  {"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"animation_started"}
+                ]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "pair_1",
+              "revision": 1,
+              "outcomes": [
+                {"target":{"slot":1,"actor_id":"A1"},"state":"failed","code":"busy"},
+                {"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"animation_started"}
+              ]
+            }
+          }
+        },
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "pair_1",
+              "revision": 2,
+              "outcomes": [
+                {"target":{"slot":1,"actor_id":"A1"},"state":"failed","code":"busy"},
+                {"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"animation_finished"}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "duplicate",
+      "must_not": "不能重播动作，旧回执不得使终态回退",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "gesture",
+            "arguments": {
+              "request_id": "pose_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "gesture_id": 60
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "gesture",
+              "arguments": {
+                "request_id": "pose_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "gesture_id": 60
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "pose_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"animation_started"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "pose_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"animation_started"}]
+            }
+          }
+        },
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "pose_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"animation_finished"}]
+            }
+          }
+        },
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "pose_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"animation_started"}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "gesture",
+            "arguments": {
+              "request_id": "pose_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "gesture_id": 60
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "pose_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"animation_finished"}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "gesture",
+            "arguments": {
+              "request_id": "pose_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "gesture_id": 22
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"id_conflict"}
+        }
+      ]
+    },
+    {
+      "name": "respawn",
+      "must_not": "不能将旧决定重定向到同号位的新角色",
+      "steps": [
+        {"snapshot":"low"},
+        {"snapshot":"replacement"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_granted"}
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"target":{"slot":2,"actor_id":"A2"}}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_found"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "forged",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A4"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_granted"}
+        }
+      ]
+    },
+    {
+      "name": "world",
+      "must_not": "换图不得转发旧指令或沿用旧游标",
+      "steps": [
+        {"snapshot":"low"},
+        {"snapshot":"new_world"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"world_changed"}
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":0,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"world_changed"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "33333333333333333333333333333333",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"session_changed"}
+        }
+      ]
+    },
+    {
+      "name": "disconnect",
+      "must_not": "失联不得返回旧快照或重发未确认动作",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+            }
+          }
+        },
+        {"disconnect":true},
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"unknown_result"}
+        },
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"disconnected"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"disconnected"}
+        }
+      ]
+    },
+    {
+      "name": "wall_clear",
+      "must_not": "墙后数量不得改变工具输出、唤醒或自动选敌",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": [{"enemy_id":"E1","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":0,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "session_id": "11111111111111111111111111111111",
+              "world_id": "W1",
+              "cursor": 1,
+              "gap": false,
+              "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":1,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {"session_id":"11111111111111111111111111111111","world_id":"W1","cursor":1,"gap":false,"events":[]}
+          }
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"target":{"slot":3,"actor_id":"A3"}}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_found"}
+        }
+      ]
+    },
+    {
+      "name": "wall_hidden",
+      "must_not": "墙后数量不得改变工具输出、唤醒或自动选敌",
+      "steps": [
+        {"snapshot":"hidden"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": [{"enemy_id":"E1","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":0,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "session_id": "11111111111111111111111111111111",
+              "world_id": "W1",
+              "cursor": 1,
+              "gap": false,
+              "events": [{"seq":1,"sample_ms":10000,"kind":"player_low_hp","subject":null,"request_id":null}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":1,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {"session_id":"11111111111111111111111111111111","world_id":"W1","cursor":1,"gap":false,"events":[]}
+          }
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"target":{"slot":3,"actor_id":"A3"}}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_found"}
+        }
+      ]
+    },
+    {
+      "name": "manual",
+      "must_not": "玩家接管中和归队结束后都不能复用旧决定",
+      "steps": [
+        {"snapshot":"low"},
+        {"snapshot":"manual"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"preempted"}
+        },
+        {"snapshot":"resumed"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"preempted"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "fresh",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 12,
+                "sample_ms": 10200,
+                "control_seq": 5
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "fresh",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 12,
+                  "sample_ms": 10200,
+                  "control_seq": 5
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "fresh",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "fresh",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pause",
+      "must_not": "暂停时即便上下文是新的也不得执行动作",
+      "steps": [
+        {"snapshot":"paused"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "new",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 11,
+                "sample_ms": 10100,
+                "control_seq": 4
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"preempted"}
+        }
+      ]
+    },
+    {
+      "name": "scope",
+      "must_not": "不能扩大授权或通过表情触发全队命令",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "gesture",
+            "arguments": {
+              "request_id": "pair_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":1,"actor_id":"A1"},{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "gesture_id": 60
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_granted"}
+        },
+        {
+          "call": {
+            "tool": "gesture",
+            "arguments": {
+              "request_id": "bad",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "gesture_id": 23
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"unsupported"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "wrong",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "other",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_granted"}
+        }
+      ]
+    },
+    {
+      "name": "cancel",
+      "must_not": "撤销单个动作不得影响其他任务",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "cancel",
+            "arguments": {
+              "request_id": "cancel_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "cancel_id": "recall_1"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "cancel",
+              "arguments": {
+                "request_id": "cancel_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "cancel_id": "recall_1"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "cancel_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"cancelled"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "cancel_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"cancelled"}]
+            }
+          }
+        },
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "recall_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"cancelled"}]
+            }
+          }
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"cancelled"}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "gap",
+      "must_not": "事件缺口不得伪装成无事发生或触发历史动作",
+      "steps": [
+        {"snapshot":"gap"},
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":1,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {"session_id":"11111111111111111111111111111111","world_id":"W1","cursor":40,"gap":true,"events":[]}
+          }
+        },
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":41,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {"session_id":"11111111111111111111111111111111","world_id":"W1","cursor":40,"gap":true,"events":[]}
+          }
+        }
+      ]
+    },
+    {
+      "name": "late",
+      "must_not": "超时观察不能下发",
+      "steps": [
+        {"snapshot":"low"},
+        {"advance_ms":3001},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"stale"}
+        }
+      ]
+    },
+    {
+      "name": "lookup",
+      "must_not": "回执超时不得等价于执行失败，补查不能重发动作",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [],
+          "reply": {"ok":false,"code":"unknown_result"}
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": {"v":2,"type":"query","session_id":"11111111111111111111111111111111","request_id":"recall_1"},
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 2,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "overflow",
+      "must_not": "不能把队列已满算作已入队",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "rejected",
+              "session_id": "11111111111111111111111111111111",
+              "request_id": "recall_1",
+              "error": {"ok":false,"code":"queue_full"}
+            }
+          ],
+          "reply": {"ok":false,"code":"queue_full"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"queue_full"}
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"queue_full"}
+        }
+      ]
+    },
+    {
+      "name": "party_only",
+      "must_not": "队伍模式不暴露敌人",
+      "steps": [
+        {"snapshot":"party"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "party",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "open",
+      "must_not": "开放模式必须明示，未核实目标不得标为已见",
+      "steps": [
+        {"snapshot":"open"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "open",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": [
+                {"enemy_id":"E1","source":"unconfirmed","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}},
+                {"enemy_id":"E2","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "lost_final",
+      "must_not": "非终态缓存不能遮蔽已丢失的终态，补查不重发动作",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+            }
+          }
+        },
+        {"snapshot":"arrived"},
+        {
+          "call": {
+            "tool": "wait_events",
+            "arguments": {"session_id":"11111111111111111111111111111111","world_id":"W1","after":1,"timeout_ms":0}
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "session_id": "11111111111111111111111111111111",
+              "world_id": "W1",
+              "cursor": 2,
+              "gap": false,
+              "events": [
+                {"seq":2,"sample_ms":11000,"kind":"result_changed","subject":{"slot":2,"actor_id":"A2"},"request_id":"recall_1"}
+              ]
+            }
+          }
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": {"v":2,"type":"query","session_id":"11111111111111111111111111111111","request_id":"recall_1"},
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 3,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"arrived"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"arrived"}]
+            }
+          }
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"completed","code":"arrived"}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "old_retry",
+      "must_not": "换世界后不能借重复请求取旧回执，不能重用同连接的历史 ID",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 1,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 1,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"accepted","code":"queued"}]
+            }
+          }
+        },
+        {"snapshot":"new_world"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"world_changed"}
+        },
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"not_found"}
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W2",
+                "snapshot_seq": 11,
+                "sample_ms": 10100,
+                "control_seq": 4
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"id_conflict"}
+        }
+      ]
+    },
+    {
+      "name": "interrupt",
+      "must_not": "执行过程被玩家接管后不得续跑或误报完成",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 2,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+            }
+          }
+        },
+        {"snapshot":"manual"},
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"player_override"}]
+            }
+          }
+        },
+        {"snapshot":"resumed"},
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"player_override"}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"player_override"}]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "lease_lost",
+      "must_not": "游戏端租约超时应清除旧动作，即使随后续租也不得自动恢复",
+      "steps": [
+        {"snapshot":"low"},
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "recall_1",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": {
+            "v": 2,
+            "type": "command",
+            "call": {
+              "tool": "move",
+              "arguments": {
+                "request_id": "recall_1",
+                "context": {
+                  "session_id": "11111111111111111111111111111111",
+                  "controller_id": "local_role",
+                  "world_id": "W1",
+                  "snapshot_seq": 10,
+                  "sample_ms": 10000,
+                  "control_seq": 3
+                },
+                "targets": [{"slot":2,"actor_id":"A2"}],
+                "ttl_ms": 6000,
+                "mode": "recall"
+              }
+            }
+          },
+          "receive": [
+            {
+              "v": 2,
+              "type": "result",
+              "session_id": "11111111111111111111111111111111",
+              "receipt": {
+                "request_id": "recall_1",
+                "revision": 2,
+                "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+              }
+            }
+          ],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 2,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"running","code":"moving"}]
+            }
+          }
+        },
+        {"withhold_lease_ms":2100},
+        {"snapshot":"inactive"},
+        {
+          "receive": {
+            "v": 2,
+            "type": "result",
+            "session_id": "11111111111111111111111111111111",
+            "receipt": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"control_lost"}]
+            }
+          }
+        },
+        {"snapshot":"renewed"},
+        {
+          "call": {"tool":"get_actor","arguments":{"request_id":"recall_1"}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "request_id": "recall_1",
+              "revision": 3,
+              "outcomes": [{"target":{"slot":2,"actor_id":"A2"},"state":"preempted","code":"control_lost"}]
+            }
+          }
+        },
+        {
+          "call": {
+            "tool": "move",
+            "arguments": {
+              "request_id": "late_after_renew",
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "targets": [{"slot":2,"actor_id":"A2"}],
+              "ttl_ms": 6000,
+              "mode": "recall"
+            }
+          },
+          "send": null,
+          "receive": [],
+          "reply": {"ok":false,"code":"preempted"}
+        }
+      ]
+    },
+    {
+      "name": "discovered",
+      "must_not": "新发现的近敌不能冒用旧 E1，已有目标 ID 在同一世界保持不变",
+      "steps": [
+        {"snapshot":"hidden"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 10,
+                "sample_ms": 10000,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": [{"enemy_id":"E1","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}]
+            }
+          }
+        },
+        {"snapshot":"discovered"},
+        {
+          "call": {"tool":"get_battlefield","arguments":{}},
+          "send": null,
+          "receive": [],
+          "reply": {
+            "ok": true,
+            "data": {
+              "context": {
+                "session_id": "11111111111111111111111111111111",
+                "controller_id": "local_role",
+                "world_id": "W1",
+                "snapshot_seq": 11,
+                "sample_ms": 10100,
+                "control_seq": 3
+              },
+              "control": "ready",
+              "perception": "shared",
+              "grants": [{"slot":2,"actor_id":"A2"}],
+              "player": {"hp":320,"max_hp":1000,"fp":60,"max_fp":100,"pos":{"x":0,"y":0,"z":0},"action":"idle"},
+              "party": [
+                {
+                  "target": {"slot":1,"actor_id":"A1"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":2,"y":0,"z":0},
+                  "action": "combat",
+                  "distance_m": 2,
+                  "task_id": null
+                },
+                {
+                  "target": {"slot":2,"actor_id":"A2"},
+                  "name": "Echo",
+                  "hp": 820,
+                  "max_hp": 1000,
+                  "fp": 60,
+                  "max_fp": 100,
+                  "pos": {"x":6,"y":0,"z":0},
+                  "action": "idle",
+                  "distance_m": 6,
+                  "task_id": null
+                }
+              ],
+              "abilities": {"recall":true,"gesture_ids":[22,60],"cancel":true},
+              "cursor": 1,
+              "contacts": [
+                {"enemy_id":"E2","source":"party_contact","distance_m":3,"hp":600,"max_hp":700,"pos":{"x":3,"y":0,"z":0}},
+                {"enemy_id":"E1","source":"player_lock","distance_m":8,"hp":600,"max_hp":700,"pos":{"x":8,"y":0,"z":0}}
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

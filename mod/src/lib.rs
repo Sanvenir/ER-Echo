@@ -14,6 +14,9 @@
 //!   [tuning] max_delta=0.15 hysteresis=0.03
 
 mod aggro;
+mod agent;
+mod agent_link;
+mod agent_timing;
 mod ai;
 mod archive_live;
 #[cfg(feature = "attack-trace")]
@@ -426,13 +429,16 @@ pub unsafe extern "C" fn DllMain(hmodule: u64, reason: u32) -> bool {
     // 不要在 loader lock 里做初始化：起线程，等游戏任务系统就绪。
     std::thread::spawn(move || {
         init_logger();
+        agent_timing::init();
         storage::start();
         report_previous_session();
         log::info!("er_echo thread spawned; waiting for CSTaskImp (target exe 2.7.2.0, mod {})", env!("CARGO_PKG_VERSION"));
         let cfg = Config::load(&data_file(CONFIG));
         set_follow_dist(cfg.follow_distance);
         AUTO_RECALL.store(cfg.auto_recall, Ordering::Release);
-        ipc::start(cfg.ipc_addr.clone(), cfg.ipc_token.clone());
+        if !agent::start(&data_file(CONFIG)) {
+            ipc::start(cfg.ipc_addr.clone(), cfg.ipc_token.clone());
+        }
         let _ = CONFIG_DATA.set(cfg);
 
         let cs_task = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1159,6 +1165,7 @@ fn poll_roster_flags() {
 
 fn tick(_task: &FD4TaskData) {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut timing = agent_timing::Frame::begin(frame);
 
     // ---- 卡顿诊断：记录相邻帧最大间隔；ezstate 钩子的调用次数/耗时 ----
     if let Some(start) = LOG_START.get() {
@@ -1266,8 +1273,15 @@ fn tick(_task: &FD4TaskData) {
     attack_trace::tick(frame);
     // 置物包打开时只停同伴的移动输入，不冻结 AI、动画或物理。
     movement::tick();
-    autonomy::tick();
     gesture::tick();
+    let before_agent = agent_timing::now();
+    agent::tick(frame);
+    if let Some(timer) = &mut timing {
+        timer.measured(before_agent);
+    }
+    // Publish a newly triggered rescue before the half-second party-heal
+    // scan. A hit on that exact frame must not start two responses.
+    autonomy::tick();
     loot::tick(frame);
     gift::tick_animation_observer();
     // ---- 原生赐福菜单（队伍人数 / 名单）----
@@ -2886,6 +2900,16 @@ fn ratio(cur: u32, max: u32) -> f32 {
     (cur as f32 / max as f32).clamp(0.0, 1.0)
 }
 
+// Kit application periodically writes the profile pools to PlayerGameData.
+// Use the live combat module, as the HUD and Agent do, including in Convergence.
+fn companion_pools(p: &PlayerIns) -> ([u32; 2], [u32; 2]) {
+    if let Some((hp, max_hp, fp, max_fp)) = agent::vitals(&p.chr_ins) {
+        return ([hp as u32, max_hp as u32], [fp as u32, max_fp as u32]);
+    }
+    let pgd = unsafe { p.player_game_data.as_ref() };
+    ([pgd.current_hp, pgd.current_max_hp], [pgd.current_fp, pgd.current_max_fp])
+}
+
 /// 给 sidecar/LLM 的战斗状态：玩家三围 + 克隆体 + 最近的敌人 + 事件。
 ///
 /// 距离一律用引擎自己的 `chr_inses_by_distance`（`ChunkPosition` 那套坐标算不准，见 §12.6）。
@@ -2926,7 +2950,8 @@ fn report_state() {
         if let Ok(p) = <&PlayerIns>::try_from(&*chr) {
             let cpgd = unsafe { p.player_game_data.as_ref() };
             entry["level"] = serde_json::json!(cpgd.level);
-            entry["hp"] = serde_json::json!(ratio(cpgd.current_hp, cpgd.current_max_hp));
+            let ([hp, cap], _) = companion_pools(p);
+            entry["hp"] = serde_json::json!(ratio(hp, cap));
         }
         clones.push(entry);
         idx += 1;
@@ -3061,8 +3086,9 @@ fn clone_rows(world: &mut WorldChrMan, ppos: Option<(f32, f32, f32)>) -> Vec<ser
         if let Some(p) = chr.as_subclass_mut::<PlayerIns>() {
             let pgd = unsafe { p.player_game_data.as_ref() };
             row["level"] = serde_json::json!(pgd.level);
-            row["hp"] = serde_json::json!([pgd.current_hp, pgd.current_max_hp]);
-            row["fp"] = serde_json::json!([pgd.current_fp, pgd.current_max_fp]);
+            let (hp, fp) = companion_pools(p);
+            row["hp"] = serde_json::json!(hp);
+            row["fp"] = serde_json::json!(fp);
             let magic = unsafe { ai::snapshot(pgd) };
             row["magic"] = serde_json::json!(magic.equipped().map(|s| s.id).collect::<Vec<i32>>());
         }

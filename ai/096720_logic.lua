@@ -172,6 +172,7 @@ local function trackFight(ai, mode, wake)
 end
 
 local function needsRegroup(ai, mode)
+    if ai:GetStringIndexedNumber("EchoAgent") == 4 then return false end
     if mode ~= 0 or ai:GetTeamType(TARGET_SELF) ~= 47 or ai:IsEventFlag(6751)
         or ai:GetHp(TARGET_HOSTPLAYER) <= 0 or ai:IsLadderAct(TARGET_SELF)
         or ai:IsAiJumping() or ai:GetStringIndexedNumber("EchoRetaliating") == 1
@@ -396,27 +397,7 @@ local function canSupport(ai, mode)
         and ai:GetStringIndexedNumber("EchoGestureInput") == 0
 end
 
-local function supportAction(ai, mode)
-    if ai:GetStringIndexedNumber("EchoHealPending") == 0 then return false end
-    ai:SetStringIndexedNumber("EchoHealPending", 0)
-    if not canSupport(ai, mode) then return false end
-    local spell = ai:GetEquipMagicId(TARGET_SELF, readFlagNumber(ai, 6755, 4))
-    if not ((spell >= 6421 and spell <= 6424) or spell == 6430 or spell == 6431
-        or spell == 2006670) then return false end
-    local step = readFlagNumber(ai, 6800, 2)
-    if step > 0 then
-        local heading = readFlagNumber(ai, 6793, 7)
-        if heading == 127 then
-            if ai:GetHpRate(TARGET_HOSTPLAYER) > 0.60 then return false end
-            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 2, TARGET_SELF, false, -1)
-            return true
-        end
-        local angle = heading * 360 / 127 - 180
-        ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF, angle, step * 3, AI_SPA_DIR_TYPE_TargetF)
-        if not ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0) then return false end
-        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 0.9, POINT_AI_FIXED_POS, 0.7, TARGET_SELF, false, -1)
-        return true
-    end
+local function equipSpell(ai, spell)
     local hand, slot
     for _, arm in ipairs({ARM_R, ARM_L}) do
         for index = WEP_Primary, WEP_Tertiary do
@@ -440,6 +421,35 @@ local function supportAction(ai, mode)
     else
         input = hand == ARM_L and not ai:IsBothHandMode(TARGET_SELF) and NPC_ATK_L1 or NPC_ATK_R1
         ai:AddTopGoal(GOAL_COMMON_Wait, 0.25, TARGET_SELF)
+        return input, true
+    end
+    return input, false
+end
+
+local function supportAction(ai, mode)
+    if ai:GetStringIndexedNumber("EchoHealPending") == 0 then return false end
+    ai:SetStringIndexedNumber("EchoHealPending", 0)
+    if not canSupport(ai, mode) then return false end
+    local spell = ai:GetEquipMagicId(TARGET_SELF, readFlagNumber(ai, 6755, 4))
+    if not ((spell >= 6421 and spell <= 6424) or spell == 6430 or spell == 6431
+        or spell == 2006670) then return false end
+    local step = readFlagNumber(ai, 6800, 2)
+    if step > 0 then
+        local heading = readFlagNumber(ai, 6793, 7)
+        if heading == 127 then
+            if ai:GetHpRate(TARGET_HOSTPLAYER) > 0.60 then return false end
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 2, TARGET_SELF, false, -1)
+            return true
+        end
+        local angle = heading * 360 / 127 - 180
+        ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF, angle, step * 3, AI_SPA_DIR_TYPE_TargetF)
+        if not ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0) then return false end
+        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 0.9, POINT_AI_FIXED_POS, 0.7, TARGET_SELF, false, -1)
+        return true
+    end
+    local input, ready = equipSpell(ai, spell)
+    if not input then return false end
+    if ready then
         ai:SetEventFlag(6754, true)
         ai:SetStringIndexedNumber("EchoWeaponTicks", 7)
         ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
@@ -546,7 +556,352 @@ local function setSearchDestination(ai)
     return 0
 end
 
+-- Agent commands are addressed by effects on this actor only. 14723 is a
+-- damage-sensitive guard owned by the DLL. Revoking it also invalidates a
+-- queued pulse which the AI has not consumed yet.
+local function agentAllowed(ai, mode, action, running)
+    return mode == 0 and ai:GetTeamType(TARGET_SELF) == 47
+        and ai:HasSpecialEffectId(TARGET_SELF, 14723)
+        -- The start menu is also the player's gesture picker. Block new
+        -- actions there. Rust revokes the guard on actual inventory entry.
+        and (running or not ai:IsEventFlag(6751)) and ai:GetHp(TARGET_HOSTPLAYER) > 0
+        and not ai:IsLadderAct(TARGET_SELF) and not ai:IsAiJumping()
+        and ai:GetStringIndexedNumber("EchoRetaliating") == 0
+        and ((action >= 1 and action <= 4) or not ai:IsBattleState())
+end
+
+-- All bits, including the check bits, belong to the recipient. Only the
+-- final pulse is observed. An incomplete packet cannot fall back to recall.
+local function agentPacket(ai)
+    local bits = 0
+    for i = 0, 20 do
+        local id = i < 11 and 13753 + i or 13810 + i - 11
+        if ai:HasSpecialEffectId(TARGET_SELF, id) then bits = bits + 2 ^ i end
+    end
+    -- The game uses Lua 5.0. Keep remainder arithmetic compatible with it.
+    local check = math.floor(bits / 262144)
+    local payload = bits - check * 262144
+    if check ~= 1 + payload - math.floor(payload / 7) * 7 then return nil end
+    return payload
+end
+
+-- Actor-local packet. Only the recipient sees 13712 and its damage guard.
+-- The four routing bits select a temporary acknowledgement flag, never a
+-- recipient or a spell. The ID and memory slot share the position checksum.
+local function castInterrupt(ai, goal, mode, activation)
+    if ai:GetStringIndexedNumber("EchoCasting") ~= 0 then
+        -- A replacement order may already have rearmed 14723 in this frame.
+        -- Yield to its handler even if the old stop pulse was coalesced.
+        if activation then
+            for _, id in ipairs({13710, 13720, 13721, 13722, 13752, 14610, 14611, 14612}) do
+                if ai:GetSpecialEffectActivateInterruptId(id) and ai:HasSpecialEffectId(TARGET_SELF, id) then
+                    ai:SetStringIndexedNumber("EchoCasting", 0)
+                    ai:SetStringIndexedNumber("EchoCastStep", 0)
+                    return nil
+                end
+            end
+        end
+        if mode ~= 0 or not ai:HasSpecialEffectId(TARGET_SELF, 14723) or ai:IsInterupt(INTERUPT_Damaged) then
+            ai:SetStringIndexedNumber("EchoCasting", 0)
+            ai:SetStringIndexedNumber("EchoCastStep", 0)
+            if mode == 0 then
+                goal:ClearSubGoal()
+                ai:Replaning()
+                return true
+            end
+            return nil
+        end
+        if not activation or not ai:GetSpecialEffectActivateInterruptId(13712) then return false end
+    end
+    if not activation or not ai:GetSpecialEffectActivateInterruptId(13712)
+        or not ai:HasSpecialEffectId(TARGET_SELF, 13712)
+        or not agentAllowed(ai, mode, 2, false) then return nil end
+    local payload = agentPacket(ai)
+    if not payload then return nil end
+    local slot = 0
+    for i = 0, 3 do
+        if ai:HasSpecialEffectId(TARGET_SELF, 13713 + i) then slot = slot + 2 ^ i end
+    end
+    if slot >= 10 or ai:IsEventFlag(6810 + slot) then return false end
+    ai:SetStringIndexedNumber("EchoCastFlag", 6810 + slot)
+    ai:SetStringIndexedNumber("EchoCastStep", payload + 1)
+    ai:SetStringIndexedNumber("EchoCastEnemy", ai:HasSpecialEffectId(TARGET_SELF, 13717) and 1 or 0)
+    ai:SetStringIndexedNumber("EchoCasting", 1)
+    ai:SetStringIndexedNumber("EchoAgent", 0)
+    ai:SetStringIndexedNumber("EchoFocus", 0)
+    ai:SetStringIndexedNumber("EchoHealPending", 0)
+    ai:SetStringIndexedNumber("EchoWeaponPending", 0)
+    ai:SetStringIndexedNumber("EchoRegroup", 0)
+    ai:SetStringIndexedNumber("EchoRandomActive", 0)
+    goal:ClearSubGoal()
+    ai:Replaning()
+    return true
+end
+
+local function castGoal(ai, mode)
+    if ai:GetStringIndexedNumber("EchoCasting") == 0 then return false end
+    local payload = ai:GetStringIndexedNumber("EchoCastStep") - 1
+    ai:SetStringIndexedNumber("EchoCastStep", 0)
+    if not agentAllowed(ai, mode, 2, false) then
+        ai:SetStringIndexedNumber("EchoCasting", 0)
+        return false
+    end
+    if payload == 0 then
+        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 1.8, TARGET_SELF, false, -1)
+        return true
+    end
+    local flag = ai:GetStringIndexedNumber("EchoCastFlag")
+    -- Replans never repeat a cast. Only Rust can ask for another equip step.
+    if payload < 0 or ai:IsEventFlag(flag) then
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.2, TARGET_NONE)
+        return true
+    end
+    local spell = math.floor(payload / 16)
+    local memory = payload - spell * 16
+    local hostile = ai:GetStringIndexedNumber("EchoCastEnemy") == 1
+    if memory >= 12 or spell <= 0 or ai:GetEquipMagicId(TARGET_SELF, memory) ~= spell
+        or (hostile and (not ai:IsSearchTarget(TARGET_ENE_0) or ai:GetHp(TARGET_ENE_0) <= 0)) then
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.2, TARGET_NONE)
+        return true
+    end
+    local input, ready = equipSpell(ai, spell)
+    if not input then
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.2, TARGET_NONE)
+        return true
+    end
+    if ready then
+        ai:SetEventFlag(flag, true)
+        ai:SetStringIndexedNumber("EchoWeaponTicks", 7)
+        ai:SetStringIndexedNumber("EchoWeaponAttempts", 0)
+        randomDelay(ai, 6, 12)
+    end
+    -- Give the native battle goal time to turn towards a newly assigned
+    -- target before sending the selected hand's attack.
+    ai:AddTopGoal(GOAL_COMMON_AttackTunableSpin, 3, input, hostile and TARGET_ENE_0 or TARGET_SELF, 999, hostile and 0.5 or 0, hostile and 12 or 0)
+    return true
+end
+
+local function positionCommand(ai)
+    local payload = agentPacket(ai)
+    if not payload then return 0 end
+    if payload == 0 then return 3 end -- stay here
+    if payload == 131072 then return 4 end -- inside the combat leash
+    local steps = math.floor(payload / 512)
+    local angle = payload - steps * 512
+    if angle >= 360 or steps < 1 or steps > 255 then return 0 end
+    if angle > 180 then angle = angle - 360 end
+    ai:SetStringIndexedNumber("EchoPositionAngle", angle)
+    ai:SetStringIndexedNumber("EchoPositionSteps", steps)
+    return 2
+end
+
+-- These IDs only drive this companion's NPC animation. The player input
+-- path owns the group command flags, including for Point and Beckon.
+local function agentGesture(action)
+    return action == 20 or action == 22 or action == 23 or action == 60 or action == 92
+end
+
+local function agentRise(ai)
+    if not ai:IsLadderAct(TARGET_SELF) and not ai:IsAiJumping() then
+        ai:AddTopGoal(GOAL_COMMON_WaitWithAnime, 0.25, NPC_ATK_Up, TARGET_NONE)
+        return true
+    end
+    return false
+end
+
+local function agentGoal(ai, mode)
+    local action = ai:GetStringIndexedNumber("EchoAgent")
+    if ai:GetStringIndexedNumber("EchoAgentRise") == 1 then
+        ai:SetStringIndexedNumber("EchoAgentRise", 0)
+        if ai:HasSpecialEffectId(TARGET_SELF, 14613) and agentRise(ai) and mode == 0 then
+            return true
+        end
+    end
+    if action == 0 then return false end
+    if not agentAllowed(ai, mode, action, not agentGesture(action)) then
+        ai:SetStringIndexedNumber("EchoAgent", 0)
+        if action == -92 and ai:IsBattleState() and ai:HasSpecialEffectId(TARGET_SELF, 14723) then
+            agentRise(ai)
+        end
+        return false
+    end
+    if action == 1 then
+        local stop = 2 + 0.5 * extraSpace(ai)
+        if ai:GetDist(TARGET_HOSTPLAYER) > stop then
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, stop, TARGET_SELF, false, -1)
+            return true
+        end
+    elseif action == 2 then
+        -- Capture once per update. Replans while approaching must not
+        -- advance the target from the companion's new location.
+        local steps = ai:GetStringIndexedNumber("EchoPositionSteps")
+        if steps > 0 then
+            ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF,
+                ai:GetStringIndexedNumber("EchoPositionAngle"), steps / 5, AI_SPA_DIR_TYPE_TargetF)
+            ai:SetStringIndexedNumber("EchoPositionSteps", 0)
+        end
+        if ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0) then
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, POINT_AI_FIXED_POS, 0.35, TARGET_SELF, false, -1)
+            return true
+        end
+    elseif action == 4 and combatTarget(ai, mode) then
+        -- Rust checked both this actor and its target against the leash.
+        -- Keep the ordinary weapon, spell and battle logic until recalled.
+        return false
+    elseif agentGesture(action) then
+        ai:SetStringIndexedNumber("EchoAgent", action == 92 and -92 or -1)
+        ai:AddTopGoal(GOAL_COMMON_WaitWithAnime, 0.3, 1000 + action, TARGET_NONE)
+        return true
+    end
+    -- Already submitted the one-shot, or waiting for Rust's arrival check.
+    ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
+    return true
+end
+
+local function agentInterrupt(ai, goal, mode, activation)
+    local previous = ai:GetStringIndexedNumber("EchoAgent")
+    -- Cancellation revokes 14723 immediately. The actor may still be in
+    -- Rest's uninterruptible intro, so allow only this stand-up input.
+    if activation and ai:GetSpecialEffectActivateInterruptId(14613)
+        and ai:HasSpecialEffectId(TARGET_SELF, 14613) and ai:GetTeamType(TARGET_SELF) == 47
+        and (previous == -92 or (previous == 0 and not ai:HasSpecialEffectId(TARGET_SELF, 14723))) then
+        if mode ~= 0 or not ai:HasSpecialEffectId(TARGET_SELF, 14723) then
+            ai:SetStringIndexedNumber("EchoAgent", 0)
+        end
+        ai:SetStringIndexedNumber("EchoAgentRise", 1)
+        goal:ClearSubGoal()
+        ai:Replaning()
+        return true
+    end
+    if mode ~= 0 then
+        -- Let the ordinary player command handle its own replan and flags.
+        if previous ~= 0 then ai:SetStringIndexedNumber("EchoAgent", 0) end
+        return nil
+    end
+    local action = 0
+    if activation then
+        if ai:GetSpecialEffectActivateInterruptId(13752) and ai:HasSpecialEffectId(TARGET_SELF, 13752)
+            and agentAllowed(ai, mode, 2, previous >= 2 and previous <= 4) then
+            action = positionCommand(ai)
+        elseif ai:GetSpecialEffectActivateInterruptId(13720) and ai:HasSpecialEffectId(TARGET_SELF, 13720) then
+            action = 1
+        elseif ai:GetSpecialEffectActivateInterruptId(13721) and ai:HasSpecialEffectId(TARGET_SELF, 13721) then
+            action = 22
+        elseif ai:GetSpecialEffectActivateInterruptId(13722) and ai:HasSpecialEffectId(TARGET_SELF, 13722) then
+            action = 60
+        elseif ai:GetSpecialEffectActivateInterruptId(14610) and ai:HasSpecialEffectId(TARGET_SELF, 14610) then
+            action = 20
+        elseif ai:GetSpecialEffectActivateInterruptId(14611) and ai:HasSpecialEffectId(TARGET_SELF, 14611) then
+            action = 23
+        elseif ai:GetSpecialEffectActivateInterruptId(14612) and ai:HasSpecialEffectId(TARGET_SELF, 14612) then
+            action = 92
+        end
+    end
+    if action ~= 0 and agentAllowed(ai, mode, action, action >= 2 and action <= 4 and previous >= 2 and previous <= 4) then
+        if action == previous and (action == 1 or action == 3 or action == 4) then return false end
+        ai:SetStringIndexedNumber("EchoAgent", action)
+        -- A previous group order may have ended just before this pulse,
+        -- without another native replan in between.
+        ai:SetStringIndexedNumber("EchoOrder", 0)
+        ai:SetStringIndexedNumber("EchoRandomActive", 0)
+        ai:SetStringIndexedNumber("EchoWeaponPending", 0)
+        ai:SetStringIndexedNumber("EchoSeekingSight", 0)
+        ai:SetStringIndexedNumber("EchoHealPending", 0)
+        ai:SetStringIndexedNumber("EchoRegroup", 0)
+    elseif previous == 0 then
+        return nil
+    elseif not agentAllowed(ai, mode, previous, true) or ai:IsInterupt(INTERUPT_Damaged) then
+        -- Includes the explicit stop pulse 13723 after 14723 was removed.
+        -- Let agentGoal stand up before returning to native combat logic.
+        if previous ~= -92 or not ai:IsBattleState() or not ai:HasSpecialEffectId(TARGET_SELF, 14723) then
+            ai:SetStringIndexedNumber("EchoAgent", 0)
+        end
+    elseif previous == 4 then
+        return nil
+    else
+        -- Keep the current goal through routine wake-ups. A delayed stop
+        -- cannot cancel a new task while its guard is present.
+        return false
+    end
+    goal:ClearSubGoal()
+    ai:Replaning()
+    return true
+end
+
+-- The DLL changes TARGET_ENE_0 on this actor only. Renewing the short lease
+-- must not restart the current attack. A disconnected DLL cannot pin a goal.
+-- The idle timer is free while the exclusive focus order suppresses wandering.
+-- Do not touch common10000's damage or replan timers (14 and 15).
+local FOCUS_TIMER = IDLE_TIMER
+local function hasFocus(ai)
+    if ai:GetStringIndexedNumber("EchoFocus") ~= 1 then return false end
+    if ai:GetTimer(FOCUS_TIMER) > 0 then return true end
+    -- A later random-delay timer must not revive an expired lease.
+    ai:SetStringIndexedNumber("EchoFocus", 0)
+    return false
+end
+
+local function focusInterrupt(ai, goal, mode, activation)
+    if mode ~= 0 then
+        ai:SetStringIndexedNumber("EchoFocus", 0)
+        return nil
+    end
+    if not activation or ai:GetTeamType(TARGET_SELF) ~= 47 then return nil end
+    if ai:GetSpecialEffectActivateInterruptId(13711) then
+        if ai:GetStringIndexedNumber("EchoFocus") ~= 1 then return nil end
+        ai:SetStringIndexedNumber("EchoFocus", 0)
+    elseif ai:GetSpecialEffectActivateInterruptId(13710) and ai:HasSpecialEffectId(TARGET_SELF, 13710) then
+        local continuing = hasFocus(ai)
+        ai:SetTimer(FOCUS_TIMER, 1.25)
+        ai:SetStringIndexedNumber("EchoFocus", 1)
+        local pursuing = positionCommand(ai) == 2
+        local wasPursuing = ai:GetStringIndexedNumber("EchoPursuit") == 1
+        ai:SetStringIndexedNumber("EchoPursuit", pursuing and 1 or 0)
+        if continuing and not pursuing and not wasPursuing then return false end
+        ai:SetStringIndexedNumber("EchoRandomActive", 0)
+        ai:SetStringIndexedNumber("EchoRegroup", 0)
+        ai:SetStringIndexedNumber("EchoWeaponPending", 0)
+    else
+        return nil
+    end
+    goal:ClearSubGoal()
+    ai:Replaning()
+    return true
+end
+
+local function agentFocus(ai)
+    if not hasFocus(ai) or ai:IsLadderAct(TARGET_SELF) or ai:IsAiJumping() then return false end
+    if ai:GetStringIndexedNumber("EchoPursuit") == 1 then
+        local steps = ai:GetStringIndexedNumber("EchoPositionSteps")
+        if steps > 0 then
+            ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF,
+                ai:GetStringIndexedNumber("EchoPositionAngle"), steps / 5, AI_SPA_DIR_TYPE_TargetF)
+            ai:SetStringIndexedNumber("EchoPositionSteps", 0)
+        end
+        if ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0) then
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, POINT_AI_FIXED_POS, 2, TARGET_SELF, false, -1)
+        else
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
+        end
+    elseif not ai:IsSearchTarget(TARGET_ENE_0) or ai:GetHp(TARGET_ENE_0) <= 0 then
+        ai:AddTopGoal(GOAL_COMMON_Wait, 0.2, TARGET_NONE)
+    elseif ai:GetDist(TARGET_ENE_0) > 16 or not ai:IsVisibleCurrTarget() then
+        if ai:CheckDoesExistPath(TARGET_ENE_0, AI_DIR_TYPE_CENTER, 0) then
+            ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_ENE_0, 2, TARGET_SELF, false, -1)
+        else
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.3, TARGET_NONE)
+        end
+    else
+        -- Leave weapon, defensive action and spell selection to the native battle goal.
+        ai:AddTopGoal(ai:GetExcelParam(AI_EXCEL_THINK_PARAM_TYPE__battleGoalID), -1)
+    end
+    return true
+end
+
 function erEcho96720_Logic(ai)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13712)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13710)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13711)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15459)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15458)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15502)
@@ -554,7 +909,18 @@ function erEcho96720_Logic(ai)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15514)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15515)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 15513)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13720)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13721)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13722)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13723)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 14610)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 14611)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 14612)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 14613)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13752)
     local mode = order(ai)
+    if castGoal(ai, mode) then return end
+    if agentGoal(ai, mode) then return end
     if mode == 0 and ai:GetStringIndexedNumber("EchoRetaliating") == 1 and autonomy(ai) then
         return
     end
@@ -610,6 +976,8 @@ function erEcho96720_Logic(ai)
         ai:SetStringIndexedNumber("EchoRegroup", 0)
     end
     if supportAction(ai, mode) then
+        return
+    elseif mode == 0 and agentFocus(ai) then
         return
     elseif regroup(ai, mode) then
         return
@@ -730,6 +1098,12 @@ function erEcho96720_Interupt(ai, goal)
     local mode = order(ai)
     local changed = mode ~= ai:GetStringIndexedNumber("EchoOrder")
     local activation = ai:IsInterupt(INTERUPT_ActivateSpecialEffect)
+    local casting = castInterrupt(ai, goal, mode, activation)
+    if casting ~= nil then return casting end
+    local focus = focusInterrupt(ai, goal, mode, activation)
+    if focus ~= nil then return focus end
+    local agent = agentInterrupt(ai, goal, mode, activation)
+    if agent ~= nil then return agent end
     local warp = mode == 2 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
     local stalled = mode == 0 and not changed and activation and ai:GetSpecialEffectActivateInterruptId(15452)
         and not ai:IsEventFlag(6772) and ai:GetStringIndexedNumber("EchoRegroup") ~= 0
@@ -751,22 +1125,23 @@ function erEcho96720_Interupt(ai, goal)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and (ai:IsInterupt(INTERUPT_FindEnemy) or ai:IsInterupt(INTERUPT_Damaged)
             or not canWander(ai))
-    local idleDue = mode == 0 and wake and not lootOwner and canWander(ai)
+    local focusing = mode == 0 and hasFocus(ai)
+    local idleDue = mode == 0 and wake and not lootOwner and not focusing and canWander(ai)
         and ai:GetStringIndexedNumber("EchoRetaliating") == 0
         and ai:GetStringIndexedNumber("EchoGestureHolding") == 0
         and ai:GetTimer(IDLE_TIMER) <= 0
     local heal = activation and ai:GetSpecialEffectActivateInterruptId(15459)
         and not changed and not retaliation and canSupport(ai, mode)
     if wake then trackFight(ai, mode, true) end
-    local follow = wake and not heal and not lootOwner and needsRegroup(ai, mode)
+    local follow = wake and not heal and not lootOwner and not focusing and needsRegroup(ai, mode)
     local remaining = ai:GetStringIndexedNumber("EchoRegroup")
     local startFollow = follow and remaining <= 1
     if follow and not startFollow then
         ai:SetStringIndexedNumber("EchoRegroup", remaining - 1)
     end
-    local lostSight = not changed and not heal and not follow and (wake or ai:IsInterupt(INTERUPT_LoseSightTarget))
+    local lostSight = not changed and not heal and not follow and not focusing and (wake or ai:IsInterupt(INTERUPT_LoseSightTarget))
         and ai:GetStringIndexedNumber("EchoSeekingSight") == 0 and behindCover(ai, mode)
-    local weaponDue = wake and not changed and not retaliation and not heal and not follow
+    local weaponDue = wake and not changed and not retaliation and not heal and not follow and not focusing
         and planWeaponChange(ai, mode, caster)
     local gesture = 0
     if activation and ai:GetTeamType(TARGET_SELF) == 47 then

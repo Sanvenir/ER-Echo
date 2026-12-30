@@ -1,0 +1,139 @@
+[
+  {
+    "v": "0.1",
+    "kind": "start",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 10,
+    "source": "text"
+  },
+  {
+    "v": "0.1",
+    "kind": "partial",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 12,
+    "text": "我要引怪"
+  },
+  {
+    "v": "0.1",
+    "kind": "final",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 20,
+    "text": "我要引怪，你在我右后方隔三米跟着"
+  },
+  {
+    "v": "0.1",
+    "kind": "decide",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 30,
+    "source": "player",
+    "text": "我要引怪，你在我右后方隔三米跟着",
+    "budget_ms": 12000,
+    "view": {
+      "persona": "你是斥候小岚。战斗时说话简短。",
+      "mode": "A",
+      "goal": null,
+      "slots": [
+        2
+      ],
+      "perception": "shared",
+      "player": {
+        "hp": 750,
+        "max_hp": 1000,
+        "fp": 60,
+        "max_fp": 100,
+        "action": "idle",
+        "enemy_id": null
+      },
+      "party": [
+        {
+          "hp": 820,
+          "max_hp": 1000,
+          "fp": 60,
+          "max_fp": 100,
+          "action": "combat",
+          "enemy_id": null,
+          "slot": 1,
+          "distance_m": 2
+        },
+        {
+          "hp": 820,
+          "max_hp": 1000,
+          "fp": 60,
+          "max_fp": 100,
+          "action": "idle",
+          "enemy_id": null,
+          "slot": 2,
+          "distance_m": 6
+        }
+      ],
+      "contacts": [],
+      "events": [],
+      "history": [],
+      "result": [],
+      "actions": [
+        {
+          "action": "recall"
+        },
+        {
+          "action": "position",
+          "plan": {
+            "mode": "follow",
+            "forward_m": -2,
+            "right_m": 0,
+            "near_m": 2,
+            "far_m": 5,
+            "chase_m": 15
+          }
+        }
+      ],
+      "can_speak": true
+    }
+  },
+  {
+    "v": "0.1",
+    "kind": "reply",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 180,
+    "intent": {
+      "action": "position",
+      "plan": {
+        "mode": "follow",
+        "forward_m": -2,
+        "right_m": 2,
+        "near_m": 2,
+        "far_m": 5,
+        "chase_m": 15
+      }
+    }
+  },
+  {
+    "v": "0.1",
+    "kind": "play",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 190,
+    "part": 1,
+    "text": "我过去。"
+  },
+  {
+    "v": "0.1",
+    "kind": "played",
+    "sid": "demo",
+    "turn": 1,
+    "epoch": 0,
+    "at_ms": 400,
+    "part": 1,
+    "status": "done"
+  }
+]

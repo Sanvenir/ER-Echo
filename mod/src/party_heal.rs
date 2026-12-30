@@ -24,6 +24,8 @@ type Position = (f32, f32, f32);
 struct State {
     pending: Option<(FieldInsHandle, i32)>,
     casting: Option<(FieldInsHandle, u64)>,
+    pending_host: bool,
+    casting_host: bool,
     attempts: u8,
     next: u64,
     regen_until: u64,
@@ -39,6 +41,15 @@ pub(crate) fn supporting(actor: FieldInsHandle) -> bool {
         || state
             .casting
             .is_some_and(|(id, until)| id == actor && crate::frame() < until)
+}
+
+pub(crate) fn healing_player() -> bool {
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    (state.pending_host && state.pending.is_some())
+        || (state.casting_host
+            && state
+                .casting
+                .is_some_and(|(_, until)| crate::frame() < until))
 }
 
 pub(super) fn reset() {
@@ -127,6 +138,7 @@ pub(super) fn pulse(world: &mut WorldChrMan, frame: u64) -> Option<FieldInsHandl
         if let Some((actor, id)) = state.pending.take() {
             log::info!("party heal: {actor} requested prayer {id}");
             state.casting = Some((actor, frame + 3 * 60));
+            state.casting_host = state.pending_host;
             state.next = frame + 8 * 60;
             if prayer_rank(id, true) == Some(1) {
                 state.regen_until = frame + 30 * 60;
@@ -146,7 +158,9 @@ pub(super) fn pulse(world: &mut WorldChrMan, frame: u64) -> Option<FieldInsHandl
     let mut patients = Vec::with_capacity(4);
     let host = &world.main_player.as_ref()?.chr_ins;
     let host_id = host.field_ins_handle;
-    patients.extend(patient(host));
+    if !crate::agent::covers_player() {
+        patients.extend(patient(host));
+    }
     for chr in world.summon_buddy_chr_set.characters() {
         if living(chr) {
             patients.extend(patient(chr));
@@ -214,6 +228,7 @@ pub(super) fn pulse(world: &mut WorldChrMan, frame: u64) -> Option<FieldInsHandl
         return None;
     }
     state.pending = Some((actor, id));
+    state.pending_host = heading == 127;
     state.attempts += 1;
     for (first, width, value) in [
         (MEMORY, 4, slot as u32),

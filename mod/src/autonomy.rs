@@ -14,7 +14,7 @@ use crate::{dist3, world_pos};
 
 #[path = "party_heal.rs"]
 mod party_heal;
-pub(crate) use party_heal::supporting;
+pub(crate) use party_heal::{healing_player, supporting};
 
 const RETALIATE: i32 = 15513;
 const WAKE: i32 = 15502;
@@ -311,7 +311,11 @@ fn configure_hit_signal(saved: &mut Option<[SP_EFFECT_PARAM_ST; 2]>, on: bool) {
 }
 
 pub(crate) fn retaliating(handle: FieldInsHandle) -> bool {
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).actors.get(&handle)
+    STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .actors
+        .get(&handle)
         .is_some_and(|actor| crate::frame() < actor.retaliating_until)
 }
 
@@ -348,7 +352,9 @@ pub(crate) fn tick() {
         && !crate::SAFE_MODE.load(Ordering::Acquire)
     {
         let healer = party_heal::pulse(world, frame);
-        let profiles = crate::CLONE_PROFILES.lock().unwrap_or_else(|e| e.into_inner());
+        let profiles = crate::CLONE_PROFILES
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         for chr in world.summon_buddy_chr_set.characters() {
             if living(chr) && grounded(chr) {
                 if healer == Some(chr.field_ins_handle) {

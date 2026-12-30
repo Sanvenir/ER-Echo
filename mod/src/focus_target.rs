@@ -78,7 +78,23 @@ impl Native {
     }
 }
 
-pub(super) fn valid(world: &WorldChrMan, handle: FieldInsHandle) -> bool {
+pub(crate) fn available() -> bool {
+    native().is_some()
+}
+
+pub(crate) fn current_enemy(chr: &ChrIns) -> Option<FieldInsHandle> {
+    let id = native()?.current_enemy(chr)?;
+    (id.selector.field_ins_type() == Some(FieldInsType::Chr)).then_some(id)
+}
+
+/// One recipient only. The caller retains the spawn identity, never the pointers.
+pub(crate) fn assign(chr: &mut ChrIns, enemy: Option<&ChrIns>) -> bool {
+    native().is_some_and(|api| unsafe {
+        (api.force_enemy)(chr, enemy.map_or(std::ptr::null(), std::ptr::from_ref))
+    })
+}
+
+pub(crate) fn valid(world: &WorldChrMan, handle: FieldInsHandle) -> bool {
     let Some(player) = world.main_player.as_ref() else {
         return false;
     };

@@ -1,0 +1,1457 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ER Echo Agent 1.0 / 1.1 / 1.2 · DLL and Bridge NDJSON v2",
+  "oneOf": [{"$ref":"#/$defs/fromGame"},{"$ref":"#/$defs/fromBridge"}],
+  "$defs": {
+    "id": {"type":"string","pattern":"^[A-Za-z0-9_-]+$","minLength":1,"maxLength":64},
+    "sessionId": {"type":"string","pattern":"^[0-9a-f]{32}$","minLength":1,"maxLength":32},
+    "proof": {"type":"string","pattern":"^[0-9a-f]{64}$","minLength":1,"maxLength":64},
+    "slot": {"type":"integer","minimum":1,"maximum":10},
+    "target": {
+      "type": "object",
+      "properties": {"slot":{"$ref":"#/$defs/slot"},"actor_id":{"$ref":"#/$defs/id"}},
+      "required": ["slot","actor_id"],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "controller_id": {"$ref":"#/$defs/id"},
+        "world_id": {"$ref":"#/$defs/id"},
+        "snapshot_seq": {"type":"integer","minimum":1,"maximum":9007199254740991},
+        "sample_ms": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "control_seq": {"type":"integer","minimum":1,"maximum":9007199254740991}
+      },
+      "required": ["session_id","controller_id","world_id","snapshot_seq","sample_ms","control_seq"],
+      "additionalProperties": false
+    },
+    "perception": {"enum":["party","shared","open"]},
+    "position": {
+      "type": "object",
+      "properties": {"x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"}},
+      "required": ["x","y","z"],
+      "additionalProperties": false
+    },
+    "enemyId": {"type":"string","pattern":"^E[1-9][0-9]*$","minLength":1,"maxLength":16},
+    "optionalEnemyId": {"oneOf":[{"$ref":"#/$defs/enemyId"},{"type":"null"}]},
+    "optionalRef": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+    "count": {"type":"integer","minimum":0},
+    "optionalCount": {"oneOf":[{"$ref":"#/$defs/count"},{"type":"null"}]},
+    "optionalNumber": {"oneOf":[{"type":"number"},{"type":"null"}]},
+    "partyHp": {"type":"integer","minimum":0,"maximum":2147483647},
+    "partyMaxHp": {"type":"integer","minimum":1,"maximum":2147483647},
+    "partyFp": {"type":"integer","minimum":0,"maximum":2147483647},
+    "partyMaxFp": {"type":"integer","minimum":0,"maximum":2147483647},
+    "partyPos": {"oneOf":[{"$ref":"#/$defs/position"},{"type":"null"}]},
+    "partyAction": {"enum":["idle","moving","combat","gesture","casting","down","unknown"]},
+    "player": {"oneOf":[{"$ref":"#/$defs/player10"},{"$ref":"#/$defs/player11"}]},
+    "player10": {
+      "type": "object",
+      "properties": {
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"}
+      },
+      "required": ["hp","max_hp","fp","max_fp","pos","action"],
+      "additionalProperties": false
+    },
+    "player11": {
+      "type": "object",
+      "properties": {
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "stamina": {"$ref":"#/$defs/optionalCount"},
+        "max_stamina": {"$ref":"#/$defs/optionalCount"},
+        "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "enemy_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "attacker_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "damage": {"$ref":"#/$defs/count"},
+        "damage_age_ms": {"$ref":"#/$defs/optionalCount"}
+      },
+      "required": ["hp","max_hp","fp","max_fp","pos","action","stamina","max_stamina","heading_deg","enemy_id","attacker_id","damage","damage_age_ms"],
+      "additionalProperties": false
+    },
+    "wirePlayer11": {
+      "type": "object",
+      "properties": {
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "stamina": {"$ref":"#/$defs/optionalCount"},
+        "max_stamina": {"$ref":"#/$defs/optionalCount"},
+        "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "enemy_id": {"$ref":"#/$defs/optionalRef"},
+        "attacker_id": {"$ref":"#/$defs/optionalRef"},
+        "damage": {"$ref":"#/$defs/count"},
+        "damage_age_ms": {"$ref":"#/$defs/optionalCount"}
+      },
+      "required": ["hp","max_hp","fp","max_fp","pos","action","stamina","max_stamina","heading_deg","enemy_id","attacker_id","damage","damage_age_ms"],
+      "additionalProperties": false
+    },
+    "actor": {"oneOf":[{"$ref":"#/$defs/actor10"},{"$ref":"#/$defs/actor11"},{"$ref":"#/$defs/actor12"}]},
+    "actor10": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref":"#/$defs/target"},
+        "name": {"type":"string","maxLength":128},
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "task_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]}
+      },
+      "required": ["target","name","hp","max_hp","fp","max_fp","pos","action","distance_m","task_id"],
+      "additionalProperties": false
+    },
+    "actor11": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref":"#/$defs/target"},
+        "name": {"type":"string","maxLength":128},
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "task_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+        "stamina": {"$ref":"#/$defs/optionalCount"},
+        "max_stamina": {"$ref":"#/$defs/optionalCount"},
+        "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "enemy_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "attacker_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "damage": {"$ref":"#/$defs/count"},
+        "damage_age_ms": {"$ref":"#/$defs/optionalCount"},
+        "order_enemy_id": {"$ref":"#/$defs/optionalEnemyId"}
+      },
+      "required": [
+        "target",
+        "name",
+        "hp",
+        "max_hp",
+        "fp",
+        "max_fp",
+        "pos",
+        "action",
+        "distance_m",
+        "task_id",
+        "stamina",
+        "max_stamina",
+        "heading_deg",
+        "enemy_id",
+        "attacker_id",
+        "damage",
+        "damage_age_ms",
+        "order_enemy_id"
+      ],
+      "additionalProperties": false
+    },
+    "spellId": {"type":"integer","minimum":1,"maximum":2147483647},
+    "equippedSpell": {
+      "type": "object",
+      "properties": {
+        "spell_id": {"$ref":"#/$defs/spellId"},
+        "slot": {"type":"integer","minimum":0,"maximum":11},
+        "kind": {"enum":["heal","buff","sorcery","incantation","unsupported"]},
+        "fp_cost": {"type":"integer","minimum":0,"maximum":65535},
+        "range_m": {"type":"integer","minimum":0,"maximum":35},
+        "reason": {"enum":["ready","unsupported","no_fp","requirements","no_catalyst"]}
+      },
+      "required": ["spell_id","slot","kind","fp_cost","range_m","reason"],
+      "additionalProperties": false
+    },
+    "spells": {"type":"array","items":{"$ref":"#/$defs/equippedSpell"},"minItems":0,"maxItems":12,"uniqueItems":true},
+    "actor12": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref":"#/$defs/target"},
+        "name": {"type":"string","maxLength":128},
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "task_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+        "stamina": {"$ref":"#/$defs/optionalCount"},
+        "max_stamina": {"$ref":"#/$defs/optionalCount"},
+        "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "enemy_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "attacker_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "damage": {"$ref":"#/$defs/count"},
+        "damage_age_ms": {"$ref":"#/$defs/optionalCount"},
+        "order_enemy_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "spells": {"$ref":"#/$defs/spells"}
+      },
+      "required": [
+        "target",
+        "name",
+        "hp",
+        "max_hp",
+        "fp",
+        "max_fp",
+        "pos",
+        "action",
+        "distance_m",
+        "task_id",
+        "stamina",
+        "max_stamina",
+        "heading_deg",
+        "enemy_id",
+        "attacker_id",
+        "damage",
+        "damage_age_ms",
+        "order_enemy_id",
+        "spells"
+      ],
+      "additionalProperties": false
+    },
+    "wireActor11": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref":"#/$defs/target"},
+        "name": {"type":"string","maxLength":128},
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "task_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+        "stamina": {"$ref":"#/$defs/optionalCount"},
+        "max_stamina": {"$ref":"#/$defs/optionalCount"},
+        "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "enemy_id": {"$ref":"#/$defs/optionalRef"},
+        "attacker_id": {"$ref":"#/$defs/optionalRef"},
+        "damage": {"$ref":"#/$defs/count"},
+        "damage_age_ms": {"$ref":"#/$defs/optionalCount"},
+        "order_enemy_id": {"$ref":"#/$defs/optionalRef"}
+      },
+      "required": [
+        "target",
+        "name",
+        "hp",
+        "max_hp",
+        "fp",
+        "max_fp",
+        "pos",
+        "action",
+        "distance_m",
+        "task_id",
+        "stamina",
+        "max_stamina",
+        "heading_deg",
+        "enemy_id",
+        "attacker_id",
+        "damage",
+        "damage_age_ms",
+        "order_enemy_id"
+      ],
+      "additionalProperties": false
+    },
+    "wireActor12": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref":"#/$defs/target"},
+        "name": {"type":"string","maxLength":128},
+        "hp": {"$ref":"#/$defs/partyHp"},
+        "max_hp": {"$ref":"#/$defs/partyMaxHp"},
+        "fp": {"$ref":"#/$defs/partyFp"},
+        "max_fp": {"$ref":"#/$defs/partyMaxFp"},
+        "pos": {"$ref":"#/$defs/partyPos"},
+        "action": {"$ref":"#/$defs/partyAction"},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "task_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]},
+        "stamina": {"$ref":"#/$defs/optionalCount"},
+        "max_stamina": {"$ref":"#/$defs/optionalCount"},
+        "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "enemy_id": {"$ref":"#/$defs/optionalRef"},
+        "attacker_id": {"$ref":"#/$defs/optionalRef"},
+        "damage": {"$ref":"#/$defs/count"},
+        "damage_age_ms": {"$ref":"#/$defs/optionalCount"},
+        "order_enemy_id": {"$ref":"#/$defs/optionalRef"},
+        "spells": {"$ref":"#/$defs/spells"}
+      },
+      "required": [
+        "target",
+        "name",
+        "hp",
+        "max_hp",
+        "fp",
+        "max_fp",
+        "pos",
+        "action",
+        "distance_m",
+        "task_id",
+        "stamina",
+        "max_stamina",
+        "heading_deg",
+        "enemy_id",
+        "attacker_id",
+        "damage",
+        "damage_age_ms",
+        "order_enemy_id",
+        "spells"
+      ],
+      "additionalProperties": false
+    },
+    "candidate": {"oneOf":[{"$ref":"#/$defs/candidate10"},{"$ref":"#/$defs/candidate11"}]},
+    "candidate10": {
+      "type": "object",
+      "properties": {
+        "ref": {"$ref":"#/$defs/id"},
+        "source": {"enum":["player_lock","party_contact","unconfirmed"]},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "hp": {"oneOf":[{"type":"integer","minimum":0,"maximum":9007199254740991},{"type":"null"}]},
+        "max_hp": {"oneOf":[{"type":"integer","minimum":1,"maximum":9007199254740991},{"type":"null"}]},
+        "pos": {"oneOf":[{"$ref":"#/$defs/position"},{"type":"null"}]}
+      },
+      "required": ["ref","source","distance_m","hp","max_hp","pos"],
+      "additionalProperties": false
+    },
+    "candidate11": {
+      "type": "object",
+      "properties": {
+        "ref": {"$ref":"#/$defs/id"},
+        "source": {"enum":["player_lock","party_contact","unconfirmed"]},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "hp": {"oneOf":[{"type":"integer","minimum":0,"maximum":9007199254740991},{"type":"null"}]},
+        "max_hp": {"oneOf":[{"type":"integer","minimum":1,"maximum":9007199254740991},{"type":"null"}]},
+        "pos": {"oneOf":[{"$ref":"#/$defs/position"},{"type":"null"}]},
+        "bearing_deg": {"oneOf":[{"type":"number","minimum":-180,"maximum":180},{"type":"null"}]},
+        "height_m": {"$ref":"#/$defs/optionalNumber"},
+        "boss": {"oneOf":[{"type":"boolean"},{"type":"null"}]},
+        "engaged_by": {"type":"array","items":{"$ref":"#/$defs/slot"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "attacking": {"oneOf":[{"type":"integer","minimum":0,"maximum":10},{"type":"null"}]}
+      },
+      "required": ["ref","source","distance_m","hp","max_hp","pos","bearing_deg","height_m","boss","engaged_by","attacking"],
+      "additionalProperties": false
+    },
+    "enemy": {"oneOf":[{"$ref":"#/$defs/enemy10"},{"$ref":"#/$defs/enemy11"}]},
+    "enemy10": {
+      "type": "object",
+      "properties": {
+        "enemy_id": {"$ref":"#/$defs/enemyId"},
+        "source": {"enum":["player_lock","party_contact","unconfirmed"]},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "hp": {"oneOf":[{"type":"integer","minimum":0,"maximum":9007199254740991},{"type":"null"}]},
+        "max_hp": {"oneOf":[{"type":"integer","minimum":1,"maximum":9007199254740991},{"type":"null"}]},
+        "pos": {"oneOf":[{"$ref":"#/$defs/position"},{"type":"null"}]}
+      },
+      "required": ["enemy_id","source","distance_m","hp","max_hp","pos"],
+      "additionalProperties": false
+    },
+    "enemy11": {
+      "type": "object",
+      "properties": {
+        "enemy_id": {"$ref":"#/$defs/enemyId"},
+        "source": {"enum":["player_lock","party_contact","unconfirmed"]},
+        "distance_m": {"oneOf":[{"type":"number","minimum":0,"maximum":100000},{"type":"null"}]},
+        "hp": {"oneOf":[{"type":"integer","minimum":0,"maximum":9007199254740991},{"type":"null"}]},
+        "max_hp": {"oneOf":[{"type":"integer","minimum":1,"maximum":9007199254740991},{"type":"null"}]},
+        "pos": {"oneOf":[{"$ref":"#/$defs/position"},{"type":"null"}]},
+        "bearing_deg": {"oneOf":[{"type":"number","minimum":-180,"maximum":180},{"type":"null"}]},
+        "height_m": {"$ref":"#/$defs/optionalNumber"},
+        "boss": {"oneOf":[{"type":"boolean"},{"type":"null"}]},
+        "engaged_by": {"type":"array","items":{"$ref":"#/$defs/slot"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "attacking": {"oneOf":[{"type":"integer","minimum":0,"maximum":10},{"type":"null"}]}
+      },
+      "required": ["enemy_id","source","distance_m","hp","max_hp","pos","bearing_deg","height_m","boss","engaged_by","attacking"],
+      "additionalProperties": false
+    },
+    "abilities": {"oneOf":[{"$ref":"#/$defs/abilities10"},{"$ref":"#/$defs/abilities11"},{"$ref":"#/$defs/abilities12"}]},
+    "abilities10": {
+      "type": "object",
+      "properties": {
+        "recall": {"type":"boolean"},
+        "gesture_ids": {"type":"array","items":{"type":"integer","minimum":0,"maximum":999},"minItems":0,"maxItems":64,"uniqueItems":true},
+        "cancel": {"type":"boolean"}
+      },
+      "required": ["recall","gesture_ids","cancel"],
+      "additionalProperties": false
+    },
+    "abilities11": {
+      "type": "object",
+      "properties": {
+        "recall": {"type":"boolean"},
+        "gesture_ids": {"type":"array","items":{"type":"integer","minimum":0,"maximum":999},"minItems":0,"maxItems":64,"uniqueItems":true},
+        "cancel": {"type":"boolean"},
+        "focus": {"type":"boolean"},
+        "position": {"type":"boolean"}
+      },
+      "required": ["recall","gesture_ids","cancel","focus","position"],
+      "additionalProperties": false
+    },
+    "abilities12": {
+      "type": "object",
+      "properties": {
+        "recall": {"type":"boolean"},
+        "gesture_ids": {"type":"array","items":{"type":"integer","minimum":0,"maximum":999},"minItems":0,"maxItems":64,"uniqueItems":true},
+        "cancel": {"type":"boolean"},
+        "focus": {"type":"boolean"},
+        "position": {"type":"boolean"},
+        "cast": {"type":"boolean"},
+        "set_rule": {"type":"boolean"}
+      },
+      "required": ["recall","gesture_ids","cancel","focus","position","cast","set_rule"],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "seq": {"type":"integer","minimum":1,"maximum":9007199254740991},
+        "sample_ms": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "kind": {
+          "enum": [
+            "player_low_hp",
+            "hit",
+            "death",
+            "summoned",
+            "gone",
+            "player_order",
+            "control_changed",
+            "result_changed",
+            "lock_changed",
+            "contacts_changed"
+          ]
+        },
+        "subject": {"oneOf":[{"$ref":"#/$defs/target"},{"type":"null"}]},
+        "request_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]}
+      },
+      "required": ["seq","sample_ms","kind","subject","request_id"],
+      "additionalProperties": false
+    },
+    "battlefield": {"oneOf":[{"$ref":"#/$defs/battlefield10"},{"$ref":"#/$defs/battlefield11"},{"$ref":"#/$defs/battlefield12"}]},
+    "battlefield10": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref":"#/$defs/context"},
+        "control": {"enum":["ready","player","paused","loading","inactive"]},
+        "perception": {"$ref":"#/$defs/perception"},
+        "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "player": {"oneOf":[{"$ref":"#/$defs/player10"},{"type":"null"}]},
+        "party": {"type":"array","items":{"$ref":"#/$defs/actor10"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "abilities": {"$ref":"#/$defs/abilities10"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "contacts": {"type":"array","items":{"$ref":"#/$defs/enemy10"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["context","control","perception","grants","player","party","abilities","cursor","contacts"],
+      "additionalProperties": false
+    },
+    "battlefield11": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref":"#/$defs/context"},
+        "control": {"enum":["ready","player","paused","loading","inactive"]},
+        "perception": {"$ref":"#/$defs/perception"},
+        "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "player": {"oneOf":[{"$ref":"#/$defs/player11"},{"type":"null"}]},
+        "party": {"type":"array","items":{"$ref":"#/$defs/actor11"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "abilities": {"$ref":"#/$defs/abilities11"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "contacts": {"type":"array","items":{"$ref":"#/$defs/enemy11"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["context","control","perception","grants","player","party","abilities","cursor","contacts"],
+      "additionalProperties": false
+    },
+    "battlefield12": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref":"#/$defs/context"},
+        "control": {"enum":["ready","player","paused","loading","inactive"]},
+        "perception": {"$ref":"#/$defs/perception"},
+        "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "player": {"oneOf":[{"$ref":"#/$defs/player11"},{"type":"null"}]},
+        "party": {"type":"array","items":{"$ref":"#/$defs/actor12"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "abilities": {"$ref":"#/$defs/abilities12"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "contacts": {"type":"array","items":{"$ref":"#/$defs/enemy11"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["context","control","perception","grants","player","party","abilities","cursor","contacts"],
+      "additionalProperties": false
+    },
+    "frame": {"oneOf":[{"$ref":"#/$defs/frame10"},{"$ref":"#/$defs/frame11"},{"$ref":"#/$defs/frame12"}]},
+    "frame10": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref":"#/$defs/context"},
+        "control": {"enum":["ready","player","paused","loading","inactive"]},
+        "perception": {"$ref":"#/$defs/perception"},
+        "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "player": {"oneOf":[{"$ref":"#/$defs/player10"},{"type":"null"}]},
+        "party": {"type":"array","items":{"$ref":"#/$defs/actor10"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "abilities": {"$ref":"#/$defs/abilities10"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "candidates": {"type":"array","items":{"$ref":"#/$defs/candidate10"},"minItems":0,"maxItems":32,"uniqueItems":true},
+        "events": {"type":"array","items":{"$ref":"#/$defs/event"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["context","control","perception","grants","player","party","abilities","cursor","candidates","events"],
+      "additionalProperties": false
+    },
+    "frame11": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref":"#/$defs/context"},
+        "control": {"enum":["ready","player","paused","loading","inactive"]},
+        "perception": {"$ref":"#/$defs/perception"},
+        "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "player": {"oneOf":[{"$ref":"#/$defs/wirePlayer11"},{"type":"null"}]},
+        "party": {"type":"array","items":{"$ref":"#/$defs/wireActor11"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "abilities": {"$ref":"#/$defs/abilities11"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "candidates": {"type":"array","items":{"$ref":"#/$defs/candidate11"},"minItems":0,"maxItems":32,"uniqueItems":true},
+        "events": {"type":"array","items":{"$ref":"#/$defs/event"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["context","control","perception","grants","player","party","abilities","cursor","candidates","events"],
+      "additionalProperties": false
+    },
+    "frame12": {
+      "type": "object",
+      "properties": {
+        "context": {"$ref":"#/$defs/context"},
+        "control": {"enum":["ready","player","paused","loading","inactive"]},
+        "perception": {"$ref":"#/$defs/perception"},
+        "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "player": {"oneOf":[{"$ref":"#/$defs/wirePlayer11"},{"type":"null"}]},
+        "party": {"type":"array","items":{"$ref":"#/$defs/wireActor12"},"minItems":0,"maxItems":10,"uniqueItems":true},
+        "abilities": {"$ref":"#/$defs/abilities12"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "candidates": {"type":"array","items":{"$ref":"#/$defs/candidate11"},"minItems":0,"maxItems":32,"uniqueItems":true},
+        "events": {"type":"array","items":{"$ref":"#/$defs/event"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["context","control","perception","grants","player","party","abilities","cursor","candidates","events"],
+      "additionalProperties": false
+    },
+    "eventPage": {
+      "type": "object",
+      "properties": {
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "world_id": {"$ref":"#/$defs/id"},
+        "cursor": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "gap": {"type":"boolean"},
+        "events": {"type":"array","items":{"$ref":"#/$defs/event"},"minItems":0,"maxItems":32,"uniqueItems":true}
+      },
+      "required": ["session_id","world_id","cursor","gap","events"],
+      "additionalProperties": false
+    },
+    "outcome": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"target":{"$ref":"#/$defs/target"},"state":{"const":"accepted"},"code":{"enum":["queued"]}},
+          "required": ["target","state","code"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {"$ref":"#/$defs/target"},
+            "state": {"const":"running"},
+            "code": {
+              "enum": [
+                "moving",
+                "animation_started",
+                "targeting",
+                "tracking",
+                "holding",
+                "following",
+                "preparing",
+                "casting",
+                "armed",
+                "returning",
+                "waiting_fp",
+                "cooldown",
+                "healed",
+                "ending"
+              ]
+            }
+          },
+          "required": ["target","state","code"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {"$ref":"#/$defs/target"},
+            "state": {"const":"completed"},
+            "code": {"enum":["arrived","animation_finished","cancelled","target_down","effect_observed","effect_unknown"]}
+          },
+          "required": ["target","state","code"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {"$ref":"#/$defs/target"},
+            "state": {"const":"preempted"},
+            "code": {"enum":["player_override","cancelled","control_lost","world_changed","actor_changed","superseded"]}
+          },
+          "required": ["target","state","code"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"target":{"$ref":"#/$defs/target"},"state":{"const":"expired"},"code":{"enum":["deadline"]}},
+          "required": ["target","state","code"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "target": {"$ref":"#/$defs/target"},
+            "state": {"const":"failed"},
+            "code": {
+              "enum": [
+                "actor_changed",
+                "dead",
+                "target_lost",
+                "no_contact",
+                "busy",
+                "unreachable",
+                "unsupported",
+                "interrupted",
+                "not_active",
+                "not_granted",
+                "unavailable",
+                "no_fp",
+                "no_catalyst",
+                "requirements",
+                "not_equipped",
+                "wrong_target",
+                "out_of_range"
+              ]
+            }
+          },
+          "required": ["target","state","code"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "receipt": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "revision": {"type":"integer","minimum":1,"maximum":9007199254740991},
+        "outcomes": {"type":"array","items":{"$ref":"#/$defs/outcome"},"minItems":1,"maxItems":10,"uniqueItems":true}
+      },
+      "required": ["request_id","revision","outcomes"],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "ok": {"const":false},
+        "code": {
+          "enum": [
+            "invalid",
+            "unsupported",
+            "unavailable",
+            "disconnected",
+            "session_changed",
+            "world_changed",
+            "stale",
+            "preempted",
+            "not_granted",
+            "not_found",
+            "id_conflict",
+            "queue_full",
+            "unknown_result"
+          ]
+        }
+      },
+      "required": ["ok","code"],
+      "additionalProperties": false
+    },
+    "empty": {"type":"object","properties":{},"required":[],"additionalProperties":false},
+    "get_battlefieldInput": {"$ref":"#/$defs/empty"},
+    "get_battlefieldCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"get_battlefield"},"arguments":{"$ref":"#/$defs/get_battlefieldInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "get_battlefieldOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"ok":{"const":true},"data":{"$ref":"#/$defs/battlefield"}},
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "get_actorInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"target":{"$ref":"#/$defs/target"}},
+          "required": ["target"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"request_id":{"$ref":"#/$defs/id"}},
+          "required": ["request_id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "get_actorCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"get_actor"},"arguments":{"$ref":"#/$defs/get_actorInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "get_actorOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {"const":true},
+            "data": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {"context":{"$ref":"#/$defs/context"},"actor":{"$ref":"#/$defs/actor"}},
+                  "required": ["context","actor"],
+                  "additionalProperties": false
+                },
+                {"$ref":"#/$defs/receipt"}
+              ]
+            }
+          },
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "get_abilitiesInput": {"$ref":"#/$defs/empty"},
+    "get_abilitiesCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"get_abilities"},"arguments":{"$ref":"#/$defs/get_abilitiesInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "get_abilitiesOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {"const":true},
+            "data": {
+              "type": "object",
+              "properties": {
+                "context": {"$ref":"#/$defs/context"},
+                "perception": {"$ref":"#/$defs/perception"},
+                "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
+                "abilities": {"$ref":"#/$defs/abilities"}
+              },
+              "required": ["context","perception","grants","abilities"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "wait_eventsInput": {
+      "type": "object",
+      "properties": {
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "world_id": {"$ref":"#/$defs/id"},
+        "after": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "timeout_ms": {"type":"integer","minimum":0,"maximum":30000}
+      },
+      "required": ["session_id","world_id","after","timeout_ms"],
+      "additionalProperties": false
+    },
+    "wait_eventsCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"wait_events"},"arguments":{"$ref":"#/$defs/wait_eventsInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "wait_eventsOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"ok":{"const":true},"data":{"$ref":"#/$defs/eventPage"}},
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "moveInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "mode": {"const":"recall"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","mode"],
+      "additionalProperties": false
+    },
+    "moveCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"move"},"arguments":{"$ref":"#/$defs/moveInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "moveOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"ok":{"const":true},"data":{"$ref":"#/$defs/receipt"}},
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "expression": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"name":{"enum":["point","beckon","cheer","point_down","happy"]},"hold_ms":{"const":0}},
+          "required": ["name","hold_ms"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"name":{"enum":["rest","calm"]},"hold_ms":{"oneOf":[{"const":0},{"type":"integer","minimum":500,"maximum":10000}]}},
+          "required": ["name","hold_ms"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "gestureInput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {"$ref":"#/$defs/id"},
+            "context": {"$ref":"#/$defs/context"},
+            "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+            "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+            "gesture_id": {"type":"integer","minimum":0,"maximum":999}
+          },
+          "required": ["request_id","context","targets","ttl_ms","gesture_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "request_id": {"$ref":"#/$defs/id"},
+            "context": {"$ref":"#/$defs/context"},
+            "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+            "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+            "expression": {"$ref":"#/$defs/expression"}
+          },
+          "required": ["request_id","context","targets","ttl_ms","expression"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "gestureCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"gesture"},"arguments":{"$ref":"#/$defs/gestureInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "gestureOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"ok":{"const":true},"data":{"$ref":"#/$defs/receipt"}},
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "cancelInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "cancel_id": {"$ref":"#/$defs/id"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","cancel_id"],
+      "additionalProperties": false
+    },
+    "cancelCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"cancel"},"arguments":{"$ref":"#/$defs/cancelInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "cancelOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"ok":{"const":true},"data":{"$ref":"#/$defs/receipt"}},
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "weight": {"type":"integer","minimum":0,"maximum":100},
+    "positiveWeight": {"type":"integer","minimum":1,"maximum":100},
+    "chase": {"type":"integer","minimum":3,"maximum":35},
+    "weightPolicy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const":"weights"},
+            "enemy_id": {"type":"null"},
+            "protect": {"$ref":"#/$defs/positiveWeight"},
+            "assist": {"$ref":"#/$defs/weight"},
+            "finish": {"$ref":"#/$defs/weight"},
+            "spread": {"$ref":"#/$defs/weight"},
+            "hold_ms": {"type":"integer","minimum":0,"maximum":5000},
+            "chase_m": {"$ref":"#/$defs/chase"}
+          },
+          "required": ["mode","enemy_id","protect","assist","finish","spread","hold_ms","chase_m"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const":"weights"},
+            "enemy_id": {"type":"null"},
+            "protect": {"const":0},
+            "assist": {"$ref":"#/$defs/positiveWeight"},
+            "finish": {"$ref":"#/$defs/weight"},
+            "spread": {"$ref":"#/$defs/weight"},
+            "hold_ms": {"type":"integer","minimum":0,"maximum":5000},
+            "chase_m": {"$ref":"#/$defs/chase"}
+          },
+          "required": ["mode","enemy_id","protect","assist","finish","spread","hold_ms","chase_m"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const":"weights"},
+            "enemy_id": {"type":"null"},
+            "protect": {"const":0},
+            "assist": {"const":0},
+            "finish": {"$ref":"#/$defs/positiveWeight"},
+            "spread": {"$ref":"#/$defs/weight"},
+            "hold_ms": {"type":"integer","minimum":0,"maximum":5000},
+            "chase_m": {"$ref":"#/$defs/chase"}
+          },
+          "required": ["mode","enemy_id","protect","assist","finish","spread","hold_ms","chase_m"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"const":"weights"},
+            "enemy_id": {"type":"null"},
+            "protect": {"const":0},
+            "assist": {"const":0},
+            "finish": {"const":0},
+            "spread": {"$ref":"#/$defs/positiveWeight"},
+            "hold_ms": {"type":"integer","minimum":0,"maximum":5000},
+            "chase_m": {"$ref":"#/$defs/chase"}
+          },
+          "required": ["mode","enemy_id","protect","assist","finish","spread","hold_ms","chase_m"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "policy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"enum":["force","prefer"]},
+            "enemy_id": {"$ref":"#/$defs/enemyId"},
+            "protect": {"$ref":"#/$defs/weight"},
+            "assist": {"$ref":"#/$defs/weight"},
+            "finish": {"$ref":"#/$defs/weight"},
+            "spread": {"$ref":"#/$defs/weight"},
+            "hold_ms": {"type":"integer","minimum":0,"maximum":5000},
+            "chase_m": {"$ref":"#/$defs/chase"}
+          },
+          "required": ["mode","enemy_id","protect","assist","finish","spread","hold_ms","chase_m"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/weightPolicy"}
+      ]
+    },
+    "wirePolicy": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "mode": {"enum":["force","prefer"]},
+            "enemy_id": {"$ref":"#/$defs/id"},
+            "protect": {"$ref":"#/$defs/weight"},
+            "assist": {"$ref":"#/$defs/weight"},
+            "finish": {"$ref":"#/$defs/weight"},
+            "spread": {"$ref":"#/$defs/weight"},
+            "hold_ms": {"type":"integer","minimum":0,"maximum":5000},
+            "chase_m": {"$ref":"#/$defs/chase"}
+          },
+          "required": ["mode","enemy_id","protect","assist","finish","spread","hold_ms","chase_m"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/weightPolicy"}
+      ]
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "mode": {"enum":["once","hold","follow"]},
+        "forward_m": {"type":"integer","minimum":-10,"maximum":10},
+        "right_m": {"type":"integer","minimum":-10,"maximum":10},
+        "near_m": {"type":"integer","minimum":1,"maximum":6},
+        "far_m": {"type":"integer","minimum":2,"maximum":12},
+        "chase_m": {"$ref":"#/$defs/chase"}
+      },
+      "required": ["mode","forward_m","right_m","near_m","far_m","chase_m"],
+      "additionalProperties": false
+    },
+    "focusInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "policy": {"$ref":"#/$defs/policy"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","policy"],
+      "additionalProperties": false
+    },
+    "focusCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"focus"},"arguments":{"$ref":"#/$defs/focusInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "focusOutput": {"$ref":"#/$defs/moveOutput"},
+    "positionInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "plan": {"$ref":"#/$defs/plan"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","plan"],
+      "additionalProperties": false
+    },
+    "positionCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"position"},"arguments":{"$ref":"#/$defs/positionInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "positionOutput": {"$ref":"#/$defs/moveOutput"},
+    "wireFocusInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "policy": {"$ref":"#/$defs/wirePolicy"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","policy"],
+      "additionalProperties": false
+    },
+    "wireFocusCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"focus"},"arguments":{"$ref":"#/$defs/wireFocusInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "spell": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"enum":["player","self"]},"enemy_id":{"type":"null"}},
+          "required": ["spell_id","aim","enemy_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"const":"enemy"},"enemy_id":{"$ref":"#/$defs/enemyId"}},
+          "required": ["spell_id","aim","enemy_id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "wireSpell": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"enum":["player","self"]},"enemy_id":{"type":"null"}},
+          "required": ["spell_id","aim","enemy_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"const":"enemy"},"enemy_id":{"$ref":"#/$defs/id"}},
+          "required": ["spell_id","aim","enemy_id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "rule": {
+      "type": "object",
+      "properties": {
+        "hp_pct": {"type":"integer","minimum":10,"maximum":90},
+        "spell_id": {"$ref":"#/$defs/spellId"},
+        "cooldown_ms": {"type":"integer","minimum":1000,"maximum":30000}
+      },
+      "required": ["hp_pct","spell_id","cooldown_ms"],
+      "additionalProperties": false
+    },
+    "castInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "spell": {"$ref":"#/$defs/spell"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","spell"],
+      "additionalProperties": false
+    },
+    "castCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"cast"},"arguments":{"$ref":"#/$defs/castInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "castOutput": {"$ref":"#/$defs/moveOutput"},
+    "wireCastInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":100,"maximum":15000},
+        "spell": {"$ref":"#/$defs/wireSpell"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","spell"],
+      "additionalProperties": false
+    },
+    "wireCastCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"cast"},"arguments":{"$ref":"#/$defs/wireCastInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "set_ruleInput": {
+      "type": "object",
+      "properties": {
+        "request_id": {"$ref":"#/$defs/id"},
+        "context": {"$ref":"#/$defs/context"},
+        "targets": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":1,"maxItems":10,"uniqueItems":true},
+        "ttl_ms": {"type":"integer","minimum":1000,"maximum":120000},
+        "rule": {"$ref":"#/$defs/rule"}
+      },
+      "required": ["request_id","context","targets","ttl_ms","rule"],
+      "additionalProperties": false
+    },
+    "set_ruleCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"set_rule"},"arguments":{"$ref":"#/$defs/set_ruleInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "set_ruleOutput": {"$ref":"#/$defs/moveOutput"},
+    "historyEntry": {
+      "type": "object",
+      "properties": {
+        "sample_ms": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "slot": {"type":"integer","minimum":0,"maximum":10},
+        "kind": {
+          "enum": [
+            "player_low_hp",
+            "hit",
+            "death",
+            "summoned",
+            "gone",
+            "player_order",
+            "control_changed",
+            "result_changed",
+            "lock_changed",
+            "contacts_changed",
+            "move",
+            "gesture",
+            "cancel",
+            "focus",
+            "position",
+            "cast",
+            "set_rule"
+          ]
+        },
+        "code": {
+          "enum": [
+            "player_low_hp",
+            "hit",
+            "death",
+            "summoned",
+            "gone",
+            "player_order",
+            "control_changed",
+            "result_changed",
+            "lock_changed",
+            "contacts_changed",
+            "queued",
+            "moving",
+            "animation_started",
+            "targeting",
+            "tracking",
+            "holding",
+            "following",
+            "preparing",
+            "casting",
+            "armed",
+            "returning",
+            "waiting_fp",
+            "cooldown",
+            "healed",
+            "ending",
+            "arrived",
+            "animation_finished",
+            "cancelled",
+            "target_down",
+            "effect_observed",
+            "effect_unknown",
+            "player_override",
+            "control_lost",
+            "world_changed",
+            "actor_changed",
+            "superseded",
+            "deadline",
+            "dead",
+            "target_lost",
+            "no_contact",
+            "busy",
+            "unreachable",
+            "unsupported",
+            "interrupted",
+            "not_active",
+            "not_granted",
+            "unavailable",
+            "no_fp",
+            "no_catalyst",
+            "requirements",
+            "not_equipped",
+            "wrong_target",
+            "out_of_range"
+          ]
+        },
+        "request_id": {"oneOf":[{"$ref":"#/$defs/id"},{"type":"null"}]}
+      },
+      "required": ["sample_ms","slot","kind","code","request_id"],
+      "additionalProperties": false
+    },
+    "get_historyInput": {"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":64}},"required":["limit"],"additionalProperties":false},
+    "get_historyCall": {
+      "type": "object",
+      "properties": {"tool":{"const":"get_history"},"arguments":{"$ref":"#/$defs/get_historyInput"}},
+      "required": ["tool","arguments"],
+      "additionalProperties": false
+    },
+    "get_historyOutput": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "ok": {"const":true},
+            "data": {
+              "type": "object",
+              "properties": {"entries":{"type":"array","items":{"$ref":"#/$defs/historyEntry"},"minItems":0,"maxItems":64}},
+              "required": ["entries"],
+              "additionalProperties": false
+            }
+          },
+          "required": ["ok","data"],
+          "additionalProperties": false
+        },
+        {"$ref":"#/$defs/error"}
+      ]
+    },
+    "toolCall": {
+      "oneOf": [
+        {"$ref":"#/$defs/get_battlefieldCall"},
+        {"$ref":"#/$defs/get_actorCall"},
+        {"$ref":"#/$defs/get_abilitiesCall"},
+        {"$ref":"#/$defs/wait_eventsCall"},
+        {"$ref":"#/$defs/moveCall"},
+        {"$ref":"#/$defs/gestureCall"},
+        {"$ref":"#/$defs/cancelCall"},
+        {"$ref":"#/$defs/focusCall"},
+        {"$ref":"#/$defs/positionCall"},
+        {"$ref":"#/$defs/castCall"},
+        {"$ref":"#/$defs/set_ruleCall"},
+        {"$ref":"#/$defs/get_historyCall"}
+      ]
+    },
+    "action": {
+      "oneOf": [
+        {"$ref":"#/$defs/moveCall"},
+        {"$ref":"#/$defs/gestureCall"},
+        {"$ref":"#/$defs/cancelCall"},
+        {"$ref":"#/$defs/focusCall"},
+        {"$ref":"#/$defs/positionCall"},
+        {"$ref":"#/$defs/castCall"},
+        {"$ref":"#/$defs/set_ruleCall"}
+      ]
+    },
+    "wireAction": {
+      "oneOf": [
+        {"$ref":"#/$defs/moveCall"},
+        {"$ref":"#/$defs/gestureCall"},
+        {"$ref":"#/$defs/cancelCall"},
+        {"$ref":"#/$defs/wireFocusCall"},
+        {"$ref":"#/$defs/positionCall"},
+        {"$ref":"#/$defs/wireCastCall"},
+        {"$ref":"#/$defs/set_ruleCall"}
+      ]
+    },
+    "helloMessage": {
+      "type": "object",
+      "properties": {"v":{"const":2},"type":{"const":"hello"},"contract":{"enum":["1.0","1.1","1.2"]},"session_id":{"$ref":"#/$defs/sessionId"}},
+      "required": ["v","type","contract","session_id"],
+      "additionalProperties": false
+    },
+    "readyMessage": {
+      "type": "object",
+      "properties": {
+        "v": {"const":2},
+        "type": {"const":"ready"},
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "proof": {"$ref":"#/$defs/proof"}
+      },
+      "required": ["v","type","session_id","proof"],
+      "additionalProperties": false
+    },
+    "snapshotMessage": {
+      "type": "object",
+      "properties": {"v":{"const":2},"type":{"const":"snapshot"},"frame":{"$ref":"#/$defs/frame"}},
+      "required": ["v","type","frame"],
+      "additionalProperties": false
+    },
+    "resultMessage": {
+      "type": "object",
+      "properties": {
+        "v": {"const":2},
+        "type": {"const":"result"},
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "receipt": {"$ref":"#/$defs/receipt"}
+      },
+      "required": ["v","type","session_id","receipt"],
+      "additionalProperties": false
+    },
+    "rejectedMessage": {
+      "type": "object",
+      "properties": {
+        "v": {"const":2},
+        "type": {"const":"rejected"},
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "request_id": {"$ref":"#/$defs/id"},
+        "error": {"$ref":"#/$defs/error"}
+      },
+      "required": ["v","type","session_id","request_id","error"],
+      "additionalProperties": false
+    },
+    "fromGame": {
+      "oneOf": [
+        {"$ref":"#/$defs/helloMessage"},
+        {"$ref":"#/$defs/readyMessage"},
+        {"$ref":"#/$defs/snapshotMessage"},
+        {"$ref":"#/$defs/resultMessage"},
+        {"$ref":"#/$defs/rejectedMessage"}
+      ]
+    },
+    "welcomeMessage": {
+      "type": "object",
+      "properties": {
+        "v": {"const":2},
+        "type": {"const":"welcome"},
+        "contract": {"enum":["1.0","1.1","1.2"]},
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "nonce": {"$ref":"#/$defs/sessionId"},
+        "proof": {"$ref":"#/$defs/proof"}
+      },
+      "required": ["v","type","contract","session_id","nonce","proof"],
+      "additionalProperties": false
+    },
+    "leaseMessage": {
+      "type": "object",
+      "properties": {
+        "v": {"const":2},
+        "type": {"const":"lease"},
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "controller_id": {"$ref":"#/$defs/id"},
+        "active": {"type":"boolean"}
+      },
+      "required": ["v","type","session_id","controller_id","active"],
+      "additionalProperties": false
+    },
+    "commandMessage": {
+      "type": "object",
+      "properties": {"v":{"const":2},"type":{"const":"command"},"call":{"$ref":"#/$defs/wireAction"}},
+      "required": ["v","type","call"],
+      "additionalProperties": false
+    },
+    "queryMessage": {
+      "type": "object",
+      "properties": {
+        "v": {"const":2},
+        "type": {"const":"query"},
+        "session_id": {"$ref":"#/$defs/sessionId"},
+        "request_id": {"$ref":"#/$defs/id"}
+      },
+      "required": ["v","type","session_id","request_id"],
+      "additionalProperties": false
+    },
+    "fromBridge": {
+      "oneOf": [
+        {"$ref":"#/$defs/welcomeMessage"},
+        {"$ref":"#/$defs/leaseMessage"},
+        {"$ref":"#/$defs/commandMessage"},
+        {"$ref":"#/$defs/queryMessage"}
+      ]
+    }
+  }
+}

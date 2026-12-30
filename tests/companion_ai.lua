@@ -3,9 +3,11 @@ TARGET_SELF, TARGET_HOSTPLAYER, TARGET_ENE_0, TARGET_NONE = -1, 82, 0, -2
 ARM_R, ARM_L, WEP_Primary, WEP_Tertiary = 1, 0, 0, 2
 AI_DIR_TYPE_CENTER, AI_SPA_DIR_TYPE_TargetF, POINT_AI_FIXED_POS = 0, 1, 2
 GOAL_COMMON_Wait, GOAL_COMMON_AttackTunableSpin, GOAL_COMMON_ApproachTarget = 1, 2, 3
-GOAL_COMMON_ToTargetWarp = 4
+GOAL_COMMON_ToTargetWarp, GOAL_COMMON_WaitWithAnime = 4, 5
 NPC_ATK_L1, NPC_ATK_R1, NPC_ATK_ArrowKeyLeft, NPC_ATK_Up_L1 = 4, 0, 16, 131
+NPC_ATK_Up = 18
 INTERUPT_ActivateSpecialEffect, INTERUPT_LoseSightTarget = 1, 2
+INTERUPT_Damaged, INTERUPT_FindEnemy = 3, 4
 dofile("ai/096720_logic.lua")
 
 local function helper(f, name)
@@ -53,6 +55,7 @@ end
 function ai:AddObserveSpecialEffectAttribute() end
 function ai:IsInterupt(id) return id == self.interrupt end
 function ai:GetSpecialEffectActivateInterruptId(id) return id == (self.signal or 15502) end
+function ai:HasSpecialEffectId(_, id) return self.effects and self.effects[id] or false end
 function ai:Replaning() self.replanned=true end
 function ai:ClearSubGoal() self.goal=nil end
 function common10000_Logic(actor) actor.goal="native" end
@@ -222,3 +225,248 @@ ai.slot=1
 assert(heal() and ai.selected == 6422 and ai.input == NPC_ATK_L1)
 assert(ai.target == TARGET_SELF and ai.flags[6754])
 print("Passed combat, sight loss, follow retry, navigation, prayer, equipment and cast checks")
+
+-- Two real Lua instances share exactly the same event flag table. The DLL
+-- signals only the selected handle. A bystander receives its normal wakes.
+local flags = {}
+local function companion()
+    local actor = setmetatable({
+        flags=flags, numbers={}, effects={}, hostDistance=6, hostHeight=0,
+        idle=true, interrupt=INTERUPT_ActivateSpecialEffect,
+    }, {__index=ai})
+    erEcho96720_Logic(actor)
+    assert(actor.goal == "native")
+    return actor
+end
+local function send(actor, id)
+    actor.signal, actor.replanned = id, false
+    actor.effects[id] = true
+    local result = erEcho96720_Interupt(actor, actor)
+    assert(result == actor.replanned)
+    if result then erEcho96720_Logic(actor) end
+    actor.effects[id] = nil
+    return result
+end
+local one, two = companion(), companion()
+two.effects[14723] = true
+assert(send(two, 13720))
+assert(two.goal == GOAL_COMMON_ApproachTarget and two.input == TARGET_HOSTPLAYER)
+assert(two.target == 2 and two.numbers.EchoAgent == 1 and next(flags) == nil)
+assert(not send(one, 15502) and one.goal == "native" and not one.numbers.EchoAgent)
+assert(not send(two, 15502) and not send(two, 13720)) -- no navigation resets
+erEcho96720_Logic(two)
+assert(two.goal == GOAL_COMMON_ApproachTarget and two.input == TARGET_HOSTPLAYER)
+two.effects[14723] = nil
+assert(send(two, 13723) and two.goal == "native" and two.numbers.EchoAgent == 0)
+assert(not send(two, 13720) and two.goal == "native") -- stale activation
+assert(not send(one, 15502) and one.goal == "native")
+
+-- Even simultaneous one-shots are independent of the player's shared bits.
+flags[6740], flags[6742], flags[6744] = true, true, true -- ordinary sync bitmap
+one.effects[14723], two.effects[14723] = true, true
+assert(send(two, 13721) and two.goal == GOAL_COMMON_WaitWithAnime and two.input == 1022)
+assert(one.goal == "native" and send(one, 13722) and one.input == 1060)
+assert(not send(two, 13723)) -- late stop from the previous request
+erEcho96720_Logic(two)
+assert(two.goal == GOAL_COMMON_Wait) -- no second start
+two.effects[14723] = nil
+two.interrupt = INTERUPT_Damaged
+assert(send(two, 15502) and two.goal == "native")
+two.interrupt = INTERUPT_ActivateSpecialEffect
+assert(one.input == 1060 and one.numbers.EchoAgent == -1)
+one.effects[14723] = nil
+assert(send(one, 13723) and one.goal == "native")
+two.idle, two.effects[14723] = false, true
+assert(not send(two, 13722) and two.goal == "native") -- fighting
+two.idle, flags[6751] = true, true
+assert(not send(two, 13721) and not send(two, 13720)) -- menu
+flags[6751] = false
+two.numbers.EchoOrder = 2 -- group order ended before this actor replanned
+assert(send(two, 13720))
+assert(two.numbers.EchoOrder == 0)
+flags[6751] = true -- opening the gesture picker must preserve a live order
+assert(not send(two, 15502))
+erEcho96720_Logic(two)
+assert(two.numbers.EchoAgent == 1 and two.goal == GOAL_COMMON_ApproachTarget)
+flags[6734] = true -- player Beckon takes over before the stop arrives
+assert(send(two, 15502) and two.numbers.EchoAgent == 0 and two.numbers.EchoOrder == 2)
+assert(send(one, 15502) and one.numbers.EchoOrder == 2)
+two.effects[14723] = nil
+assert(not send(two, 13723) and two.numbers.EchoOrder == 2)
+flags[6734], flags[6751] = false, false
+assert(send(one, 15502) and send(two, 15502))
+assert(one.goal == "native" and two.goal == "native")
+-- The original mirror protocol still works on a non-agent actor.
+flags[6742], flags[6741], flags[6743] = false, true, true
+one.effects[14010] = true
+assert(send(one, 15515) and one.goal == GOAL_COMMON_WaitWithAnime and one.input == 1026)
+assert(two.goal == "native")
+print("Passed per-actor recall, cancellation, gesture, damage and player override checks")
+
+do
+    local pointing, beckoning, witness = companion(), companion(), companion()
+    pointing.effects[14723], beckoning.effects[14723] = true, true
+    assert(send(pointing, 14610) and pointing.goal == GOAL_COMMON_WaitWithAnime and pointing.input == 1020)
+    assert(send(beckoning, 14611) and beckoning.goal == GOAL_COMMON_WaitWithAnime and beckoning.input == 1023)
+    assert(not flags[6733] and not flags[6734] and not flags[6806] and not flags[6735])
+    assert(not send(witness, 15502) and witness.goal == "native")
+    assert(not send(pointing, 14613) and pointing.input == 1020) -- stale rise
+    erEcho96720_Logic(beckoning)
+    assert(beckoning.goal == GOAL_COMMON_Wait)
+
+    local resting = companion()
+    resting.effects[14723] = true
+    assert(send(resting, 14612) and resting.input == 1092)
+    erEcho96720_Logic(resting)
+    assert(resting.goal == GOAL_COMMON_Wait and not send(resting, 15502))
+    assert(send(resting, 14613) and resting.input == NPC_ATK_Up)
+    erEcho96720_Logic(resting)
+    assert(resting.goal == GOAL_COMMON_Wait and resting.numbers.EchoAgent == -92)
+    resting.effects[14723] = nil
+    assert(send(resting, 13723) and resting.goal == "native")
+    assert(send(resting, 14613) and resting.input == NPC_ATK_Up) -- cancelled during intro
+    erEcho96720_Logic(resting)
+    assert(resting.goal == "native" and not send(resting, 14612))
+
+    -- Do not replay a pending celebration after the menu has closed.
+    resting.effects[14723], resting.effects[13722], resting.signal = true, true, 13722
+    assert(erEcho96720_Interupt(resting, resting))
+    flags[6751] = true
+    erEcho96720_Logic(resting)
+    assert(resting.goal == "native" and resting.numbers.EchoAgent == 0)
+    resting.effects[13722], flags[6751] = nil, false
+    erEcho96720_Logic(resting)
+    assert(resting.goal == "native")
+    assert(send(resting, 14612))
+    resting.idle = false
+    assert(send(resting, 15502) and resting.numbers.EchoAgent == 0)
+    resting.idle = true
+    erEcho96720_Logic(resting)
+    assert(resting.goal == "native")
+    assert(send(resting, 14612))
+    resting.effects[14723], resting.interrupt = nil, INTERUPT_Damaged
+    assert(send(resting, 15502) and resting.goal == "native")
+    resting.interrupt = INTERUPT_ActivateSpecialEffect
+    assert(not send(resting, 14612))
+
+    -- A real player order still wins, even before the local stop arrives.
+    flags[6734] = true
+    assert(send(pointing, 15502) and pointing.numbers.EchoOrder == 2)
+    assert(send(beckoning, 15502) and beckoning.numbers.EchoOrder == 2)
+    assert(send(witness, 15502) and witness.numbers.EchoOrder == 2)
+    flags[6734] = false
+    print("Passed actor-only Point/Beckon, Rest, stand-up, cancellation and interruption checks")
+end
+
+-- Move and wait packets are local to the recipient. A second actor can
+-- receive different bits in the same frame, without any shared flag writes.
+local left, right = companion(), companion()
+local function packet(actor, payload, corrupt)
+    local bits = payload + (1 + payload % 7) * 262144
+    if corrupt then bits = bits + 1 end
+    for bit = 0, 20 do
+        local id = bit < 11 and 13753 + bit or 13810 + bit - 11
+        actor.effects[id] = math.floor(bits / (2 ^ bit)) % 2 == 1
+    end
+end
+local function point(self, target, angle, distance, ref)
+    assert(target == TARGET_SELF and ref == AI_SPA_DIR_TYPE_TargetF)
+    self.angle, self.reach = angle, distance
+    self.sets = (self.sets or 0) + 1
+end
+left.SetAIFixedMoveTargetSpecifyAngle, right.SetAIFixedMoveTargetSpecifyAngle = point, point
+left.path, right.path = true, true
+left.effects[14723], right.effects[14723] = true, true
+packet(left, 270 + 20 * 512)
+packet(right, 90 + 15 * 512)
+assert(send(right, 13752) and send(left, 13752))
+assert(left.angle == -90 and left.reach == 4 and right.angle == 90 and right.reach == 3)
+assert(left.goal == GOAL_COMMON_ApproachTarget and left.input == POINT_AI_FIXED_POS)
+assert(not send(right, 15502) and not send(left, 15502))
+erEcho96720_Logic(left)
+assert(left.sets == 1 and right.sets == 1) -- no drifting point on replan
+packet(right, 0)
+assert(send(right, 13752) and right.goal == GOAL_COMMON_Wait)
+assert(not send(right, 13752) and right.numbers.EchoAgent == 3)
+packet(right, 10 * 512, true)
+assert(not send(right, 13752) and right.sets == 1)
+left.path = false
+packet(left, 38 * 512)
+assert(send(left, 13752) and left.goal == GOAL_COMMON_Wait)
+assert(left.sets == 2 and left.angle == 0) -- no path, no fallback warp
+left.idle, left.visible, left.hostDistance = false, true, 26
+packet(left, 131072)
+assert(send(left, 13752) and left.goal == "native")
+assert(not send(left, 13752)) -- no combat replan on a renewed leash
+packet(left, 0)
+assert(send(left, 13752) and left.goal == GOAL_COMMON_Wait)
+right.effects[14723] = nil
+assert(send(right, 13723) and right.goal == "native")
+assert(not send(right, 13752) and right.goal == "native")
+flags[6734] = true
+assert(send(left, 15502) and left.numbers.EchoAgent == 0 and left.numbers.EchoOrder == 2)
+flags[6734] = false
+print("Passed independent formation points, path refusal, combat leash, revocation and takeover checks")
+
+local focused, other = companion(), companion()
+focused.idle, focused.path, focused.visible = false, true, false
+focused.hostDistance, focused.enemyDistance = 25, 17
+assert(send(focused, 13710) and focused.goal == GOAL_COMMON_ApproachTarget and focused.input == TARGET_ENE_0)
+assert(focused.numbers.EchoFocus == 1 and not other.numbers.EchoFocus)
+assert(not send(focused, 13710) and not send(focused, 15502))
+assert(focused.goal == GOAL_COMMON_ApproachTarget and focused.input == TARGET_ENE_0)
+assert(not send(other, 13711) and other.goal == "native")
+-- Losing the native target to an unrelated enemy should not redirect a chase.
+focused.SetAIFixedMoveTargetSpecifyAngle = point
+packet(focused, 30 + 60 * 512)
+assert(send(focused, 13710) and focused.input == POINT_AI_FIXED_POS)
+assert(focused.reach == 12 and focused.angle == 30)
+erEcho96720_Logic(focused)
+assert(focused.sets == 1)
+packet(focused, 0)
+assert(send(focused, 13710) and focused.input == TARGET_ENE_0)
+assert(send(focused, 13711) and focused.numbers.EchoFocus == 0 and focused.input == TARGET_HOSTPLAYER)
+focused.hostDistance, focused.idle = 3, true
+assert(send(focused, 13710) and focused.goal == GOAL_COMMON_Wait)
+focused.timer = 0
+erEcho96720_Logic(focused)
+assert(focused.goal == "native")
+assert(send(focused, 13710))
+flags[6734] = true
+assert(send(focused, 15502) and focused.numbers.EchoFocus == 0 and focused.numbers.EchoOrder == 2)
+flags[6734] = false
+print("Passed focus renewal, independent release, timeout and player precedence checks")
+
+local healer, other = companion(), companion()
+healer.effects[14723], healer.slot, healer.spell = true, 0, 6422
+packet(healer, 6422 * 16 + 1, true)
+assert(not send(healer, 13712))
+packet(healer, 0)
+assert(send(healer, 13712) and healer.input == TARGET_HOSTPLAYER and healer.target == 1.8)
+packet(healer, 6422 * 16 + 1)
+assert(send(healer, 13712) and healer.input == NPC_ATK_ArrowKeyLeft and not flags[6810])
+healer.slot = 1
+assert(send(healer, 13712) and healer.input == NPC_ATK_L1 and flags[6810])
+assert(healer.selected == 6422 and healer.target == TARGET_SELF and other.goal == "native")
+erEcho96720_Logic(healer)
+assert(healer.goal == GOAL_COMMON_Wait and not send(healer, 13712))
+healer.effects[14723] = nil
+assert(send(healer, 13723) and healer.numbers.EchoCasting == 0)
+other.effects[14723], other.effects[13713], other.effects[13717] = true, true, true
+other.slot, other.spell, other.idle, other.enemyHp = 1, 6010, false, 0
+packet(other, 6010 * 16 + 1)
+assert(send(other, 13712) and other.goal == GOAL_COMMON_Wait and not flags[6811])
+other.enemyHp = 300
+assert(send(other, 13712) and other.input == NPC_ATK_L1 and other.target == TARGET_ENE_0)
+assert(flags[6811] and flags[6810])
+flags[6734] = true
+assert(send(other, 15502) and other.numbers.EchoCasting == 0 and other.numbers.EchoOrder == 2)
+flags[6734], flags[6810] = false, false
+local replace = companion()
+replace.effects[14723] = true
+packet(replace, 0)
+assert(send(replace, 13712) and replace.numbers.EchoCasting == 1)
+packet(replace, 20 * 512)
+assert(send(replace, 13752) and replace.numbers.EchoCasting == 0)
+assert(replace.numbers.EchoAgent == 2)
+print("Passed rescue, equip, directed casting, single input and player override checks")

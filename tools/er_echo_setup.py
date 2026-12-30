@@ -121,6 +121,20 @@ MARKER = "er-echo"
 
 # ---------------------------------------------------------------- payload
 
+AGENT_FILES = (
+    "bridge/agent_cli.py", "bridge/agent_contract.py", "bridge/agent_local.py",
+    "bridge/agent_mcp.py", "bridge/agent_server.py", "bridge/agent_state.py",
+    "agent/__init__.py", "agent/__main__.py", "agent/host.py", "agent/role.py", "agent/stdio.py",
+    "agent/utility_role.py",
+    "agent/skills/er-echo-role/SKILL.md", "tools/agent_setup.py",
+    "docs/agent/v1.schema.json", "docs/agent/start.md",
+    "voice_contract.py", "echo_voice.py", "agent/voice_host.py",
+    "voice/__init__.py", "harness/__init__.py", "harness/_acp.py",
+    "harness/_launch.py", "docs/voice/start.md",
+)
+AGENT_PRIVATE_FILES = {"game.key", "endpoint.json"}
+
+
 def payload_dir() -> pathlib.Path:
     """返回随 exe 一起发布的 payload 目录（不依赖游戏目录）。"""
     cands: list[pathlib.Path] = []
@@ -771,6 +785,10 @@ INI_TEMPLATE = """; ============================================================
 [ipc]
 addr=127.0.0.1:7811
 token=change-me
+
+; 仅离线单人。先按 docs/agent/start.md 初始化本机 Bridge，重启游戏后生效。
+[agent]
+enabled=false
 
 [clone]
 ; 逗号分隔的队友档案。相对路径先从本 ini 所在目录查找，找不到时兼容游戏工作目录。
@@ -1499,22 +1517,39 @@ def _ipc_line(obj: dict) -> bytes:
     return raw + b"\n"
 
 
-def _ipc_read(conn, timeout: float) -> dict | None:
-    conn.settimeout(timeout)
-    buf = b""
+def _ipc_read(conn, timeout: float, buf: bytearray) -> dict | None:
+    """Read one v1 frame. Keep partial frames and any following ACK for this socket."""
+    deadline = time.monotonic() + timeout
     while b"\n" not in buf:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout()
+        conn.settimeout(remaining)
         chunk = conn.recv(65536)
         if not chunk:
             return None
-        buf += chunk
-        if len(buf) > 1 << 20:
+        buf.extend(chunk)
+        if len(buf) > 1 << 20 and b"\n" not in buf:
             return None
-    line = buf.split(b"\n", 1)[0]
+    end = buf.index(b"\n")
+    if end > 1 << 20:
+        return None
+    line = buf[:end]
+    del buf[:end + 1]
     try:
         msg = json.loads(line.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         return None
     return msg if isinstance(msg, dict) else None
+
+
+def _legacy_export_hint() -> str:
+    return tr(
+        "导表仅支持 v1。请先停止 Director、角色和 Agent Bridge。若已启用 Agent v2，"
+        "请退出游戏，在 DLL 目录运行 python -B -m tools.agent_setup disable 后重启游戏。",
+        "Table export requires v1. Stop Director, the role host and Agent Bridge. "
+        "If Agent v2 is enabled, quit the game, run python -B -m tools.agent_setup disable "
+        "in the DLL folder, then restart the game.")
 
 
 def ipc_command(cmd: str, args: dict | None = None, wait: float = 25.0,
@@ -1527,50 +1562,56 @@ def ipc_command(cmd: str, args: dict | None = None, wait: float = 25.0,
     `bridge/director.py` 占着这个端口。
     """
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    try:
-        sock.bind((host, port))
-    except OSError as exc:
-        raise SystemExit(tr(f"端口 {port} 被占用（是不是 bridge/director.py 在跑？）：{exc}",
-                        f"port {port} is busy (is bridge/director.py running?): {exc}"))
-    sock.listen(1)
-    sock.settimeout(wait)
-    log(tr(f"[..] 等游戏里的 DLL 连上来（{host}:{port}，最多 {wait:.0f} 秒）",
-               f"[..] waiting for the in-game DLL to connect ({host}:{port}, "
-               f"up to {wait:.0f}s)"))
-    try:
-        conn, _ = sock.accept()
-    except socket.timeout:
-        sock.close()
-        raise SystemExit(tr("游戏没有连上来：确认游戏正在运行、且 er_echo.dll 已加载",
-                        "the game did not connect: make sure it is running and er_echo.dll is loaded"))
-    finally:
+    # Windows releases an exclusive port when the listening socket closes,
+    # even while the accepted connection is still exporting a table.
+    with sock:
+        sock.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
         try:
-            sock.close()
-        except OSError:
-            pass
+            sock.bind((host, port))
+        except OSError as exc:
+            raise SystemExit(tr(f"无法监听端口 {port}。{exc}", f"Cannot listen on port {port}. {exc}")
+                             + "\n" + _legacy_export_hint()) from exc
+        sock.listen(1)
+        sock.settimeout(wait)
+        log(tr(f"[..] 等游戏里的 DLL 连上来（{host}:{port}，最多 {wait:.0f} 秒）",
+                   f"[..] waiting for the in-game DLL to connect ({host}:{port}, "
+                   f"up to {wait:.0f}s)"))
+        try:
+            conn, _ = sock.accept()
+        except socket.timeout:
+            raise SystemExit(tr(f"游戏未连接。请确认 er_echo.dll 已加载，旧 IPC 地址为 {host}:{port}。",
+                                f"No game connection. Check that er_echo.dll is loaded and legacy IPC uses {host}:{port}.")
+                             + "\n" + _legacy_export_hint())
 
-    with conn:
-        hello = _ipc_read(conn, 10.0) or {}
-        if hello.get("type") != "hello":
-            raise SystemExit(tr(f"DLL 握手失败：{hello!r}", f"DLL handshake failed: {hello!r}"))
-        log(tr(f"[ok] DLL 已连接：{hello.get('client')} v{hello.get('version')}",
-               f"[ok] DLL connected: {hello.get('client')} v{hello.get('version')}"))
-        conn.sendall(_ipc_line({"type": "welcome", "token": token,
-                                "pid": 0, "server": "er-echo-setup"}))
-        conn.sendall(_ipc_line({"type": "command", "cmd": cmd,
-                                "args": args or {}, "token": token}))
-        deadline = time.time() + wait
-        while time.time() < deadline:
+        with conn:
+            buf = bytearray()
             try:
-                msg = _ipc_read(conn, 5.0)
-            except (socket.timeout, OSError):
-                continue
-            if msg is None:
-                break
-            if msg.get("type") in ("ack", "error"):
-                return msg
-        raise SystemExit(tr(f"{cmd} 没有回执（超时）", f"{cmd}: no reply (timeout)"))
+                hello = _ipc_read(conn, min(wait, 10.0), buf) or {}
+            except OSError as exc:
+                raise SystemExit(_legacy_export_hint()) from exc
+            if (hello.get("type") != "hello" or type(hello.get("v")) is not int or hello["v"] != 1):
+                raise SystemExit(_legacy_export_hint())
+            if hello.get("token") != token:
+                raise SystemExit(tr("旧 IPC v1 令牌不匹配。请检查 er_echo.ini 中的 [ipc] token 设置。",
+                                    "Legacy IPC v1 token mismatch. Check the [ipc] token in er_echo.ini."))
+            log(tr(f"[ok] DLL 已连接：{hello.get('client')} v{hello.get('version')}",
+                   f"[ok] DLL connected: {hello.get('client')} v{hello.get('version')}"))
+            conn.sendall(_ipc_line({"type": "welcome", "token": token,
+                                    "pid": 0, "server": "er-echo-setup"}))
+            conn.sendall(_ipc_line({"type": "command", "cmd": cmd,
+                                    "args": args or {}, "token": token}))
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline:
+                try:
+                    msg = _ipc_read(conn, deadline - time.monotonic(), buf)
+                except OSError:
+                    break
+                if msg is None:
+                    break
+                if (type(msg.get("v")) is int and msg["v"] == 1
+                        and msg.get("cmd") == cmd and msg.get("type") in ("ack", "error")):
+                    return msg
+            raise SystemExit(tr(f"{cmd} 没有回执（超时）", f"{cmd}: no reply (timeout)"))
 
 
 def dump_tables(game_dir: pathlib.Path | None, log=print,
@@ -1584,23 +1625,28 @@ def dump_tables(game_dir: pathlib.Path | None, log=print,
     result: dict = {"files": [], "errors": []}
     for cmd, name in cmds:
         target = (game_dir / name) if game_dir else None
-        before = target.stat().st_mtime if target and target.is_file() else 0.0
+        before = target.stat().st_mtime_ns if target and target.is_file() else None
         log(f"[..] {cmd}")
         ack = ipc_command(cmd, log=log)
-        if ack.get("type") == "error" or ack.get("ok") is False:
-            msg = str(ack.get("error") or ack.get("message") or ack)
+        if ack.get("type") == "error" or ack.get("ok") is not True:
+            msg = str(ack.get("error") or ack.get("message") or ack.get("detail") or "invalid ACK")
             result["errors"].append(f"{cmd}: {msg}")
             log(tr(f"[!] {cmd} 失败：{msg}", f"[!] {cmd} failed: {msg}"))
             continue
         log(f"[ok] {cmd} -> {ack.get('result') or ack}")
         if target is None:
             continue
-        for _ in range(20):                      # DLL 是异步写盘，等它落盘
-            if target.is_file() and target.stat().st_mtime >= before:
+        # The current DLL completes its write before sending the ACK. Allow
+        # delayed filesystem visibility, but never accept a stale local table.
+        for _ in range(20):
+            current = target.stat() if target.is_file() else None
+            if current and current.st_mtime_ns != before and current.st_size:
                 break
             time.sleep(0.25)
-        if target.is_file():
-            size = target.stat().st_size
+        else:
+            current = None
+        if current:
+            size = current.st_size
             result["files"].append({"cmd": cmd, "path": str(target), "size": size})
             log(tr(f"[ok] {target} ({size} 字节)", f"[ok] {target} ({size} bytes)"))
         else:
@@ -2077,10 +2123,14 @@ def install(path: str, save_override: str | None = None, log=print,
             language: str = DEFAULT_MENU_LANGUAGE, managed: bool = False,
             archive: pathlib.Path | None = None) -> dict:
     payload = payload_dir()
+    if any(p.name.lower() in AGENT_PRIVATE_FILES for p in payload.rglob("*")):
+        raise SystemExit(tr("安装包中包含 Agent 私有凭据。请使用干净的 Setup 压缩包。",
+                            "Private Agent credentials in payload. Use a clean Setup ZIP."))
     for need in ("shared/er_echo.dll", "me2/config-er-echo.toml",
                  "me2/plugin/mod/script/096720_logic.luabnd.dcx",
                  "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx",
-                 "me3/mod/script/096720_logic.luabnd.dcx"):
+                 "me3/mod/script/096720_logic.luabnd.dcx",
+                 *(f"shared/{name}" for name in AGENT_FILES)):
         if not (payload / need).is_file():
             raise SystemExit(tr(f"payload 不完整，缺少 {payload / need}",
                         f"incomplete payload: missing {payload / need}"))
@@ -2237,6 +2287,8 @@ def selftest(out_path: str) -> int:
         info["payload"] = str(p)
         files = sorted(str(x.relative_to(p)).replace("\\", "/") for x in p.rglob("*") if x.is_file())
         info["payload_files"] = files
+        if any(name.rsplit("/", 1)[-1].lower() in AGENT_PRIVATE_FILES for name in files):
+            info["errors"].append("Private Agent credentials in payload")
         for edition in ("vanilla", "convergence"):
             for table in ("er_echo_equip.json", "er_echo_magic.json"):
                 if f"tables/{edition}/{table}" not in files:
@@ -2247,7 +2299,8 @@ def selftest(out_path: str) -> int:
                      "me2/config-er-echo.toml", "me2/plugin/launch-er-echo.bat",
                      "me2/plugin/mod/script/096720_logic.luabnd.dcx",
                      "me3/mod/script/096720_logic.luabnd.dcx",
-                     "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx"):
+                     "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx",
+                     *(f"shared/{name}" for name in AGENT_FILES)):
             if need not in files:
                 info["errors"].append(f"payload 缺少 {need}")
     except SystemExit as exc:

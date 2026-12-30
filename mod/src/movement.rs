@@ -32,6 +32,12 @@ pub(crate) fn menu_open() -> bool {
     MENU_OPEN.load(Ordering::Acquire)
 }
 
+// Opening the start menu is how the player selects a gesture. Only the
+// inventory actually freezes the party and interrupts an existing order.
+pub(crate) fn inventory_open() -> bool {
+    INVENTORY_OPEN.load(Ordering::Acquire)
+}
+
 fn item_menu_selected() -> bool {
     let Ok(menu) = (unsafe { CSMenuManImp::instance_mut() }) else {
         return false;

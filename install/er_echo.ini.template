@@ -7,6 +7,10 @@
 addr=127.0.0.1:7811
 token=change-me
 
+; 仅离线单人。先按 docs/agent/start.md 初始化本机 Bridge，重启游戏后生效。
+[agent]
+enabled=false
+
 [clone]
 ; 逗号分隔的队友档案。相对路径先从本 ini 所在目录查找，找不到时兼容游戏工作目录。
 ; Setup 管理的档案使用绝对路径。

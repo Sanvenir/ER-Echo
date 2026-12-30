@@ -11,7 +11,7 @@ use crate::{dist3, spirit, world_pos};
 mod recall_trace;
 use recall_trace::RecallTrace;
 #[path = "focus_target.rs"]
-mod focus_target;
+pub(crate) mod focus_target;
 use focus_target::Focus;
 
 // Paired with ai/096720_logic.lua. Shared mode, per-actor fixed point and stall tracking.
@@ -64,7 +64,7 @@ fn home_distance(living_count: usize) -> f32 {
     HOME + f32::from(extra_space(living_count))
 }
 
-fn arrived(distance: f32, height_delta: f32, living_count: usize) -> bool {
+pub(crate) fn arrived(distance: f32, height_delta: f32, living_count: usize) -> bool {
     // More floor space should not accept a companion on another storey.
     distance <= home_distance(living_count) && height_delta.abs() <= HOME
 }
@@ -186,7 +186,7 @@ pub(super) fn grounded(chr: &ChrIns) -> bool {
     }
 }
 
-fn stop_attack(chr: &mut ChrIns) {
+pub(super) fn stop_attack(chr: &mut ChrIns) {
     let Some(request) = (unsafe { chr.modules.as_ref().action_request.as_ptr().as_mut() }) else {
         return;
     };
@@ -293,6 +293,10 @@ pub fn issue(
 
 pub(super) fn active() -> bool {
     STATE.lock().unwrap_or_else(|e| e.into_inner()).order != Order::Idle
+}
+
+pub(crate) fn player_focus() -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).focus.is_some()
 }
 
 // Read after the command tick. Only offer a candidate on a fresh stall

@@ -8,6 +8,7 @@
       build\payload\
         shared\            装到插件目录的公共文件
           er_echo.dll
+          agent\  bridge\  harness\  voice\  docs\agent\  tools\agent_setup.py
           profiles\profile.example.json
           docs\*.md
           LICENSES\*
@@ -133,6 +134,7 @@ $toolExclude = @(
     '_probe_magic*.py', 'analyze_dump.py', 'profile.*.json', '_inspect_regulation.mjs',
     'package_release.ps1', 'package_nexus.ps1', 'package_payload.ps1', 'package_plugin.ps1', 'build_all.ps1', 'publish_github_release.ps1', 'verify_release.py',
     'from_save', 'from_save_account', 'mambo_obs', '__pycache__', '*.pyc', 'Setup',
+    'game.key', 'endpoint.json', '.env*', 'agent_setup.py',
     # 开发/自动化脚本：不随发布包分发（换 DLL、模拟按键、抓图、ESD 构建、打包脚本）。
     'auto_start.ps1', 'enter_game.ps1', 'focus_game.ps1', 'press_key.ps1', 'sit_grace.ps1',
     'shot.ps1', 'swap_dll_on_exit.ps1', 'watch_state.py', 'verify_after_restart.py',
@@ -141,7 +143,23 @@ $toolExclude = @(
 )
 Copy-Tree (Join-Path $repo 'tools') (Join-Path $shared 'tools') $toolExclude
 Copy-One (Join-Path $repo 'tools\profile.example.json') (Join-Path $shared 'tools')
-Copy-Tree (Join-Path $repo 'bridge') (Join-Path $shared 'bridge') @('__pycache__', '*.pyc')
+# 仅分发运行文件和无依赖的评分示例。私有目录、凭据、外部模型、回放和测试样例都不随包拷贝。
+foreach ($file in @(
+    'bridge\director.py', 'bridge\profile_reader.py', 'bridge\protocol.py',
+    'bridge\agent_cli.py', 'bridge\agent_contract.py', 'bridge\agent_local.py',
+    'bridge\agent_mcp.py', 'bridge\agent_server.py', 'bridge\agent_state.py',
+    'agent\__init__.py', 'agent\__main__.py', 'agent\host.py', 'agent\role.py', 'agent\stdio.py',
+    'agent\utility_role.py',
+    'agent\skills\er-echo-role\SKILL.md', 'tools\agent_setup.py',
+    'docs\agent\v1.schema.json', 'docs\agent\start.md',
+    'voice_contract.py', 'echo_voice.py', 'agent\voice_host.py',
+    'voice\__init__.py', 'harness\__init__.py', 'harness\_acp.py',
+    'harness\_launch.py', 'docs\voice\start.md'
+)) {
+    $parent = Split-Path -Parent $file
+    $dest = if ($parent) { Join-Path $shared $parent } else { $shared }
+    Copy-One (Join-Path $repo $file) $dest
+}
 
 # 内置档案（彩蛋 / 备用角色）：install\profiles\builtin_*.json -> payload\shared\profiles\
 # 安装器每次都用这份覆盖到 <plugin>\profiles\，并固定追加在 profiles= 名单末尾；
@@ -197,7 +215,10 @@ size at a Site of Grace. Resummon after changing weapons to refresh built-in ski
                                   导出自己的角色时不会被覆盖；重装会恢复成发布版
   er_echo_i18n.example.ini   菜单文案覆盖模板（复制成 er_echo_i18n.ini 再改）
   tools\                     doctor.ps1 自检、导出工具、IPC 客户端
-  bridge\                    可选 LLM 战斗导演（默认 mock 离线）
+  bridge\                    旧版 Director 或本机 Agent Bridge，二选一
+  agent\                     可选角色宿主与 Skill，默认关闭
+  docs\voice\start.md        Voice V0 持续文字指挥与外部角色，未启用麦克风
+  docs\agent\start.md        Agent 本机启停与回退说明（需 Python 3.11）
   docs\                      安装 / 插件 / Convergence / 使用说明
   LICENSES\ THIRD-PARTY-LICENSES.txt
 

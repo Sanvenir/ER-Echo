@@ -1,0 +1,32 @@
+{
+  "test_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "lines": [
+    {
+      "v": 2,
+      "type": "hello",
+      "contract": "1.2",
+      "session_id": "11111111111111111111111111111111"
+    },
+    {
+      "v": 2,
+      "type": "welcome",
+      "contract": "1.2",
+      "session_id": "11111111111111111111111111111111",
+      "nonce": "22222222222222222222222222222222",
+      "proof": "0dbe9a1680439b6799cf2ee1d2edb2793f702480bd3f20ca06bc620445b4981e"
+    },
+    {
+      "v": 2,
+      "type": "ready",
+      "session_id": "11111111111111111111111111111111",
+      "proof": "9c65853aba42adaace30d8c81c62ac5882f706be6b082babad660d05ef7e38fb"
+    },
+    {
+      "v": 2,
+      "type": "lease",
+      "session_id": "11111111111111111111111111111111",
+      "controller_id": "local_role",
+      "active": true
+    }
+  ]
+}

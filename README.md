@@ -219,6 +219,8 @@ Most documents are written in Chinese; the code, comments and Nexus page are bil
 | [docs/CONVERGENCE.md](docs/CONVERGENCE.md) | The Convergence 3.x + me3 adaptation |
 | [docs/i18n.md](docs/i18n.md) | menu language resolution and custom strings |
 | [docs/design.md](docs/design.md) | design notes and research |
+| [Agent quick start](docs/agent/start.md) · [Roadmap](docs/agent-roadmap.md) | optional local MCP and CLI, companion role host, [M2 targeting and formation tests](docs/agent/m2.md), [M3 casting and rescue tests](docs/agent/m3.md), [M4 compatibility and latency](docs/agent/m4.md) |
+| [Voice V0](docs/voice/start.md) · [Validation](docs/voice/verification.md) · [Roadmap](docs/voice-roadmap.md) | optional text commands and conversations with DeepSeek Harness, MiniMax Code or a local agent. Audio is simulated in V0 |
 | [docs/implementation-log.md](docs/implementation-log.md) | day-by-day implementation log |
 | [docs/RELEASING.md](docs/RELEASING.md) | publishing to GitHub Releases |
 | [nexus/](nexus/README.md) | mod page copy, fields, screenshots, upload checklist |

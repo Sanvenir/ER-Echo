@@ -162,6 +162,11 @@ pub(crate) fn configure(enabled: bool) {
     log::info!("loot: enabled={enabled}, native={}", native().is_some());
 }
 
+pub(crate) fn actor_busy(handle: FieldInsHandle) -> bool {
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.task.as_ref().is_some_and(|task| task.actor == handle)
+}
+
 fn free(chr: &ChrIns) -> bool {
     living(chr)
         && grounded(chr)

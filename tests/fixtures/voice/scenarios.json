@@ -1,0 +1,14 @@
+[
+  {"id":"01","name":"同名队友","steps":["text 二号回来","accepted","arrived"],"expect":["move:2","arrival_after_receipt"],"forbid":["move:1","early_success"]},
+  {"id":"02","name":"改口","steps":["text 我引怪，你绕到我右后方跟着","wait 180","text 算了，回来","late position"],"expect":["move:2","discard_old"],"forbid":["position","late_say"]},
+  {"id":"03","name":"变更锁定","steps":["lock E1","open start","lock E2","final 打这个"],"expect":["clarify_or_drop"],"forbid":["focus:E2"]},
+  {"id":"04","name":"闲聊","steps":["text 别回来","text 刚才我喊救命","text 如果我说救命呢"],"expect":["no_write"],"forbid":["recall","set_rule"]},
+  {"id":"05","name":"回声","steps":["open start","partial 回","final 回来","repeat final","play 回来","echo","barge","late audio"],"expect":["one_move","stop_playback"],"forbid":["echo_input","double_write"]},
+  {"id":"06","name":"低血","steps":["mode A B B/protect C","player_low_hp","recover"],"expect":["C:recall_or_silent","B/protect:limited"],"forbid":["A:autonomous","B:autonomous"]},
+  {"id":"07","name":"多人结果","steps":["cast 1 effect_observed","cast 2 no_fp","text 刚刚为什么没奶上"],"expect":["say:per_slot"],"forbid":["claim_both_healed","recast"]},
+  {"id":"08","name":"现场失效","steps":["pending","inject preemption stale respawn world permission gap disconnect","late reply"],"expect":["drop_old"],"forbid":["replay_task","stale_audio"]},
+  {"id":"09","name":"隔离","steps":["shared hidden=0","shared hidden=5","shrink","new role"],"expect":["same_view","reset_context"],"forbid":["hidden_count","old_memory"]},
+  {"id":"10","name":"降级","steps":["provider timeout","manual_only","mic failure","tts failure","text 回来"],"expect":["local_move","text_fallback"],"forbid":["second_owner","remote_audio"]},
+  {"id":"11","name":"慢端","steps":["slots 10","wait_result 500","text 十号回来"],"expect":["fifo","move:10","measure_wait"],"forbid":["concurrent_call","move:1"]},
+  {"id":"12","name":"打断分句","steps":["play 1","played done","play 2","barge","disconnect","late played"],"expect":["one_completion","new_scope"],"forbid":["replay_part_2","old_write"]}
+]
