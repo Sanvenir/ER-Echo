@@ -337,8 +337,10 @@ class Speech:
             self.report("stale")
             return
         if self.replies:
-            hypotheses = rows if self.context else ((raw, confidence),)
-            if any(self.replies.is_echo(text, token[2]) for text, _ in hypotheses if text):
+            # A lower-ranked echo candidate must never veto a distinct primary
+            # instruction. Only the primary can pass the normal command gate.
+            primary = (rows[0][0] if rows else None) if self.context else raw
+            if primary and self.replies.is_echo(primary, token[2]):
                 self.abort()
                 self.report("echo", turn=token[0])
                 return

@@ -287,6 +287,7 @@ class VoiceHost(Host):
         self.allow_speech_provider = allow_speech_provider
         self._feedback = Feedback(coalesce=coalesce_feedback) if spoken_feedback else None
         self._cue = 0
+        self._hint_tool = None
         self._external_line = False
         self.dialogue = self._resolving = self._speaking = self._advice = None
         self._cancel_ok = False
@@ -348,10 +349,10 @@ class VoiceHost(Host):
     async def _cancel_turn(self):
         self._drop()
 
-    def interrupt_playback(self, reason="barge in", *, clear=False):
+    def interrupt_playback(self, reason="barge in", *, clear=False, tentative=False):
         """Invalidate lines only. Even a late game reply must still be polled."""
         if self._feedback:
-            self._feedback.interrupt(clear=clear)
+            self._feedback.interrupt(clear=clear, tentative=tentative)
             self._external_line = False
             self.emit("interrupt", reason)
 
@@ -451,13 +452,14 @@ class VoiceHost(Host):
             self._last_start = turn
             self._passive = None
             current = Utterance(turn, at, deepcopy(self.field), self.observed, message["source"])
+            passive = current.source in ("wake", "open")
             if self._feedback:
-                self.interrupt_playback("new input")
+                self.interrupt_playback("new input", tentative=passive)
                 current.playback = self._feedback.version
             # A capture callback can reach the loop after a newer observation.
             # Its lock cannot establish which enemy the player meant at onset.
             current.lock_lost = int(self.received * 1000) > at
-            if current.source in ("wake", "open"):
+            if passive:
                 # VAD opens a tentative utterance before the caller knows who
                 # is speaking. Keep both the original lock and any live turn.
                 self._passive = current
@@ -501,6 +503,11 @@ class VoiceHost(Host):
                     return True
                 if self._passive:
                     self._passive = None
+                    if self._feedback and current.playback == self._feedback.version:
+                        # A verified final, unlike background speech or an echo,
+                        # takes precedence over the previous task's narration.
+                        self._feedback.interrupt()
+                        current.playback = self._feedback.version
                     self._interrupt(current)
                 if self.dialogue and self.dialogue.needs_context(current):
                     self._resolving = asyncio.create_task(
@@ -523,7 +530,7 @@ class VoiceHost(Host):
             raise Stopped("inactive voice session")
         try:
             await super().step()
-            if (self._feedback and self.ready and self.role is self._bound_role
+            if (self._feedback and not self._passive and self.ready and self.role is self._bound_role
                     and self.cursor == self.field["cursor"] and not self._closed
                     and self.clock() - self.observed < 1.9):
                 line = self._feedback.take(self._now())
@@ -613,6 +620,10 @@ class VoiceHost(Host):
         return True
 
     async def _advance(self, finished, draining):
+        self._hint_tool = None
+        if self._passive and self._now() - self._passive.start_ms >= 30000:
+            # A missing abort must not leave the output gate closed forever.
+            self._passive = None
         if self.role is not self._bound_role:
             await self._reset_scope(self.field, keep_requests=True, reason="role changed")
             return
@@ -662,6 +673,8 @@ class VoiceHost(Host):
                     self._input = None
                     self.events.clear()
                     self.result = None
+                    self._hint_tool = {"recall": "move", "heal": "cast", "lock": "focus",
+                                       "cancel": "cancel", "stop_focus": "cancel"}.get(command)
                     await self._short_command(current)
                 elif command in ("recall", "cancel"):
                     self._input = None
@@ -696,7 +709,8 @@ class VoiceHost(Host):
     def _hint(self, reason, slots=()):
         self.emit("clarify", dict(reason=reason, slots=list(slots)))
         if self._feedback:
-            self._feedback.hint(self._cue, reason, slots, _HINTS.get(reason, _HINTS["uncertain"]), self._now())
+            self._feedback.hint(self._cue, reason, slots, _HINTS.get(reason, _HINTS["uncertain"]),
+                                self._now(), tool=self._hint_tool)
 
     def _heal(self, utterance, slots):
         explicit = utterance.instruction.slots or utterance.instruction.everyone
@@ -832,6 +846,7 @@ class VoiceHost(Host):
                     or (command != "recall" and request.tool not in ("focus", "position"))):
                 self._hint("pending", slots)
                 return
+        reused = []
         if self.dialogue and intent.get("action") in ("focus", "position"):
             key = "policy" if "policy" in intent else "plan"
             # M4 already deduplicates identical whole groups. A player may
@@ -845,12 +860,17 @@ class VoiceHost(Host):
                         or not any(r["target"]["slot"] == slot and r["state"] in ("accepted", "running")
                                    for r in latest.receipt["outcomes"])):
                     new.append(slot)
+                else:
+                    reused.append(slot)
             if not new:
                 if not redirect and len(slots) == 1:
                     target = next(t for t in self.targets if t["slot"] == slots[0])
                     self.dialogue.remember(self._now(), command, [target], active[0],
                                            intent[key].get("enemy_id"))
                 self.emit("unchanged", intent["action"])
+                if self._feedback:
+                    self._feedback.begin(self._cue)
+                    self._feedback.reuse(reused)
                 self._decision("silent", utterance)
                 return
             intent["slots"] = new
@@ -863,6 +883,8 @@ class VoiceHost(Host):
                 return
             utterance.instruction = Instruction(command, tuple(slots))
         await self._apply(intent, utterance, None, context, observed)
+        if reused and self._feedback and self._feedback.origin == utterance.playback:
+            self._feedback.reuse(reused)
 
     async def _stop_reference(self, utterance, slot, context, observed, *, redirect=False):
         from .voice_context import owned_order
@@ -1043,6 +1065,11 @@ class VoiceHost(Host):
     async def _begin(self, retry=False, initial_low=False, *, utterance=None):
         if self._input is not utterance or self._closed:
             return
+        if (not utterance and self._passive and self._feedback and self._feedback.dirty
+                and self.result and not self.events):
+            # A discretionary reaction to the result must not replace the
+            # unheard receipt while VAD is still deciding who spoke.
+            return
         if not utterance and self.pending:
             # Neither task cancellation nor a replacement is an autonomous option
             # while a previous write awaits its final outcome.
@@ -1211,7 +1238,13 @@ class VoiceHost(Host):
                 or self.role is not self._bound_role):
             self.emit("discard", "interrupted")
             return False
-        return await super()._send(intent, context, observed)
+        previous = self.submissions
+        sent = await super()._send(intent, context, observed)
+        if self._feedback and sent and self.submissions == previous:
+            # The M4 writer deduplicates whole groups even without Dialogue.
+            slots = intent.get("slots") or [t["slot"] for t in self.targets]
+            self._feedback.reuse(slots)
+        return sent
 
     async def _record(self, key, reply, *, query=False):
         request = self.pending[key]

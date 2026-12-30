@@ -45,7 +45,7 @@ PEER = r'''
 import json, sys, time
 from pathlib import Path
 
-kind, directory = sys.argv[1:3]
+kind, directory = sys.argv[1:3] if len(sys.argv) > 1 else ("stdio", Path(__file__).parent)
 root = Path(directory)
 old = None
 
@@ -65,9 +65,11 @@ for line in sys.stdin.buffer:
         if m["kind"] == "cancel":
             (root / "cancel").write_text(json.dumps(m))
             print(json.dumps(old), flush=True)
+            (root / "late").touch()
             time.sleep(5)  # deliberately ignore the EOF and the cancellation
             continue
-        case = m["text"]
+        data = m
+        sid = m["sid"]
     else:
         method, p, serial = m["method"], m["params"], m.get("id")
         if method == "initialize":
@@ -88,12 +90,24 @@ for line in sys.stdin.buffer:
             continue
         assert method == "session/prompt"
         if old:
+            assert old[0] != sid
             update("agent_message_chunk", '{"say":"private"}', old[0])
             finish(old[1])
+            (root / "late").touch()
             old = None
-        case = json.loads(p["prompt"][0]["text"].splitlines()[-1])["text"]
+        data = json.loads(p["prompt"][0]["text"].splitlines()[-1])
+    case = data["text"]
+    if case == "newworld":
+        assert not data["view"]["result"]
+        assert not any(row["kind"] == "move" for row in data["view"]["history"])
+    # Only synthetic test cases, temporary process alias and session alias.
+    with (root / "trace").open("a", encoding="utf8") as trace:
+        print(json.dumps([case, Path.cwd().parent.name, sid]), file=trace)
     intent = {"unsafe":{"say":"先别动。<think>private</think>"}, "control":{"say":"a\nprivate"},
               "action":{"action":"recall"}, "mixed":{"action":"recall", "say":"<think>private"},
+              "welcome":{"say":"二号回来。小心脚下！"}, "tool":{"say":"tool_call:private"},
+              "long":{"say":"让我把这段漫长的冒险故事从头到尾仔细讲给你听。不要播放这一句。"},
+              "recover":{"say":"信号恢复了。"}, "drop":{"say":"private"},
               "wait":{"say":"private"}}.get(case, {"say":"我在这儿。"})
     print("private", file=sys.stderr, flush=True)
     if kind == "stdio":
@@ -103,6 +117,9 @@ for line in sys.stdin.buffer:
             old = reply
             (root / "waiting").touch()
             continue
+        if case == "drop":
+            print(json.dumps(reply), end="", flush=True)  # never terminate this frame
+            sys.exit()
         print(json.dumps(reply), flush=True)
         continue
     update("agent_thought_chunk", '{"say":"private"}')
@@ -115,6 +132,8 @@ for line in sys.stdin.buffer:
         old = sid, serial
         (root / "waiting").touch()
         continue
+    if case == "drop":
+        sys.exit()  # complete JSON, missing end_turn
     if case == "tool":
         update("tool_call_update", "private")
     finish(serial, "cancelled" if case == "abort" else "end_turn")

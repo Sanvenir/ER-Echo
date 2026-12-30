@@ -253,7 +253,7 @@ class Console:
     def barge_in(self, at_ms=None):
         if self.replies:
             self.replies.interrupt(at_ms)
-            self.host.interrupt_playback()
+            self.host.interrupt_playback(tentative=at_ms is not None)
         else:
             self.interrupt()
 

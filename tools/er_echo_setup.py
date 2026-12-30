@@ -135,6 +135,7 @@ AGENT_FILES = (
     "agent/voice_context.py", "voice/context.py",
     "agent/voice_feedback.py", "harness/speech.py", "voice/presentation.py",
     "voice/subtitles.py", "voice/playback.py", "voice/render.py", "voice/echo.py",
+    "voice/echo_gate.py",
 )
 AGENT_PRIVATE_FILES = {"game.key", "endpoint.json"}
 

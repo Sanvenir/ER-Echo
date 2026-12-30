@@ -1,5 +1,6 @@
 """Local spoken replies. Only validated, current-binding receipts enter the report."""
 from collections import defaultdict
+from dataclasses import dataclass, field
 import re
 
 
@@ -93,6 +94,16 @@ def _hint_lines(hints, slots=()):
     return "".join((_names(group) + "，" if group else "") + line for line, group in groups.items())
 
 
+@dataclass(frozen=True)
+class _Outcome:
+    number: int
+    state: str
+    tool: str
+    phrase: str
+    transient: bool
+    at: int = field(compare=False)  # Polling the same evidence is not a new speech event.
+
+
 class Feedback:
     """One command's latest evidence, plus one replaceable line for this step.
 
@@ -102,25 +113,35 @@ class Feedback:
     def __init__(self, *, coalesce=False):
         self.coalesce = coalesce
         self.version = 0
+        self.receipt_floor = 0
+        self.active = {}
         self.prompts = []
         self.begin(0)
 
     def begin(self, version):
         self.origin = version
-        self.transient = set()
         self.rows = {}
         self.hints = []
+        self.hint_tool = None
         self.at = -HISTORY_MS
         self.dirty = False
 
-    def interrupt(self, *, clear=False):
+    def interrupt(self, *, clear=False, tentative=False):
+        # Even a false wake stops the old audio and invalidates a model line.
+        # Keep independently verified task updates eligible until a final
+        # actually replaces that turn, or the player explicitly skips it.
         self.version += 1
-        self.dirty = False
+        if clear or not tentative:
+            self.receipt_floor = self.version
+            self.dirty = False
+        elif self.hints:
+            self.dirty = False
         self.prompts.clear()
         if clear:
+            self.active.clear()
             self.begin(self.version)
 
-    def hint(self, version, reason, slots, default, now):
+    def hint(self, version, reason, slots, default, now, *, tool=None):
         if version != self.version:
             return
         item = tuple(slots), _PROMPTS.get(reason, default)
@@ -131,8 +152,17 @@ class Feedback:
         if version != self.origin:
             self.begin(version)
         self.hints.append(item)
+        self.hint_tool = tool
         self.dirty = True
         self.at = now
+
+    def reuse(self, slots):
+        """A repeated assignment needs no write. Preserve its actual outcome."""
+        for slot in slots:
+            if slot in self.active:
+                row = self.active[slot]
+                self.rows[slot] = row
+                self.at = max(row.at, self.at)
 
     def record(self, request, *, query, error, now):
         # Host._record already checked identities, revisions and legal outcomes.
@@ -142,35 +172,40 @@ class Feedback:
         changed = False
         for index, target in enumerate(request.targets):
             slot = target["slot"]
-            before = self.rows.get(slot)
-            if query and (not before or before[0] != request.number):
+            active = self.active.get(slot)
+            if query and (not active or active.number != request.number):
                 continue
             if error:
-                if before and before[1] not in ("accepted", "running", "unknown"):
-                    continue
                 state, code = "unknown", ""
             else:
                 row = receipt["outcomes"][index]
                 state, code = row["state"], row["code"]
-            current = (request.number, state, request.tool, _status(request.tool, state, code))
-            if code in ("queued", "moving", "preparing"):
-                self.transient.add(slot)
+            current = _Outcome(request.number, state, request.tool, _status(request.tool, state, code),
+                               code in ("queued", "moving", "preparing"), now)
+            # One entry per slot. An older assignment cannot overwrite a new one.
+            if state in ("accepted", "running", "unknown"):
+                self.active[slot] = current
             else:
-                self.transient.discard(slot)
+                self.active.pop(slot, None)
+            before = self.rows.get(slot)
+            if query and (not before or before.number != request.number):
+                continue
             if before != current:
                 self.rows[slot] = current
                 changed = True
         if changed:
             self.at = now
-            self.dirty = self.origin == self.version
+            self.dirty = self.origin >= self.receipt_floor
 
     def _summary(self, slots=(), tools=()):
         groups = defaultdict(list)
-        for slot, (_, _, tool, phrase) in sorted(self.rows.items()):
-            if (not slots or slot in slots) and (not tools or tool in tools):
-                groups[phrase].append(slot)
+        for slot, row in sorted(self.rows.items()):
+            if (not slots or slot in slots) and (not tools or row.tool in tools):
+                groups[row.phrase].append(slot)
         parts = [_names(members) + phrase + "。" for phrase, members in groups.items()]
-        return "".join(parts) + _hint_lines(self.hints, slots)
+        if not tools or self.hint_tool in tools:
+            parts.append(_hint_lines(self.hints, slots))
+        return "".join(parts)
 
     def review(self, text, now):
         if now - self.at >= HISTORY_MS:
@@ -191,19 +226,20 @@ class Feedback:
         # Progress can change several times in a single animation. Keep polling
         # normally, but let the terminal receipt replace a short-lived cue
         # before it starts synthesis. Explicit questions bypass this delay.
-        if self.coalesce and self.dirty and self.transient and not self.prompts:
+        if (self.coalesce and self.dirty and not self.prompts
+                and any(row.transient for row in self.rows.values())):
             # A recall may finish on the very next game frame even after a
             # long run. Announce its outcome once instead of cutting a spoken
             # progress report mid-word. Failure and missing evidence stay loud.
-            if not self.hints and all(row[2] == "move" and row[1] in
+            if not self.hints and all(row.tool == "move" and row.state in
                                       ("accepted", "running", "completed")
                                       for row in self.rows.values()):
                 self.dirty = False
                 return None
-            if now - self.at < PROGRESS_MS:
+            if now - self.at < PROGRESS_MS and all(row.transient for row in self.rows.values()):
                 return None
         line = ""
-        if self.dirty and self.version == self.origin and now - self.at < FRESH_MS:
+        if self.dirty and self.origin >= self.receipt_floor and now - self.at < FRESH_MS:
             line = self._summary()
         if self.prompts and now - self.prompt_at < FRESH_MS:
             line += _hint_lines(self.prompts)

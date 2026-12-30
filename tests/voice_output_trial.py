@@ -74,7 +74,7 @@ async def main():
         c = SimpleNamespace(args=args, report=report, input_turn=0, quit=asyncio.Event(), sid="timing")
         c.replies = Replies(c.sid, args, lines.append, report)
         c.host = SimpleNamespace(epoch=0, feed=lambda m: m["kind"] in ("start", "abort"),
-                                 interrupt_playback=lambda: c.replies.interrupt(), discard_speech=lambda: None)
+                                 interrupt_playback=lambda **_: c.replies.interrupt(), discard_speech=lambda: None)
         c.barge_in = lambda at=None: Console.barge_in(c, at)
         speech = Speech(c, Settings(), mode)
         detect, stop, latency = [], [], []

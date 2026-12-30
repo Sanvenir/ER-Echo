@@ -50,6 +50,32 @@ DSH 和 MiniMax Code 只拼接当前请求的正文，在 `end_turn` 后才读�
 - [模拟故障测试](../../tests/test_voice_harness_context.py)设置 `$env:ECHO_ACP_CONTEXT="1"`，使用安装清单中的控制台、真实 Bridge、模拟 ACP 和模拟游戏。两种 ACP 配置、卡住或断线、插入「停」或「二号回来」、上下文关或开共 16 组。首轮和补充诊断标记后的复测均 16/16 通过。文字输入至 Bridge 写出的 P50 和最慢值首轮分别为 204.0、272.8 毫秒，复测为 181.0、322.3 毫秒。每轮只写入初始跟随和一次本地急令。stdio 的站位后召回追问与慢回复时改口两项[集成测试](../../tests/test_voice_integration.py)也通过。
 - 这些结果只覆盖文本输入和模拟后端。没有使用厂商模型、麦克风、扬声器或游戏，不能推断人声至游戏执行的延迟。
 
+### V2 双向语音补测
+
+[安装清单回放](../../tests/test_voice_harness_v2_output.py)从临时安装目录启动 `echo_voice`。使用真实 Bridge、模拟 DLL、模拟 DSH 和 MiniMax Code ACP 及通用 stdio。默认只看控制台字幕。可选第二轮使用本机中文 SAPI、合成 WAV 输入和静音输出，未打开麦克风或扬声器。两轮各三种适配器都通过。
+
+- 角色说「二号回来。小心脚下！」，核对标准输出、播放状态和零次游戏写入。工具更新、夹带思考的台词、诊断和取消后补发的旧台词均未播出。
+- 外部决策卡住和断线时各输入一次「二号回来」，只向二号写入两次召回。新会话可继续说话，换图后追问没有沿用旧回执，外部进程也没有收到旧的移动历史。
+- SAPI 轮另在播放长句时回放按键模式的「二号回来」。每端仅增加一次二号召回，未分享转写。每端共 10 段进入播放，9 段完成，1 段受打断，后半句未播。静音回放验证台词和指令分离，不能测出扬声器残响或实际听感。
+
+SAPI 轮文字急令的计时从写入输入流到 Bridge 发出请求。每格仅一次，单位为毫秒。
+
+| 模拟后端 | 卡住时召回 | 断线后召回 |
+|---|---:|---:|
+| DSH | 32.8 | 140.0 |
+| MiniMax Code | 46.7 | 131.3 |
+| stdio | 135.6 | 135.5 |
+
+普通字幕测试无需音频组件。复跑静音合成需要本机 Windows 中文语音识别和合成，若已有合成样本可跳过生成步骤。
+
+```powershell
+python -X utf8 -B -S -m unittest discover -s tests -p test_voice_harness_v2_output.py -v
+powershell.exe -NoProfile -File tests/voice_samples.ps1 -Destination build/voice-samples
+$env:ECHO_HARNESS_SAPI = '1'
+python -X utf8 -B -S -m unittest discover -s tests -p test_voice_harness_v2_output.py -v
+Remove-Item Env:ECHO_HARNESS_SAPI
+```
+
 ## 复跑
 
 在仓库根目录执行。实测厂商步骤会使用已有登录与模型额度，只传合成战况。两个真实模型共用 `tests/test_voice_harness_live.py`。可选的入口参数只在当前 PowerShell 进程内设置。

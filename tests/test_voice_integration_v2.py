@@ -1,16 +1,36 @@
 """V2 end-to-end boundaries. No hardware, model service or microphone required."""
 import asyncio
 import json
+import math
 import types
 import unittest
 from unittest.mock import patch
 
 import test_voice_integration as base
+import test_voice_role as role
 from agent.voice_feedback import Feedback
+from echo_voice import Console
 import voice_contract as wire
 from voice.presentation import Replies, sentences
 from voice.live import Settings, Speech
+from voice.echo_gate import suppress_tones
 from voice.render import SapiSynth
+
+
+class ReflectedTones(unittest.TestCase):
+    def test_phase_rotated_vowel_preserves_a_different_tone(self):
+        def tone(bin_number, level, phase=0):
+            return [level * math.sin(2*math.pi*i*bin_number/512 + phase) for i in range(320)]
+
+        source = tone(16, 3900)
+        overlap = tone(42, 780)
+        residual = [a+b for a,b in zip(tone(16, 1700, 1.2), overlap)]
+        cleaned, energy = suppress_tones(source, residual, sum(x*x for x in residual))
+        self.assertTrue(math.isclose(energy, sum(x*x for x in cleaned), rel_tol=1e-7))
+        self.assertLess(sum((x-y)**2 for x,y in zip(cleaned, overlap)), .01*energy)
+        self.assertGreater(math.sqrt(energy/320), 400)
+        self.assertIs(suppress_tones(source, overlap, energy)[0], overlap)
+        self.assertIs(suppress_tones([0]*320, residual, energy)[0], residual)
 
 
 class RapidReceipts(unittest.TestCase):
@@ -84,6 +104,59 @@ class OutputIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已归队", (await asyncio.wait_for(s.proc.stdout.readline(), 3)).decode())
             self.assertTrue(s.commands.empty())
             self.assertEqual(sum(e["kind"] == "thinking" for e in s.events), 1)
+
+
+class EchoRace(role.VoiceFixture):
+    async def test_lower_ranked_echo_cannot_veto_a_different_primary(self):
+        messages = []
+        console = types.SimpleNamespace(
+            args=types.SimpleNamespace(context="on"), input_turn=0,
+            sid="role", quit=asyncio.Event(), report=lambda *_: None,
+            host=types.SimpleNamespace(epoch=0, feed=lambda m, **_: not messages.append(m),
+                                       discard_speech=lambda: None),
+            interrupt=lambda: None, barge_in=lambda at=None: None,
+            replies=types.SimpleNamespace(is_echo=lambda t, at: t == "二号回来"))
+        speech = Speech(console, Settings(), "open")
+        self.addAsyncCleanup(speech.close)
+        speech.loop = asyncio.get_running_loop()
+        speech.backend = types.SimpleNamespace(
+            recognize_candidates=lambda _: (("二号保护我", .98), ("二号回来", .55)), close=lambda: None)
+        speech.capture(0, "start", b"", wire.now_ms())
+        speech.capture(0, "end", bytes(4000), wire.now_ms())
+        await speech.pending
+        self.assertEqual(messages[-1]["kind"], "final")
+        self.assertEqual(messages[-1]["text"], "二号保护我")
+
+    async def test_room_echo_cannot_erase_pending_receipt_or_start_an_order(self):
+        await self.begin(local_commands=True, spoken_feedback=True, coalesce_feedback=True)
+        self.say("二号回来")
+        await self.tick()
+        key, = self.host.pending
+        events = []
+        self.advance(.1)
+        fake = types.SimpleNamespace(interrupt=lambda at: None, is_echo=lambda *_: True)
+        console = types.SimpleNamespace(args=types.SimpleNamespace(context="on"), input_turn=1,
+                                        sid="role", host=self.host, quit=asyncio.Event(), replies=fake,
+                                        report=lambda k, d: events.append(d))
+        console.barge_in = lambda at=None: Console.barge_in(console, at)
+        speech = Speech(console, Settings(), "open")
+        self.addAsyncCleanup(speech.close)
+        speech.loop = asyncio.get_running_loop()
+        speech.backend = types.SimpleNamespace(
+            recognize_candidates=lambda _: (("二号回来", .99),), close=lambda: None)
+        with patch.object(wire, "now_ms", lambda: self.ms):
+            speech.capture(0, "start", b"", self.ms)
+            self.tools.events("result_changed", request_id=key)
+            self.tools.answers.append(role.receipt([role.A2], "completed", "arrived", 2))
+            await self.tick(2)
+            self.assertFalse(self.out("feedback"))
+            speech.capture(0, "end", bytes(4000), self.ms)
+            await speech.pending
+            self.assertEqual(events[-1]["state"], "echo")
+            await self.tick(2)
+            self.assertEqual(self.out("feedback"), ["二号已归队。"])
+            self.assertEqual(len(self.tools.writes), 1)
+            self.assertFalse(self.inputs)
 
 
 class Presentation(unittest.IsolatedAsyncioTestCase):
