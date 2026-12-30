@@ -1,0 +1,471 @@
+"""WinMM microphone, push-to-talk and a reusable 16 kHz energy gate.
+
+All input is local. Importing this module never opens a device. Only the
+capture thread owns WinMM buffers. The consumer must check generation again
+when an event is delivered and when an asynchronous recognition completes.
+"""
+from collections import deque
+import ctypes as c
+from functools import cache
+import struct
+import threading
+from time import perf_counter
+
+
+RATE = 16_000
+FRAME_MS = 20
+FRAME_BYTES = RATE * FRAME_MS // 1000 * 2
+_PCM = struct.Struct(f"<{FRAME_BYTES // 2}h")
+
+
+class Segmenter:
+    """Feed one 20 ms signed little-endian mono frame at a time.
+
+    Only an end event carries audio. An overlong utterance must never be
+    split into an apparently valid command and an unrelated tail.
+    """
+
+    def __init__(self, mode, *, threshold=400, silence_ms=260, max_ms=8000):
+        if mode not in ("ptt", "open", "wake"):
+            raise ValueError("capture mode")
+        if (type(threshold) is not int or not 1 <= threshold <= 32767
+                or type(silence_ms) is not int or not 60 <= silence_ms <= 2000
+                or type(max_ms) is not int or not 200 <= max_ms <= 30000
+                or silence_ms >= max_ms):
+            raise ValueError("capture settings")
+        self.ptt = mode == "ptt"
+        self._energy = threshold ** 2 * (FRAME_BYTES // 2)
+        self._gap = (silence_ms + FRAME_MS - 1) // FRAME_MS
+        self._limit = max_ms // FRAME_MS
+        self._pre = deque(maxlen=8)
+        self._audio = bytearray()
+        self._blocked = False
+        self._loud = self._quiet = 0
+
+    def _clear(self):
+        self._audio.clear()
+        self._pre.clear()
+        self._loud = self._quiet = 0
+
+    def reset(self):
+        """Discard even a valid prefix. Wait for release or silence to rearm."""
+        events = [("abort", b"")] if self._audio else []
+        self._clear()
+        self._blocked = True
+        return events
+
+    def _finish(self):
+        events = []
+        if self._audio:
+            if self._loud < 4:
+                events.append(("abort", b""))
+            else:
+                events.append(("end", bytes(self._audio)))
+        self._clear()
+        return events
+
+    def feed(self, pcm, *, pressed=False):
+        if type(pcm) is not bytes or len(pcm) != FRAME_BYTES or type(pressed) is not bool:
+            self.reset()
+            raise ValueError("expected a 20 ms PCM16 frame and a boolean key state")
+        if self.ptt and not pressed:
+            self._blocked = False
+            return self._finish()
+
+        loud = sum(n * n for n in _PCM.unpack(pcm)) >= self._energy
+        self._quiet = 0 if loud else self._quiet + 1
+        if self._blocked:
+            if not self.ptt and self._quiet >= self._gap:
+                self._blocked = False
+                self._clear()
+            return []
+
+        if not self._audio:
+            # Three consecutive active frames reject a single click. Keep
+            # earlier consonants, but never pre-roll before a PTT press.
+            self._pre.append(pcm)
+            self._loud = self._loud + 1 if loud else 0
+            if self._loud < 3:
+                return []
+            self._audio.extend(b"".join(self._pre))
+            self._pre.clear()
+            return [("start", b"")]
+
+        if len(self._audio) >= self._limit * FRAME_BYTES:
+            return self.reset()
+        self._audio.extend(pcm)
+        self._loud += loud
+        if not self.ptt and self._quiet >= self._gap:
+            return self._finish()
+        return []
+
+
+_VK = {f"f{i}": 0x6f + i for i in range(1, 25)}
+_VK.update({ch.lower(): ord(ch) for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"})
+_VK.update(space=32, tab=9, shift=16, ctrl=17, alt=18,
+           mouse1=1, mouse2=2, mouse3=4, mouse4=5, mouse5=6)
+_PAD = {"up": 1, "down": 2, "left": 4, "right": 8, "start": 16, "back": 32,
+        "ls": 64, "rs": 128, "lb": 256, "rb": 512, "a": 4096, "b": 8192,
+        "x": 16384, "y": 32768}
+
+
+def validate_key(key):
+    if isinstance(key, str) and key.isascii():
+        key = key.strip().lower()
+        if key in _VK:
+            return key
+        parts = key.split(":")
+        if (parts[0] == "xinput" and parts[-1] in _PAD
+                and (len(parts) == 2 or len(parts) == 3 and parts[1] in ("0", "1", "2", "3"))):
+            # Normalize aliases when comparing the talk and mute keys.
+            return f"xinput:{parts[-1]}" if parts[1] == "0" else key
+    raise ValueError("invalid key")
+
+
+def _system(name):
+    if not hasattr(c, "WinDLL"):
+        raise OSError("Windows required")
+    # Never search arbitrary DLLs in the installation or current directory.
+    return c.WinDLL(name, winmode=0x800, use_last_error=True)
+
+
+def _signature(lib, name, result, *args):
+    fn = getattr(lib, name)
+    fn.argtypes = args
+    fn.restype = result
+    return fn
+
+
+@cache
+def _keyboard():
+    return _signature(_system("user32"), "GetAsyncKeyState", c.c_short, c.c_int)
+
+
+@cache
+def _gamepad():
+    try:
+        dll = _system("xinput1_4")
+    except OSError:
+        dll = _system("xinput9_1_0")
+    return _signature(dll, "XInputGetState", c.c_uint32, c.c_uint32, c.c_void_p)
+
+
+def pressed(key):
+    key = validate_key(key)
+    if key in _VK:
+        return bool(_keyboard()(_VK[key]) & 0x8000)
+    parts = key.split(":")
+    # XINPUT_STATE is a DWORD sequence number followed by XINPUT_GAMEPAD.
+    state = c.create_string_buffer(16)
+    rc = _gamepad()(int(parts[1]) if len(parts) == 3 else 0, state)
+    if rc:
+        # A controller disconnect must not finalize a half-spoken order.
+        raise OSError(rc, "XInput controller unavailable")
+    return bool(struct.unpack_from("<H", state, 4)[0] & _PAD[parts[-1]])
+
+
+_U16, _U32, _PTR, _WORD = c.c_uint16, c.c_uint32, c.c_void_p, c.c_size_t
+
+
+class _Caps(c.Structure):
+    _fields_ = [("manufacturer", _U16), ("product", _U16), ("version", _U32),
+                ("name", c.c_wchar * 32), ("formats", _U32), ("channels", _U16),
+                ("reserved", _U16)]
+
+
+class _Format(c.Structure):
+    _pack_ = 1
+    _fields_ = [("tag", _U16), ("channels", _U16), ("rate", _U32),
+                ("byte_rate", _U32), ("alignment", _U16), ("bits", _U16),
+                ("extra", _U16)]
+
+
+class _Header(c.Structure):
+    _fields_ = [("data", _PTR), ("size", _U32), ("recorded", _U32),
+                ("user", _WORD), ("flags", _U32), ("loops", _U32),
+                ("next", _PTR), ("reserved", _WORD)]
+
+
+@cache
+def _winmm():
+    mm = _system("winmm")
+    _signature(mm, "waveInGetNumDevs", _U32)
+    _signature(mm, "waveInGetDevCapsW", _U32, _WORD, c.POINTER(_Caps), _U32)
+    _signature(mm, "waveInOpen", _U32, c.POINTER(_PTR), _U32, c.POINTER(_Format),
+               _WORD, _WORD, _U32)
+    for method in ("waveInPrepareHeader", "waveInAddBuffer", "waveInUnprepareHeader"):
+        _signature(mm, method, _U32, _PTR, c.POINTER(_Header), _U32)
+    for method in ("waveInStart", "waveInReset", "waveInClose"):
+        _signature(mm, method, _U32, _PTR)
+    return mm
+
+
+@cache
+def _kernel():
+    k = _system("kernel32")
+    _signature(k, "CreateEventW", _PTR, _PTR, c.c_int, c.c_int, c.c_wchar_p)
+    _signature(k, "WaitForSingleObject", _U32, _PTR, _U32)
+    _signature(k, "CloseHandle", c.c_int, _PTR)
+    return k
+
+
+def _check(rc, method):
+    if rc:
+        raise OSError(rc, method)
+
+
+def _device_id(value):
+    if value is not None and (type(value) is not int or not 0 <= value < 0xffffffff):
+        raise ValueError("device id")
+    return value
+
+
+def _name(index):
+    caps = _Caps()
+    _check(_winmm().waveInGetDevCapsW(index, c.byref(caps), c.sizeof(caps)),
+           "waveInGetDevCapsW")
+    return caps.name
+
+
+def devices():
+    """List WinMM hardware IDs without opening or recording from them."""
+    result = []
+    for i in range(_winmm().waveInGetNumDevs()):
+        try:
+            result.append({"id": i, "name": _name(i)})
+        except OSError:
+            # Hot unplug between enumeration and capability query.
+            continue
+    return result
+
+
+class Microphone:
+    """Blocking WinMM stream. One owner must perform open, read and close."""
+    _COUNT = 10
+    _DONE = 1
+
+    def __init__(self, device=None, *, key=None):
+        self.device = _device_id(device)
+        self.key = validate_key(key) if key is not None else None
+        self._handle = _PTR()
+        self._event = None
+        self._buffers = []
+        self._cursor = 0
+
+    def _queue(self, h):
+        h.flags &= ~self._DONE
+        h.recorded = 0
+        _check(_winmm().waveInAddBuffer(self._handle, c.byref(h), c.sizeof(h)), "waveInAddBuffer")
+
+    def __enter__(self):
+        if self._event:
+            raise RuntimeError("already open")
+        mm = _winmm()
+        kernel = _kernel()
+        self._event = kernel.CreateEventW(None, False, False, None)
+        if not self._event:
+            raise c.WinError(c.get_last_error())
+        try:
+            fmt = _Format(1, 1, RATE, RATE * 2, 2, 16, 0)
+            index = 0xffffffff if self.device is None else self.device
+            _check(mm.waveInOpen(c.byref(self._handle), index, c.byref(fmt),
+                                 self._event, 0, 0x50000), "waveInOpen")  # CALLBACK_EVENT
+            for _ in range(self._COUNT):
+                data = c.create_string_buffer(FRAME_BYTES)
+                h = _Header(c.addressof(data), FRAME_BYTES)
+                _check(mm.waveInPrepareHeader(self._handle, c.byref(h), c.sizeof(h)),
+                       "waveInPrepareHeader")
+                self._buffers.append((h, data))
+                self._queue(h)
+            self._cursor = 0
+            _check(mm.waveInStart(self._handle), "waveInStart")
+            return self
+        except BaseException:
+            self.close()
+            raise
+
+    def read(self, cancel=None):
+        if not self._handle:
+            raise OSError("microphone closed")
+        h, data = self._buffers[self._cursor]
+        deadline = perf_counter() + 1.0
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("capture stopped")
+            if h.flags & self._DONE:
+                break
+            if perf_counter() >= deadline:
+                raise TimeoutError("no audio frames")
+            if _kernel().WaitForSingleObject(self._event, 40) not in (0, 258):
+                raise OSError("capture wait failed")
+        # Do not issue commands from a partial buffer or a delayed backlog.
+        ahead = self._buffers[(self._cursor + 6) % self._COUNT][0]
+        if h.recorded != FRAME_BYTES or ahead.flags & self._DONE:
+            raise OSError("audio discontinuity")
+        held = self.key is not None and pressed(self.key)
+        pcm = data.raw
+        self._queue(h)
+        self._cursor = (self._cursor + 1) % self._COUNT
+        return pcm, held
+
+    def close(self):
+        if not self._event:
+            return
+        mm = _winmm()
+        if self._handle:
+            mm.waveInReset(self._handle)
+            for h, _ in self._buffers:
+                mm.waveInUnprepareHeader(self._handle, c.byref(h), c.sizeof(h))
+            mm.waveInClose(self._handle)
+            self._handle = _PTR()
+        _kernel().CloseHandle(self._event)
+        self._event = None
+        self._buffers.clear()
+
+    def __exit__(self, *args):
+        self.close()
+
+
+class Capture:
+    """One worker thread, no ASR or file I/O.
+
+    callback(generation, kind, data, at_ms) must return promptly. Use a
+    thread-safe loop handoff. Control methods only request changes; never
+    wait for native calls or callbacks on the event loop.
+    """
+    def __init__(self, mode, callback, *, device=None, key="F3", threshold=400,
+                 silence_ms=260, max_ms=8000):
+        self._segmenter = Segmenter(mode, threshold=threshold, silence_ms=silence_ms, max_ms=max_ms)
+        self._callback = callback
+        self._key = validate_key(key) if mode == "ptt" else None
+        self._cv = threading.Condition()
+        self._cancel = threading.Event()
+        self._worker = threading.Thread(target=self._run, name="echo-mic", daemon=True)
+        self._generation = 0
+        self._status = "idle"
+        self._muted = self._offline = False
+        self._device = _device_id(device)
+        self._name = None
+
+    @property
+    def status(self):
+        return self._status
+
+    @property
+    def generation(self):
+        return self._generation
+
+    @property
+    def muted(self):
+        return self._muted
+
+    @property
+    def device(self):
+        return self._device
+
+    def _change(self, status=None):
+        self._generation += 1
+        self._cancel.set()
+        self._cancel = threading.Event()
+        self._status = status or ("muted" if self._muted else "offline" if self._offline else "opening")
+        self._cv.notify_all()
+
+    def start(self):
+        with self._cv:
+            if self._status != "idle":
+                raise RuntimeError("capture already started or closed")
+            self._change()
+            self._worker.start()
+
+    def set_muted(self, muted):
+        if type(muted) is not bool:
+            raise ValueError("mute state")
+        with self._cv:
+            if self._status != "closed" and self._muted != muted:
+                self._muted = muted
+                if self._status != "idle":
+                    self._change()
+
+    def switch(self, device):
+        with self._cv:
+            if self._status == "closed":
+                return
+            self._device = _device_id(device)
+            self._name = None
+            self._offline = False
+            if self._status != "idle":
+                self._change()
+
+    def resume(self):
+        with self._cv:
+            if self._offline and self._status != "closed":
+                self._offline = False
+                self._change()
+
+    def close(self):
+        with self._cv:
+            if self._status != "closed":
+                self._change("closed")
+
+    def wait_closed(self, timeout=None):
+        if self._worker.ident is not None:
+            self._worker.join(timeout)
+        return not self._worker.is_alive()
+
+    def _emit(self, generation, kind, data=b""):
+        if generation == self._generation:
+            self._callback(generation, kind, data, int(perf_counter() * 1000))
+
+    def _stream(self, gen, device, cancel):
+        name = _name(device) if device is not None else None
+        with self._cv:
+            if cancel.is_set():
+                return
+            if self._name is not None and self._name != name:
+                # Numbered devices can be reassigned on unplug. Require switch().
+                raise OSError("device changed")
+            self._name = name
+        if gen != 1:
+            self._segmenter.reset()
+        with Microphone(device, key=self._key) as mic:
+            with self._cv:
+                if cancel.is_set():
+                    return
+                self._status = "recording"
+            self._emit(gen, "recording")
+            check_at = perf_counter() + 0.5
+            while not cancel.is_set():
+                pcm, held = mic.read(cancel)
+                if cancel.is_set():
+                    return
+                if device is not None and perf_counter() >= check_at:
+                    if _name(device) != name:
+                        raise OSError("device changed")
+                    check_at = perf_counter() + 0.5
+                for kind, data in self._segmenter.feed(pcm, pressed=held):
+                    self._emit(gen, kind, data)
+
+    def _run(self):
+        gen = 0
+        try:
+            while True:
+                with self._cv:
+                    self._cv.wait_for(lambda: gen != self._generation)
+                    gen, state = self._generation, self._status
+                    device, cancel = self._device, self._cancel
+                self._emit(gen, state)
+                if state == "closed":
+                    return
+                if state != "opening":
+                    continue
+                try:
+                    self._stream(gen, device, cancel)
+                except OSError:
+                    with self._cv:
+                        if gen == self._generation:
+                            self._offline = True
+                            self._change()
+                finally:
+                    self._segmenter.reset()
+        finally:
+            self.close()

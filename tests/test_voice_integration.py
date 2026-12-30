@@ -15,6 +15,28 @@ from echo_voice import lines
 ROLE = Path(__file__).resolve().parent / "fixtures/voice/role.py"
 
 
+class ContextIntegration(unittest.IsolatedAsyncioTestCase):
+    async def test_target_followup_and_transfer_through_installed_console(self):
+        from voice_context_trial import Trial
+        await Trial().trial("on", report=lambda *args, **kwargs: None)
+
+    async def test_pending_address_cannot_expand_to_the_whole_party(self):
+        from voice_context_trial import Trial
+        actor = Trial()
+        actor.issued, actor.active = [], {}
+        async with actor.console(provider="local", slots=(1, 2)):
+            await actor.line("三号")
+            await actor.event("clarify", match=lambda d: d["reason"] == "not_granted")
+            await actor.line("回来")
+            await asyncio.sleep(.4)
+            self.assertFalse(actor.issued)
+            await actor.line("二号")
+            await actor.event("clarify", match=lambda d: d["reason"] == "ask_action")
+            await actor.line("回来")
+            await actor.event("receipt")
+            self.assertEqual(actor.issued, [("move", 2)])
+
+
 class TextSession(unittest.IsolatedAsyncioTestCase):
     def test_no_truncated_order(self):
         chunks = ["回来".encode() + b"\r"*4090, "别执行\n二号".encode(), "回来\r\n".encode()]
@@ -72,15 +94,16 @@ class TextSession(unittest.IsolatedAsyncioTestCase):
         return m
 
     @asynccontextmanager
-    async def console(self, mode="A", provider="stdio", provider_command=None):
+    async def console(self, mode="A", provider="stdio", provider_command=None, extra=(), runtime=runtime_only,
+                      slots=(2,)):
         with tempfile.TemporaryDirectory(prefix="Voice 游戏 ") as tmp:
             root = Path(tmp)
-            plugin = runtime_only(root/"plugin")
+            plugin = runtime(root/"plugin")
             argv = root/"argv.json"
             if provider == "stdio":
                 provider_command = [sys.executable,"-B","-S",str(ROLE)]
             argv.write_text(json.dumps(provider_command), encoding="utf8")
-            async with running(slots=(2,)) as (server, folder):
+            async with running(slots=slots) as (server, folder):
                 self.state = server.bridge
                 self.state.clock = time.monotonic
                 self.hp = 750
@@ -92,14 +115,14 @@ class TextSession(unittest.IsolatedAsyncioTestCase):
                 await self.dll.connect(server.game_port, contract="1.2")
                 await self.state.send(self.dll,self.frame())
                 self.proc = await asyncio.create_subprocess_exec(
-                    sys.executable, "-B", "-S", "-m", "echo_voice", "--slots", "2", "--mode", mode,
-                    "--provider", provider, "--json", *(["--command", str(argv)] if provider_command else []),
+                    sys.executable, "-B", "-S", "-m", "echo_voice", "--slots", ",".join(map(str,slots)), "--mode", mode,
+                    "--provider", provider, "--json", *(["--command", str(argv)] if provider_command else []), *extra,
                     cwd=plugin, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, env=installed_env(folder))
                 pump = asyncio.create_task(self.pump())
                 actions = asyncio.create_task(self.actions())
                 try:
-                    await self.event("ready", 30 if provider in ("dsh","mcode") else 6)
+                    await self.event("ready", 30 if provider in ("dsh","mcode") or extra else 6)
                     yield
                     if not getattr(self, "paused", False):
                         await self.line("/pause")

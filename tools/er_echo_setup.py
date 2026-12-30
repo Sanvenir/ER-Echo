@@ -131,6 +131,8 @@ AGENT_FILES = (
     "voice_contract.py", "echo_voice.py", "agent/voice_host.py",
     "voice/__init__.py", "harness/__init__.py", "harness/_acp.py",
     "harness/_launch.py", "docs/voice/start.md",
+    "voice/capture.py", "voice/asr.py", "voice/live.py", "docs/voice/input.json",
+    "agent/voice_context.py", "voice/context.py",
 )
 AGENT_PRIVATE_FILES = {"game.key", "endpoint.json"}
 

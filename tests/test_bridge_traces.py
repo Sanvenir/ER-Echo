@@ -148,14 +148,21 @@ class ObservedBridge(Bridge):
     received = 0
     now = 0
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._fixture_writer = asyncio.Lock()
+
     def receive(self, msg):
         super().receive(msg)
         self.received += 1
 
     async def send(self, dll, *messages):
-        count = self.received + len(messages)
-        dll.writer.write(b"".join(line(msg) for msg in messages))
-        await until(lambda: self.received == count)
+        # Snapshot, receipt and query fixtures share one simulated DLL stream.
+        # Concurrent sends could otherwise skip another writer's exact count.
+        async with self._fixture_writer:
+            count = self.received + len(messages)
+            dll.writer.write(b"".join(line(msg) for msg in messages))
+            await until(lambda: self.received == count)
 
 
 @asynccontextmanager

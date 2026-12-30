@@ -1,0 +1,18 @@
+{
+  "knight": "二号去打那个骑士",
+  "confirm_lock": "就是我现在锁定的那个",
+  "short_lock": "锁定的那个",
+  "stop_him": "先别管他",
+  "change": "还是让二号去",
+  "previous": "刚才那个",
+  "ignore_wake": "小月先别管他",
+  "healing_sound": "乃我",
+  "quoted_stop": "刚才他说先别管他",
+  "negated_stop": "不要叫二号停下",
+  "conditional": "如果我说二号回来呢",
+  "address": "二号",
+  "corrected": "一号，不对，二号回来",
+  "attack_one": "一号打这个",
+  "guard_one": "一号保护我",
+  "recall_one": "一号回来"
+}

@@ -10,6 +10,32 @@ from test_voice_integration import TextSession
 
 
 class Trial(TextSession):
+    async def speech_trial(self, directory, argv):
+        flags = ["--listen", "ptt", "--share-transcript"]
+        for name in ("follow", "recall"):
+            path = (directory / (name+".wav")).resolve(strict=True)
+            flags.extend(["--replay-wav", str(path)])
+        async with self.console(provider="dsh", provider_command=argv, extra=flags):
+            self.assertTrue(any(e["kind"]=="audio" and e["data"]["state"]=="replay_ready"
+                                for e in self.events))
+            await self.line("/replay 1")
+            await self.event("audio", 7, lambda d:d["state"]=="accepted")
+            d = await self.event("voice_decision", 16)
+            self.assertEqual(d["source"],"provider")
+            args = await self.command("position","running","following")
+            self.assertEqual(args["plan"]["mode"],"follow")
+            print("DSH speech",d["elapsed_ms"],args["plan"],flush=True)
+            if not any(e["kind"]=="audio" and e["data"]["state"]=="replayed"
+                       for e in self.events):
+                await self.event("audio", 5, lambda d:d["state"]=="replayed")
+            await self.line("/replay 2")
+            d = await self.event("voice_decision", 8)
+            self.assertEqual(d["source"],"local")
+            await self.command("move")
+            self.assertEqual(sum(e["kind"]=="thinking" for e in self.events),1)
+            self.assertTrue(self.commands.empty())
+            print("local speech",d["elapsed_ms"],d["action"],flush=True)
+
     async def run_trial(self, provider, argv):
         try:
             async with self.console(provider=provider,provider_command=argv):
@@ -45,6 +71,9 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("provider",choices=["mcode","dsh"])
     p.add_argument("--command",type=Path)
+    p.add_argument("--speech",type=Path,help="DSH only. Share transcripts from trusted synthetic WAV fixtures")
     a = p.parse_args()
     argv = json.loads(a.command.read_text("utf-8-sig")) if a.command else None
-    asyncio.run(Trial().run_trial(a.provider,argv))
+    if a.speech and a.provider != "dsh":
+        p.error("--speech requires dsh")
+    asyncio.run(Trial().speech_trial(a.speech,argv) if a.speech else Trial().run_trial(a.provider,argv))

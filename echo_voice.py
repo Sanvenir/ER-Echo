@@ -1,8 +1,7 @@
-"""Local Voice V0 text console. No recording, hotkeys, network listener or game writes here."""
+"""Offline companion console. Only an explicit --listen can enable a microphone."""
 import argparse
 import asyncio
 import json
-import os
 from pathlib import Path
 import queue
 import sys
@@ -17,17 +16,37 @@ import voice_contract as wire
 
 
 def arguments():
-    p = argparse.ArgumentParser(description="ER Echo Voice V0 | text input, simulated audio")
-    p.add_argument("--slots", required=True, type=parse_slots, help="2, 2,3 or all")
-    p.add_argument("--mode", required=True, choices="ABC")
+    p = argparse.ArgumentParser(description="ER Echo Voice V1.5 | text or opt-in local speech input",
+                                allow_abbrev=False)
+    p.add_argument("--slots", type=parse_slots, help="2, 2,3 or all")
+    p.add_argument("--mode", choices="ABC")
     p.add_argument("--goal", choices=["protect"])
     p.add_argument("--persona", default=Role.persona)
-    p.add_argument("--provider", required=True, choices=["dsh", "mcode", "stdio", "local"])
+    p.add_argument("--provider", choices=["dsh", "mcode", "stdio", "local"])
     p.add_argument("--model", help="provider model if supported")
     p.add_argument("--command", type=Path, help="trusted UTF-8 JSON argv file for this provider")
     p.add_argument("--timing", action="store_true", help="local timing diagnostics")
     p.add_argument("--json", action="store_true", help="NDJSON events on stderr, dialogue on stdout")
+    p.add_argument("--list-devices", action="store_true", help="list recording devices and exit without recording")
+    p.add_argument("--listen", choices=("ptt", "wake", "open"), help="enable local speech input")
+    p.add_argument("--context", choices=("on", "off"), default="on",
+                   help="resolve references locally in this session (default on)")
+    p.add_argument("--voice-config", type=Path, help="UTF-8 JSON audio settings")
+    p.add_argument("--replay-wav", type=Path, action="append", help="replace microphone with local WAV for /replay N")
+    p.add_argument("--share-transcript", action="store_true",
+                   help="allow accepted speech to be sent to a trusted stdio role or push-to-talk DSH")
     args = p.parse_args()
+    if args.list_devices:
+        return args
+    if args.mode is None or args.slots is None or args.provider is None:
+        p.error("--mode, --slots and --provider are required")
+    if not args.listen and (args.voice_config or args.replay_wav or args.share_transcript):
+        p.error("audio options require --listen")
+    if args.share_transcript and not (args.provider == "stdio" or
+                                      args.provider == "dsh" and args.listen == "ptt"):
+        p.error("speech sharing requires a trusted stdio provider or push-to-talk DSH")
+    if args.replay_wav and len(args.replay_wav) > 64:
+        p.error("at most 64 WAV inputs")
     if args.provider == "stdio" and args.command is None:
         p.error("--provider stdio requires --command")
     if args.provider == "local" and (args.command or args.model or args.mode != "A"):
@@ -161,6 +180,7 @@ class Console:
         self.input_turn = self.output_turn = self.epoch = 0
         self.playing = None
         self.host = None
+        self.speech = None
         self.quit = asyncio.Event()
 
     def report(self, kind, data):
@@ -169,6 +189,16 @@ class Console:
                                      ensure_ascii=False, allow_nan=False), diagnostic=kind == "timing")
         elif kind == "ready":
             self.err.send("文字指挥已就绪。输入 /status 查状态，/pause 暂停并退出。")
+        elif kind == "audio":
+            from voice.live import audio_notice
+            message = audio_notice(data)
+            if message:
+                self.err.send(message)
+            if self.args.timing and "asr_ms" in data:
+                self.err.send("audio " + json.dumps(data), diagnostic=True)
+        elif kind == "clarify":
+            from agent.voice_host import clarify_text
+            self.err.send(clarify_text(data))
         elif kind == "receipt":
             for item in data["outcomes"]:
                 self.err.send(f'[{item["target"]["slot"]}] {item["state"]} · {item["code"]}')
@@ -207,7 +237,7 @@ class Console:
             self.playing = wire.identity(message)
             self.receipts(self.audio.receive(message))
         elif kind in ("voice_decision", "thinking", "provider_error", "local_only", "receipt",
-                      "submit", "unbound", "error", "discard", "provider_time", "timing"):
+                      "submit", "unbound", "error", "discard", "provider_time", "timing", "clarify"):
             self.report(kind, data)
 
     def input(self, line):
@@ -217,11 +247,21 @@ class Console:
             self.quit.set()
             return
         if line.strip() == "/status":
-            self.report("status", self.host._summary())
+            self.report("status", dict(self.host._summary(), context=self.args.context,
+                                       audio=self.speech.describe() if self.speech else "off"))
             return
+        if self.speech and line.startswith("/"):
+            try:
+                if self.speech.control(line.strip()):
+                    return
+            except (OSError, ValueError, RuntimeError):
+                self.report("rejected", "audio")
+                return
         if not wire.printable(line, 512) or line.lstrip().startswith("/"):
             self.report("rejected", "input")
             return
+        if self.speech:
+            self.speech.reset(replacing_with_text=True)
         self.interrupt()
         self.input_turn += 1
         try:
@@ -238,13 +278,17 @@ class Console:
     async def run(self, role, call, adapter):
         from agent.voice_host import VoiceHost
         self.host = VoiceHost(role, call, Decisions(adapter, self.emit), self.emit,
-                              sid=self.sid, timing=self.args.timing)
+                              sid=self.sid, timing=self.args.timing, local_commands=True,
+                              allow_speech_provider=self.args.share_transcript,
+                              context_enabled=self.args.context == "on")
         worker = None
         try:
             await self.host.start()
             self.epoch = self.host.epoch
+            if self.speech:
+                self.speech.start()
             self.report("ready", dict(provider=self.args.provider, mode=role.mode,
-                                      slots=role.slots, epoch=self.epoch))
+                                      slots=role.slots, epoch=self.epoch, context=self.args.context))
             loop = asyncio.get_running_loop()
             threading.Thread(target=read_input, args=(loop, self.input), daemon=True).start()
             worker = asyncio.create_task(self.steps())
@@ -253,6 +297,8 @@ class Console:
         finally:
             self.quit.set()
             self.interrupt()
+            if self.speech:
+                self.speech.stop()
             if worker:
                 if not worker.done():
                     worker.cancel()
@@ -266,17 +312,32 @@ class Console:
             await self.host.step()
             if self.host.epoch != self.epoch:
                 self.interrupt()
+                if self.speech:
+                    self.speech.reset()
                 self.epoch = self.host.epoch
             self.receipts(self.audio.advance())
 
 
 async def main(args):
+    if args.list_devices:
+        from voice.capture import devices
+        print(json.dumps(devices(), ensure_ascii=False))
+        return 0
     from voice import FakeAudio
     role = Role(args.slots, args.mode, args.goal, args.persona)
     sid = uuid4().hex
     cli = Console(args, sid, FakeAudio(sid))
     adapter = None
     try:
+        if args.listen:
+            from voice.live import Settings, Speech
+            cli.speech = Speech(cli, Settings.read(args.voice_config), args.listen, args.replay_wav)
+            try:
+                await cli.speech.load()
+            except (ValueError, ImportError, OSError, RuntimeError, TimeoutError):
+                cli.report("audio", dict(state="load_failed"))
+                await cli.speech.close()
+                cli.speech = None
         if args.provider != "local":
             from harness import create_provider
             adapter = create_provider(args.provider, argv=command(args.command), model=args.model)
@@ -297,8 +358,12 @@ async def main(args):
         return 0 if str(exc) == "paused" else 1
     finally:
         try:
-            if adapter:
-                await adapter.aclose()
+            try:
+                if cli.speech:
+                    await cli.speech.close()
+            finally:
+                if adapter:
+                    await adapter.aclose()
         finally:
             cli.out.finish()
             cli.err.finish()

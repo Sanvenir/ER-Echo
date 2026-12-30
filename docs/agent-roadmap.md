@@ -1,6 +1,6 @@
 # ER Echo · Agent 队友路线图
 
-**从 M4 继续**　[Voice V0 文字指挥](voice/start.md)沿用 M4 的游戏接口，支持持续输入、临时改口和接入外部角色。[联调记录](voice/verification.md)区分实机和合成验证。真实麦克风与播音见[语音陪玩路线图](voice-roadmap.md)和[会话分工](voice-sessions.md)。
+**从 M4 继续**　[Voice V1.5](voice/start.md)沿用 M4 游戏接口，支持本机中文短令、跨句指代、改口、持续文字指挥和外部角色。可分别查阅 [V0 文字](voice/verification.md)、[V1 拾音](voice/v1.md)和 [V1.5 上下文](voice/v15.md)的验证记录。双向语音与后续分工见[语音陪玩路线图](voice-roadmap.md)和[会话分工](voice-sessions.md)。
 
 **状态**　G、B、R 已完成 M4 整合及原版、法魂离线验收。Agent 默认关闭。C 可选包内本机评分示例，自由对话和人设推理仍需使用方接入模型。见[本机接入](agent/start.md)、[M4 兼容与性能](agent/m4.md)、[M3 施法与救援](agent/m3.md)、[M2 目标与站位](agent/m2.md)、[M1 联调](agent/m1.md)、[接口契约 1.2](agent/README.md)和[共用回放](../tests/fixtures/agent/v1.json)。基线为 ER Echo v0.5.0（`c5f78ef`），游戏 1.17.2，离线单人。
 

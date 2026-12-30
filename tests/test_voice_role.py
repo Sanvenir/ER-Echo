@@ -25,8 +25,8 @@ PLAN = position("follow", -2, 2)
 RECALL = dict(action="recall")
 
 
-class VoiceTest(unittest.IsolatedAsyncioTestCase):
-    async def begin(self, *answers, role=A, field=None, provider=None, tools=None):
+class VoiceFixture(unittest.IsolatedAsyncioTestCase):
+    async def begin(self, *answers, role=A, field=None, provider=None, tools=None, **options):
         self.tools = tools or MagicTools(field or magic())
         self.log, self.inputs, self.now, self.index = [], [], 0., 0
         queue = list(answers)
@@ -44,7 +44,7 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
             return wire.respond(request, answer, at_ms=self.ms)
 
         self.host = VoiceHost(role, self.tools, fake, lambda k, d: self.log.append((k, d)),
-                              sid="role", clock=lambda: self.now, timing=True)
+                              sid="role", clock=lambda: self.now, timing=True, **options)
         self.addAsyncCleanup(self.host.close)
         await self.host.start()
         await asyncio.sleep(0)
@@ -81,6 +81,8 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
         self.tools.events("player_low_hp")
         self.tools.field["player"]["hp"] = 320
 
+
+class VoiceTest(VoiceFixture):
     async def test_local_recall_only_second_then_review_verified_result(self):
         async def review(req):
             rows = req["view"]["history"]
@@ -329,7 +331,7 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.tools.writes[0]["tool"], "move")
 
     async def test_only_original_lock_and_observation_for_instant_actions(self):
-        await self.begin(focus("force", "E1"))
+        await self.begin(focus("force", "E1"), allow_speech_provider=True)
         original = self.tools.field["context"]
         self.start_turn("ptt")
         self.advance(.2)
@@ -338,7 +340,8 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
         await self.tick(2)
         self.assertEqual(self.tools.writes[0]["arguments"]["context"], original)
         for change in ("redirect", "disappeared", "retargeted", "expired"):
-            await self.begin(focus("force", "E2" if change == "redirect" else "E1"))
+            await self.begin(focus("force", "E2" if change == "redirect" else "E1"),
+                             allow_speech_provider=True)
             self.start_turn("open")
             self.advance(.1)
             if change == "redirect":
@@ -361,7 +364,7 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.inputs[0]["view"]["actions"][0]["policy"], policy)
 
     async def test_lock_changed_and_returned_during_utterance_is_ambiguous(self):
-        await self.begin(focus("force", "E1"))
+        await self.begin(focus("force", "E1"), allow_speech_provider=True)
         self.start_turn("open")
         self.tools.events("lock_changed", "lock_changed")
         await self.tick()

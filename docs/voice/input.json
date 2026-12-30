@@ -1,0 +1,13 @@
+{
+  "engine": "sapi",
+  "model": null,
+  "device": null,
+  "name": "小月",
+  "key": "F3",
+  "mute_key": "F2",
+  "threshold": 400,
+  "silence_ms": 260,
+  "followup_ms": 3000,
+  "min_confidence": 0.75,
+  "allow_unscored": false
+}

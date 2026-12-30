@@ -154,7 +154,9 @@ foreach ($file in @(
     'docs\agent\v1.schema.json', 'docs\agent\start.md',
     'voice_contract.py', 'echo_voice.py', 'agent\voice_host.py',
     'voice\__init__.py', 'harness\__init__.py', 'harness\_acp.py',
-    'harness\_launch.py', 'docs\voice\start.md'
+    'harness\_launch.py', 'docs\voice\start.md',
+    'voice\capture.py', 'voice\asr.py', 'voice\live.py', 'docs\voice\input.json',
+    'agent\voice_context.py', 'voice\context.py'
 )) {
     $parent = Split-Path -Parent $file
     $dest = if ($parent) { Join-Path $shared $parent } else { $shared }
@@ -217,7 +219,7 @@ size at a Site of Grace. Resummon after changing weapons to refresh built-in ski
   tools\                     doctor.ps1 自检、导出工具、IPC 客户端
   bridge\                    旧版 Director 或本机 Agent Bridge，二选一
   agent\                     可选角色宿主与 Skill，默认关闭
-  docs\voice\start.md        Voice V0 持续文字指挥与外部角色，未启用麦克风
+  docs\voice\start.md        Voice V1.5 上下文指挥，麦克风默认关闭
   docs\agent\start.md        Agent 本机启停与回退说明（需 Python 3.11）
   docs\                      安装 / 插件 / Convergence / 使用说明
   LICENSES\ THIRD-PARTY-LICENSES.txt

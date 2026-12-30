@@ -298,6 +298,19 @@ class Host:
             if not await self._send(item, context, observed):
                 return
 
+    def _cancel_reference(self, intent, targets):
+        # Select only an owned request, never a model-provided request ID.
+        match = next(((k, r) for k, r in reversed(self.pending.items())
+                      if not r.cancel_sent and r.tool != "cancel"
+                      and ("slots" not in intent or targets == r.targets)), None)
+        if (not match or match[1].detached
+                or any(t not in self.targets for t in match[1].targets)):
+            raise ValueError("cannot cancel a previous binding")
+        key, original = match
+        original.cancel_sent = True
+        original.poll_at = 0
+        return key, original.targets
+
     async def _send(self, intent, context, observed=None):
         tool = intent["action"]
         bound = {t["slot"]: t for t in self.targets}
@@ -317,17 +330,8 @@ class Host:
         elif tool == "position":
             args["plan"] = deepcopy(intent["plan"])
         elif tool == "cancel":
-            # Select only an owned request, never a model-provided request ID.
-            match = next(((k, r) for k, r in reversed(self.pending.items())
-                          if not r.cancel_sent and r.tool != "cancel"
-                          and ("slots" not in intent or targets == r.targets)), None)
-            if (not match or match[1].detached
-                    or any(t not in self.targets for t in match[1].targets)):
-                raise ValueError("cannot cancel a previous binding")
-            args["cancel_id"], original = match
-            args["targets"] = targets = original.targets
-            original.cancel_sent = True
-            original.poll_at = 0
+            args["cancel_id"], targets = self._cancel_reference(intent, targets)
+            args["targets"] = targets
         key = args["request_id"]
         details = {k: args[k] for k in ("plan", "policy", "spell", "rule", "expression") if k in args}
         if details:
