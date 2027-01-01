@@ -46,20 +46,29 @@ def run_setup(exe, *arguments):
 def verify(out_dir, version):
     dll = ROOT / "mod/target/release/er_echo.dll"
     ai = ROOT / "ai/096720_logic.luabnd.dcx"
-    with ZipFile(out_dir / f"ER-Echo-{version}.zip") as manual:
-        check_zip(manual)
-        check_entry(manual, "er_echo.dll", dll)
-        check_entry(manual, f"mod/{BINDER}", ai)
-        check_entry(manual, f"mod/script/talk/{TALK_ESD}", ROOT / "ui/out_vanilla" / TALK_ESD)
-    with ZipFile(out_dir / f"ER-Echo-{version}-ESD-fallback.zip") as fallback:
-        check_zip(fallback)
-        check_entry(fallback, f"mod/script/talk/{TALK_ESD}", ROOT / "ui/out_rootmenu" / TALK_ESD)
+    preview = "-preview." in version
+    if not preview:
+        with ZipFile(out_dir / f"ER-Echo-{version}.zip") as manual:
+            check_zip(manual)
+            check_entry(manual, "er_echo.dll", dll)
+            check_entry(manual, f"mod/{BINDER}", ai)
+            check_entry(manual, f"mod/script/talk/{TALK_ESD}", ROOT / "ui/out_vanilla" / TALK_ESD)
+        with ZipFile(out_dir / f"ER-Echo-{version}-ESD-fallback.zip") as fallback:
+            check_zip(fallback)
+            check_entry(fallback, f"mod/script/talk/{TALK_ESD}", ROOT / "ui/out_rootmenu" / TALK_ESD)
 
     with tempfile.TemporaryDirectory(prefix="release-qa-", dir=ROOT / "build") as tmp:
         qa = Path(tmp)
         extracted = qa / "Setup"
         with ZipFile(out_dir / f"ER-Echo-Setup-{version}.zip") as setup:
             check_zip(setup)
+            if preview:
+                notes = f"RELEASE-NOTES-{version}.md"
+                check_entry(setup, notes, ROOT / "docs" / notes)
+                check_entry(setup, "AGENTS.md", ROOT / "docs/agent/release.md")
+                check_entry(setup, "ER-Echo-Agent.py", ROOT / "tools/setup_agent.py")
+                check_entry(setup, "_internal/payload/shared/LICENSES/SenseVoiceSmall-MODEL_LICENSE.md",
+                            ROOT / "nexus/third-party/SenseVoiceSmall-MODEL_LICENSE.md")
             setup.extractall(extracted)
         exe = extracted / "ER-Echo-Setup.exe"
         payload = extracted / "_internal/payload"
@@ -68,6 +77,15 @@ def verify(out_dir, version):
         info = json.loads(report.read_text(encoding="utf-8"))
         if info["errors"] or Path(info["payload"]).resolve() != payload.resolve():
             raise ValueError(f"Setup self-test failed for the extracted payload: {info['errors']}")
+        if preview:
+            shared = payload / "shared"
+            for file in ("voice_runtime/model/model.int8.onnx", "voice_runtime/python/python.exe",
+                         "voice_runtime/THIRD-PARTY-NOTICES.txt", "tools/voice_session.py"):
+                if not (shared / file).is_file():
+                    raise ValueError(f"Missing preview component {file}")
+            subprocess.run([sys.executable, "-I", "-B", "-X", "utf8", extracted / "ER-Echo-Agent.py",
+                            "verify"], cwd=extracted, check=True, timeout=60)
+            print(f"Extracted Setup self-test passed ({len(info['payload_files'])} files).")
         check_file(payload / "shared/er_echo.dll", dll)
         check_file(payload / "me2/plugin/mod" / BINDER, ai)
         check_file(payload / "me3/mod" / BINDER, ai)
@@ -90,7 +108,13 @@ def verify(out_dir, version):
         check_file(conv / "er-echo/er_echo.dll", dll)
         check_file(conv / "er-echo/command-ai" / BINDER, ai)
 
-    print("Three ZIPs verified. Extracted Setup installed matching DLL/AI on ME2 and Convergence fixtures.")
+    if preview:
+        archive = out_dir / f"ER-Echo-Setup-{version}.zip"
+        lines = [f"ER Echo {version} - GitHub preview artifacts"]
+        for path in (archive, dll, ai):
+            lines.append(f"{path.name}  {path.stat().st_size} bytes  SHA256 {digest(path).hex().upper()}")
+        (out_dir / "release-checksums.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("Extracted Setup installed matching DLL/AI on ME2 and Convergence fixtures.")
     print(f"DLL SHA-256 {digest(dll).hex()}")
     print(f"AI binder SHA-256 {digest(ai).hex()}")
 

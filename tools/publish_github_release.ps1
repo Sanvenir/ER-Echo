@@ -52,7 +52,7 @@
 #>
 [CmdletBinding()]
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [ValidatePattern('^\d+\.\d+\.\d+(-preview\.[1-9]\d*)?$')]
     [string]$Version = '0.5.0',
     [string]$Tag,
     [string]$Repo = 'Sanvenir/ER-Echo',
@@ -69,12 +69,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
+$preview = $Version -like '*-preview.*'
+if ($preview -and -not $Prerelease) { throw 'Preview versions require -Prerelease.' }
 if (-not $Tag) { $Tag = "v$Version" }
 if (-not $NotesFile) { $NotesFile = Join-Path $repoRoot ('docs\RELEASE-NOTES-' + $Version + '.md') }
 if (-not (Test-Path -LiteralPath $NotesFile)) { throw "找不到 release 正文: $NotesFile" }
 
 $defaultAssets = -not $Assets
-if ($defaultAssets) {
+if ($defaultAssets -and $preview) {
+    $releaseDir = Join-Path $repoRoot "dist\preview\$Version"
+    $Assets = @(
+        (Join-Path $releaseDir "ER-Echo-Setup-$Version.zip"),
+        (Join-Path $releaseDir 'release-checksums.txt')
+    )
+} elseif ($defaultAssets) {
     $releaseDir = Join-Path $repoRoot "dist\nexus\$Version"
     $Assets = @(
         (Join-Path $releaseDir "ER-Echo-Setup-$Version.zip"),
@@ -92,10 +100,11 @@ $assetInfo = foreach ($a in $Assets) {
 }
 if ($defaultAssets) {
     $manifest = Get-Content -LiteralPath $Assets[-1] -Encoding utf8
-    if ($manifest[0] -ne "ER Echo $Version - Nexus release artifacts") {
+    $label = if ($preview) { 'GitHub preview artifacts' } else { 'Nexus release artifacts' }
+    if ($manifest[0] -ne "ER Echo $Version - $label") {
         throw "Release checksum manifest version mismatch: $Version"
     }
-    foreach ($asset in $assetInfo[0..2]) {
+    foreach ($asset in $assetInfo[0..($assetInfo.Count - 2)]) {
         $expected = '{0}  {1} bytes  SHA256 {2}' -f $asset.Name, $asset.Length, $asset.Hash
         if ($manifest -notcontains $expected) { throw "Checksum mismatch in release manifest: $($asset.Name)" }
     }
@@ -203,7 +212,9 @@ $payload = @{
     body             = $notes
     draft            = [bool]$Draft
     prerelease       = [bool]$Prerelease
-} | ConvertTo-Json -Depth 5
+}
+if ($Prerelease) { $payload.make_latest = 'false' }
+$payload = $payload | ConvertTo-Json -Depth 5
 $payloadBytes = [Text.Encoding]::UTF8.GetBytes($payload)
 $api = "https://api.github.com/repos/$Repo/releases"
 

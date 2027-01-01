@@ -38,7 +38,8 @@
 param(
     [switch]$SkipBuild,
     [string]$OutDir,
-    [string]$Version = '0.5.0',
+    [ValidatePattern('^\d+\.\d+\.\d+(-preview\.[1-9]\d*)?$')]
+    [string]$Version = '0.6.0-preview.1',
     [switch]$CodeOnly,
     [switch]$WithSenseVoice
 )

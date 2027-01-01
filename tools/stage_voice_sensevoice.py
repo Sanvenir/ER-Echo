@@ -31,6 +31,7 @@ SenseVoiceSmall，作者为阿里巴巴集团 FunAudioLLM / FunASR 团队。
 SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group.
 Copyright (C) 2023 Alibaba Group. All rights reserved.
 Original model: https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+Full terms: ../LICENSES/SenseVoiceSmall-MODEL_LICENSE.md
 FunASR Model Open Source License Agreement v1.1 and attribution:
 https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md
 INT8 ONNX conversion and vocabulary by the sherpa-onnx project:

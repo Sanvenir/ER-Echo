@@ -1,6 +1,28 @@
 # ER Echo 发布手册
 
-Nexus Mods 和 GitHub Releases 使用同一批 ZIP。当前候选版是 **0.5.0**，版本目录是 `dist\nexus\0.5.0\`。
+## GitHub 语音预览版
+
+`0.6.0-preview.1` 仅在 GitHub 以 Pre-release 发布。对应的 DLL 和 Windows 数值版本为 `0.6.0`，产品版本、发布说明、ZIP 和标签带完整预览号。安装包自带 SenseVoice、Python 和模型许可。预览版只附完整 Setup ZIP 与校验清单，保留原稳定版下载入口。
+
+~~~powershell
+$v = '0.6.0-preview.1'
+python -B -X utf8 tools/pack_command_ai.py
+./mod/build.ps1 -BuildOnly
+./tools/package_payload.ps1 -SkipBuild -WithSenseVoice -Version $v
+./tools/build_gui_exe.ps1 -SkipPayload -WithSenseVoice -Version $v
+$dir = "dist/preview/$v"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+Copy-Item -LiteralPath "dist/tools/ER-Echo-Setup-$v.zip" -Destination $dir
+python -B -X utf8 tools/verify_release.py $dir $v
+Copy-Item -LiteralPath "$dir/release-checksums.txt" -Destination "docs/RELEASE-CHECKSUMS-$v.txt"
+./tools/publish_github_release.ps1 -Version $v -Prerelease -Draft -DryRun
+~~~
+
+逐步检查命令结果。提交并推送源码、发布说明和清单，确认工作区干净且获准发布后再去掉 `-DryRun`。核对草稿标签、目标提交、两个文件的字节数和 SHA-256，保留 Pre-release 标记发布。发布后复核下载和稳定版链接。
+
+## 正式版流程（以 0.5.0 为例）
+
+Nexus Mods 和 GitHub Releases 使用同一批 ZIP。以下示例使用 **0.5.0**，版本目录是 `dist\nexus\0.5.0\`。
 
 | 文件 | 用途 | Nexus | GitHub |
 |---|---|---|---|

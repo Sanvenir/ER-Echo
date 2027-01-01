@@ -27,7 +27,8 @@ param(
     [switch]$SkipIcon,
     [switch]$SkipPayload,
     [switch]$Onefile,
-    [string]$Version = '0.5.0',
+    [ValidatePattern('^\d+\.\d+\.\d+(-preview\.[1-9]\d*)?$')]
+    [string]$Version = '0.6.0-preview.1',
     [switch]$CodeOnly,
     [switch]$WithSenseVoice
 )
@@ -107,7 +108,8 @@ if (-not $SkipIcon) {
 }
 
 $verFile = Join-Path $work 'version_info.txt'
-$v = [version]$Version
+# Windows requires a numeric file tuple. Keep the full label in the product strings.
+$v = [version]($Version.Split('-')[0])
 $tuple = "($($v.Major), $($v.Minor), $($v.Build), 0)"
 $resource = @"
 VSVersionInfo(
@@ -328,7 +330,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Headless package verification failed' }
 & python -I -B -X utf8 (Join-Path $onedir 'ER-Echo-Agent.py') detect | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'Headless detection failed' }
 $archiveBase = Join-Path $dist ($name + '-' + $Version)
-if ($WithSenseVoice) { $archiveBase += '-V4-Companion' }
+if ($WithSenseVoice -and $Version -notlike '*-preview.*') { $archiveBase += '-Voice' }
 & python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" $archiveBase $onedir
 if ($LASTEXITCODE -ne 0) { throw 'Setup ZIP creation failed' }
 $onedirZip = $archiveBase + '.zip'
