@@ -71,6 +71,14 @@ class Schema11(unittest.TestCase):
         self.assertTrue(valid_call(policy(protect=0, assist=0, finish=0, spread=0, hold_ms=0, chase_m=3)))
 
     def test_position_semantics(self):
+        call = position(snapshot()["frame"])
+        plan = call["arguments"]["plan"]
+        plan.update(mode="cease", forward_m=0, right_m=0)
+        check("positionCall", call)
+        self.assertTrue(valid_call(call))
+        for x, y in ((1, 0), (0, -1), (False, 0)):
+            plan.update(forward_m=x, right_m=y)
+            self.assertFalse(valid_call(call))
         for mode in ("once", "hold", "follow"):
             call = position(snapshot()["frame"])
             plan = call["arguments"]["plan"]
@@ -87,7 +95,9 @@ class Schema11(unittest.TestCase):
     def test_revision_codes(self):
         for state, codes in (("running", ("targeting", "tracking", "holding", "following", "moving")),
                              ("completed", ("arrived", "target_down")), ("expired", ("deadline",)),
-                             ("failed", ("target_lost", "unreachable", "no_contact"))):
+                             ("failed", ("target_lost", "unreachable", "no_contact",
+                                         "target_too_far", "pursuer_too_far", "position_too_far",
+                                         "position_changed", "height_gap", "no_progress"))):
             for code in codes:
                 row = dict(target=EXAMPLE["frame"]["grants"][0], state=state, code=code)
                 check("outcome", row)
@@ -168,12 +178,15 @@ class TacticalProcesses(unittest.IsolatedAsyncioTestCase):
             weighted = focus(view, None, key="weights", mode="weights")
             await state.send(dll, result(second, 3, ("preempted", "superseded")))
             await self.exchange(dll, state, client, weighted, result(weighted, 1, ("failed", "no_contact")))
+            far = focus(view, "E2", key="far")
+            await self.exchange(dll, state, client, far, result(far, 1, ("failed", "target_too_far")), "T71")
             for plan_mode, code in (("once", "moving"), ("hold", "holding"), ("follow", "following")):
                 order = position(view)
                 args = order["arguments"]
                 args["request_id"] = plan_mode
                 args["plan"]["mode"] = plan_mode
-                ack = result(order, 1, ("running", code), ("failed", "unreachable"))
+                reason = {"once": "height_gap", "hold": "no_progress", "follow": "unreachable"}[plan_mode]
+                ack = result(order, 1, ("running", code), ("failed", reason))
                 await self.exchange(dll, state, client, order, ack)
                 if plan_mode == "follow":
                     cancel = dict(tool="cancel", arguments=dict(context=view["context"], ttl_ms=500,
@@ -182,9 +195,14 @@ class TacticalProcesses(unittest.IsolatedAsyncioTestCase):
                     status = ("preempted", "cancelled")
                 else:
                     status = ("completed", "arrived") if plan_mode == "once" else ("expired", "deadline")
-                final = result(order, 2, status, ("failed", "unreachable"))
+                final = result(order, 2, status, ("failed", reason))
                 await state.send(dll, final)
                 self.assertEqual(await client.call(order), success(final["receipt"]))
+            history = await client.call(dict(tool="get_history", arguments={"limit": 64}))
+            check("get_historyOutput", history)
+            codes = [r["code"] for r in history["data"]["entries"]]
+            for code in ("target_too_far", "height_gap", "no_progress", "unreachable"):
+                self.assertEqual(codes.count(code), 1)
             self.assertTrue(dll.business.empty())
             await dll.close()
 

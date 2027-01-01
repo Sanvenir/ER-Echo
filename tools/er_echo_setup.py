@@ -127,17 +127,38 @@ AGENT_FILES = (
     "agent/__init__.py", "agent/__main__.py", "agent/host.py", "agent/role.py", "agent/stdio.py",
     "agent/utility_role.py",
     "agent/skills/er-echo-role/SKILL.md", "tools/agent_setup.py",
+    "tools/voice_name.py", "tools/voice_session.py", "tools/voice_game.py", "tools/voice_check.py", "docs/voice/setup.md",
     "docs/agent/v1.schema.json", "docs/agent/start.md",
     "voice_contract.py", "echo_voice.py", "agent/voice_host.py",
     "voice/__init__.py", "harness/__init__.py", "harness/_acp.py",
     "harness/_launch.py", "docs/voice/start.md",
     "voice/capture.py", "voice/asr.py", "voice/live.py", "docs/voice/input.json",
-    "agent/voice_context.py", "voice/context.py",
+    "agent/voice_context.py", "agent/voice_semantics.py", "agent/voice_tactics.py", "voice/context.py",
     "agent/voice_feedback.py", "harness/speech.py", "voice/presentation.py",
     "voice/subtitles.py", "voice/playback.py", "voice/render.py", "voice/echo.py",
-    "voice/echo_gate.py",
+    "voice/echo_gate.py", "voice/action_log.py", "voice/player.py", "voice/sensevoice.py",
+    "echo_session.py", "agent/voice_social.py", "agent/voice_practice.py", "agent/voice_transcript.py",
+    "harness/console.py", "harness/demo_console.py",
+    "voice_store.py", "agent/voice_pacts.py", "harness/experience.py", "docs/voice/v4.md",
 )
 AGENT_PRIVATE_FILES = {"game.key", "endpoint.json"}
+
+
+def voice_payload_files(payload):
+    """An opt-in SenseVoice bundle must contain the launchers and native runtime."""
+    shared = payload / "shared"
+    launchers = ("Voice-PTT-Test.cmd", "Voice-PTT-Game.cmd", "Voice-Role-Test.cmd")
+    if not any((shared / path).exists() for path in (*launchers, "voice_runtime")):
+        return ()
+    return (*launchers, "voice_runtime/model/model.int8.onnx", "voice_runtime/model/tokens.txt",
+            "voice_runtime/python/python.exe", "voice_runtime/python/python311.dll",
+            "voice_runtime/python/python311.zip", "voice_runtime/python/python311._pth",
+            "voice_runtime/python/LICENSE.txt", "voice_runtime/python/_ctypes.pyd",
+            "voice_runtime/python/sqlite3.dll",
+            "voice_runtime/deps/numpy/_core/_multiarray_umath.cp311-win_amd64.pyd",
+            "voice_runtime/deps/sherpa_onnx/lib/onnxruntime.dll",
+            "voice_runtime/deps/sherpa_onnx/lib/_sherpa_onnx.cp311-win_amd64.pyd",
+            "voice_runtime/THIRD-PARTY-NOTICES.txt")
 
 
 def payload_dir() -> pathlib.Path:
@@ -149,6 +170,9 @@ def payload_dir() -> pathlib.Path:
     if getattr(sys, "frozen", False):
         exe_dir = pathlib.Path(sys.executable).resolve().parent
         cands += [exe_dir / "payload", exe_dir / "_internal" / "payload"]
+    elif _HERE.parent.name == "shared" and _HERE.parents[1].name == "payload":
+        # The release's Python agent runs directly from payload/shared/tools.
+        cands.append(_HERE.parents[1])
     # 源码树里跑：er-echo/build/payload（由 tools/package_payload.ps1 生成）
     cands.append(_HERE.parent / "build" / "payload")
     for c in cands:
@@ -172,6 +196,7 @@ class Target:
     notes: list[str] = field(default_factory=list)
     archive: pathlib.Path | None = None
     edition_id: str | None = None
+    keep_profiles: bool = False
 
     @property
     def edition(self) -> str:
@@ -1382,6 +1407,10 @@ def _configure_profiles(target: Target, save: pathlib.Path | None, payload: path
                         log, language: str) -> list[pathlib.Path]:
     import profile_archives as archives
 
+    if target.keep_profiles:
+        log(tr("[i] 语音更新保留当前队友、档案和菜单语言。",
+               "[i] Keeping companion profiles, archive and menu language for this voice update."))
+        return []
     edition = archives.edition(target)
     if target.archive:
         profiles = archives.profile_paths(target, target.archive, candidates_only=True)
@@ -2089,9 +2118,17 @@ def launch(path: str | pathlib.Path, admin: bool = False, dry_run: bool = False,
     `dry_run=True` 只算命令、不启动，测试/自检用。
     """
     plan = plan_launch(path, admin=admin, me3_path=me3_path)
+    return execute_launch(plan, dry_run=dry_run, log=log)
+
+
+def execute_launch(plan: LaunchPlan, *, dry_run=False, log=print, require_closed=False) -> dict:
+    """Run the exact loader profile that the caller checked."""
     if not plan.ok:
         raise SystemExit(plan.reason)
     running = game_running()
+    if running and require_closed:
+        raise SystemExit(tr("游戏已在运行。请退出游戏后再启动带语音的会话。",
+                            "The game is already running. Exit it before launching with voice."))
     if running:
         log(tr("[!] eldenring.exe 已经在运行：再启动可能失败；先关掉当前游戏",
                "[!] eldenring.exe is already running; close it before launching again"))
@@ -2126,7 +2163,7 @@ def install(path: str, save_override: str | None = None, log=print,
             force_kind: str | None = None, loader: str = "auto",
             me3_path: str | pathlib.Path | None = None,
             language: str = DEFAULT_MENU_LANGUAGE, managed: bool = False,
-            archive: pathlib.Path | None = None) -> dict:
+            archive: pathlib.Path | None = None, keep_profiles: bool = False) -> dict:
     payload = payload_dir()
     if any(p.name.lower() in AGENT_PRIVATE_FILES for p in payload.rglob("*")):
         raise SystemExit(tr("安装包中包含 Agent 私有凭据。请使用干净的 Setup 压缩包。",
@@ -2135,7 +2172,7 @@ def install(path: str, save_override: str | None = None, log=print,
                  "me2/plugin/mod/script/096720_logic.luabnd.dcx",
                  "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx",
                  "me3/mod/script/096720_logic.luabnd.dcx",
-                 *(f"shared/{name}" for name in AGENT_FILES)):
+                 *(f"shared/{name}" for name in (*AGENT_FILES, *voice_payload_files(payload)))):
         if not (payload / need).is_file():
             raise SystemExit(tr(f"payload 不完整，缺少 {payload / need}",
                         f"incomplete payload: missing {payload / need}"))
@@ -2153,15 +2190,17 @@ def install(path: str, save_override: str | None = None, log=print,
 
     import profile_archives as archives
 
-    active = archives.active_archive(t)
-    t.archive = archive or active
-    if managed and not t.archive:
+    t.keep_profiles = keep_profiles and t.ini_path.is_file()
+    t.archive = None if t.keep_profiles else archive or archives.active_archive(t)
+    if managed and not t.archive and not t.keep_profiles:
         existing = archives.archive_list(t) if not t.ini_path.is_file() and not save_override else []
         t.archive = existing[0] if existing else archives.create_archive(
             t, tr("默认档案", "Default archive"),
             pathlib.Path(save_override) if save_override else None, log=log,
             migrate=not bool(save_override))
-    if t.archive:
+    if t.keep_profiles:
+        save, why = None, ""
+    elif t.archive:
         archives.profile_paths(t, t.archive)
         save, why = None, ""
     else:
@@ -2305,9 +2344,15 @@ def selftest(out_path: str) -> int:
                      "me2/plugin/mod/script/096720_logic.luabnd.dcx",
                      "me3/mod/script/096720_logic.luabnd.dcx",
                      "me2/plugin/mod/script/talk/m00_00_00_00.talkesdbnd.dcx",
-                     *(f"shared/{name}" for name in AGENT_FILES)):
+                     *(f"shared/{name}" for name in (*AGENT_FILES, *voice_payload_files(p)))):
             if need not in files:
                 info["errors"].append(f"payload 缺少 {need}")
+        if voice_payload_files(p) and not info["errors"]:
+            import setup_voice
+            try:
+                info["voice"] = setup_voice.check_environment(model_only=True)
+            except (OSError, ValueError, RuntimeError) as exc:
+                info["errors"].append(str(exc))
     except SystemExit as exc:
         info["errors"].append(str(exc))
     # 菜单语言：模板默认值 + 三种编辑路径（已有 language= / 只有 [i18n] / 完全没有）

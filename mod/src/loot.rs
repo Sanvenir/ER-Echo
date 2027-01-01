@@ -169,6 +169,7 @@ pub(crate) fn actor_busy(handle: FieldInsHandle) -> bool {
 
 fn free(chr: &ChrIns) -> bool {
     living(chr)
+        && !crate::agent::controlled(chr.field_ins_handle)
         && grounded(chr)
         && !crate::autonomy::supporting(chr.field_ins_handle)
         && !crate::gesture::actor_busy(chr.field_ins_handle)

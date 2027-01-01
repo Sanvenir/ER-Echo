@@ -45,7 +45,8 @@ def failure(code, message, request_id=None):
 
 
 class MCP:
-    def __init__(self):
+    def __init__(self, *, endpoint=None):
+        self.endpoint = endpoint
         self.client = None
         self.initialized = False
         self.closed = False
@@ -102,7 +103,7 @@ class MCP:
             return failure(-32600, "Invalid request")
         if "id" not in request:
             if method == "notifications/initialized" and self.initialized and not self.client:
-                self.client = Client("read" if self.closed else "mcp")
+                self.client = Client("read" if self.closed else "mcp", endpoint=self.endpoint)
                 if self.closed:
                     self.client.end_input()
             return None
@@ -139,8 +140,8 @@ class MCP:
         return dict(jsonrpc="2.0", id=rid, result=result)
 
 
-def main():
-    server = MCP()
+def main(*, endpoint=None):
+    server = MCP(endpoint=endpoint)
     try:
         for request in session_inputs(server.end_input, server.intercept):
             response = server.dispatch(request)

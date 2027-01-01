@@ -94,4 +94,4 @@ class Live(unittest.IsolatedAsyncioTestCase):
                 elif case == "quiet":
                     self.assertEqual(intent, {})
                 elif case in ("danger", "change"):
-                    self.assertEqual(intent, {"action": "recall"})
+                    self.assertEqual(vc.split_intent(intent)[0], {"action": "recall"})

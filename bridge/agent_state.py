@@ -27,6 +27,7 @@ class Observation:
     context: dict
     grants: list
     refs: dict[str, str]  # Public enemy id -> internal ref, visible in this frame only.
+    native_combat: list
 
 
 def _project_actor(actor, visible):
@@ -160,13 +161,13 @@ class Bridge:
         self.history.clear()
         self.recent.clear()
 
-    def connect(self, session, writer, contract=VERSION):
+    def connect(self, session, writer, contract=VERSION, *, scoped=False):
         self._forget_scope("session_changed")
         self.retired.update(self.used)
         self.used.clear()
         self.session, self.writer, self.contract = session, writer, contract
         self.received_at = self.clock()
-        self.lease()
+        self.lease(scoped=scoped)
         self._notify()
 
     def disconnect(self):
@@ -193,11 +194,12 @@ class Bridge:
             self._forget_scope("not_granted")
             self._notify()
 
-    def lease(self):
+    def lease(self, *, scoped=False):
         if self.writer:
             active = self.owner is not None and self._fresh_for() >= 0
+            scope = {"slots": sorted(self.slots)} if scoped else {}
             self.writer.write(line(dict(v=WIRE, type="lease", session_id=self.session,
-                                        controller_id=self.controller, active=active)))
+                                        controller_id=self.controller, active=active, **scope)))
 
     def _fresh_for(self):
         # Only advancing snapshots refresh the clock. A cached receipt, duplicate
@@ -278,7 +280,8 @@ class Bridge:
             if now - self.history[first].received <= FRESH_SECONDS:
                 break
             del self.history[first]
-        self.history[seq] = Observation(now, ctx, grants, {eid: ref for ref, eid in visible.items()})
+        native = [a["target"] for a in frame["party"] if a.get("native_combat") is True and not a["task_id"]]
+        self.history[seq] = Observation(now, ctx, grants, {eid: ref for ref, eid in visible.items()}, native)
         self._notify()
 
     def _contacts(self, frame):
@@ -384,6 +387,10 @@ class Bridge:
             supported = abilities.get("recall" if tool == "move" else tool, False)
         if not supported:
             return error("unsupported")
+        if tool == "position" and args["plan"]["mode"] == "cease":
+            current = self.history[ctx["snapshot_seq"]]
+            if any(t not in original.native_combat or t not in current.native_combat for t in args["targets"]):
+                return error("unsupported")
         if tool == "cancel" and args["cancel_id"] not in self.requests:
             return error("not_found")
         wire = call

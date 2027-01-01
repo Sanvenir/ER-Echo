@@ -60,7 +60,7 @@ class OutputBoundary(unittest.IsolatedAsyncioTestCase):
             if not replay:
                 self.assertGreaterEqual(elapsed, 0)
                 self.assertLess(elapsed, 500)
-            await output("二号已归队。")
+            await output("我回来了。" if provider in ("dsh", "mcode") else "二号已归队。")
             return elapsed
 
         # TextSession chooses a fixture script for stdio. ACP uses argv directly.
@@ -103,7 +103,7 @@ class OutputBoundary(unittest.IsolatedAsyncioTestCase):
                 c.world = "W2"
                 await c.event("discard", match=lambda why: why == "control or binding changed")
                 await c.line("刚才你做了什么")
-                await output("我还没有可核实的执行记录。")
+                await output("这次我不太确定。" if provider in ("dsh", "mcode") else "我还没有可核实的执行记录。")
                 await c.line("newworld")
                 fresh = await c.event("voice_decision", match=lambda d: d["source"] == "provider")
                 self.assertGreater(fresh["epoch"], first["epoch"])

@@ -1,4 +1,4 @@
-"""python -m agent replay | run --slots 2 --mode C --model <argv ...>"""
+"""python -m agent replay | run --slots 1 --mode C --model <argv ...>"""
 import argparse
 import asyncio
 import json
@@ -105,8 +105,8 @@ async def main():
     history.add_argument("--limit", type=int, default=16, help="1..64")
     run = subs.add_parser("run", help="start an authorized Bridge session",
                           epilog="Example from the plugin directory (Python 3.11): python -B -m agent "
-                                 "run --mode C --slots 2 --timing --model python -B -m agent.utility_role --tactics")
-    run.add_argument("--slots", required=True, type=parse_slots, help="2, 2,3 or all granted slots")
+                                 "run --mode C --slots 1 --timing --model python -B -m agent.utility_role --tactics")
+    run.add_argument("--slots", required=True, type=parse_slots, help="1, 1,2 or all granted slots")
     run.add_argument("--mode", choices=["A", "B", "C"], required=True)
     run.add_argument("--goal", choices=["protect"])
     start = run.add_mutually_exclusive_group()

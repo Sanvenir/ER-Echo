@@ -470,3 +470,81 @@ packet(replace, 20 * 512)
 assert(send(replace, 13752) and replace.numbers.EchoCasting == 0)
 assert(replace.numbers.EchoAgent == 2)
 print("Passed rescue, equip, directed casting, single input and player override checks")
+
+local owned, neighbour = companion(), companion()
+owned.timers = {}
+function owned:SetTimer(n, value) self.timers[n] = value end
+function owned:GetTimer(n) return self.timers[n] or 0 end
+owned.numbers.EchoRetaliating = 1
+assert(send(owned, 13718) and owned.goal == GOAL_COMMON_Wait)
+assert(owned.numbers.EchoRetaliating == 0 and neighbour.goal == "native")
+owned.idle, owned.enemyHp, owned.hostDistance = false, 800, 18
+for _, signal in ipairs({15502, 15458, 15459, 15452, 15513, 15514, 13718}) do
+    assert(not send(owned, signal))
+    erEcho96720_Logic(owned)
+    assert(owned.goal == GOAL_COMMON_Wait)
+end
+owned.effects[14723] = true
+assert(send(owned, 13720) and owned.goal == GOAL_COMMON_ApproachTarget)
+assert(not send(owned, 13718) and owned.goal == GOAL_COMMON_ApproachTarget)
+owned.effects[14723] = nil
+assert(send(owned, 13723) and owned.goal == GOAL_COMMON_Wait)
+owned.idle, owned.hostDistance = true, 2
+assert(send(owned, 13719) and owned.goal == "native")
+assert(send(owned, 13718))
+owned.timers[13] = 0
+erEcho96720_Logic(owned)
+assert(owned.goal == "native")
+print("Passed exclusive wait, native wake suppression, directed movement, release and lease expiry")
+
+local defender = companion()
+function defender:GetExcelParam() return "battle" end
+assert(send(defender, 13703) and defender.goal == GOAL_COMMON_Wait)
+defender.visible, defender.enemyHp, defender.enemyDistance = true, 100, 4
+erEcho96720_Logic(defender)
+assert(defender.goal == GOAL_COMMON_Wait) -- a nearby neutral alone is insufficient
+defender.idle = false
+erEcho96720_Logic(defender)
+assert(defender.goal == "battle")
+assert(not send(defender, 13703) and defender.goal == "battle")
+defender.visible = false
+assert(send(defender, 13703) and defender.goal == GOAL_COMMON_Wait)
+defender.visible, defender.enemyDistance, defender.enemyFromHost = true, 20, 28
+erEcho96720_Logic(defender)
+assert(defender.goal == GOAL_COMMON_Wait)
+defender.enemyDistance = 3
+erEcho96720_Logic(defender)
+assert(defender.goal == "battle")
+assert(send(defender, 13718) and defender.goal == GOAL_COMMON_Wait)
+defender.effects[14723] = true
+assert(send(defender, 13720) and defender.goal == GOAL_COMMON_ApproachTarget)
+assert(not send(defender, 13703))
+erEcho96720_Logic(defender)
+assert(defender.goal == GOAL_COMMON_ApproachTarget)
+defender.effects[14723] = nil
+assert(send(defender, 13723) and defender.goal == "battle")
+assert(send(defender, 13718) and defender.goal == GOAL_COMMON_Wait)
+print("Passed native battle on contact, loss of sight, leash, cease and player recall precedence")
+
+for _, state in ipairs({"first", "idle", "fighting", "strict", "release"}) do
+    local a = companion()
+    function a:GetExcelParam() return "battle" end
+    if state ~= "first" then
+        assert(send(a, state == "strict" and 13718 or 13703))
+    end
+    if state == "fighting" then
+        a.visible, a.enemyHp, a.enemyDistance, a.idle = true, 100, 3, false
+        erEcho96720_Logic(a)
+        assert(a.goal == "battle")
+    end
+    a.effects[14723], a.effects[13720] = true, true
+    function a:GetSpecialEffectActivateInterruptId(id) return id == self.signal or id == 13720 end
+    assert(send(a, state == "release" and 13719 or 13718))
+    if state == "release" then
+        assert(a.goal == "native" and a.numbers.EchoAgent == 0)
+    else
+        assert(a.goal == GOAL_COMMON_ApproachTarget and a.numbers.EchoAgent == 1)
+        assert(not send(a, 13718)) -- no repeated reset during navigation
+    end
+end
+print("Passed same-frame ownership and recall during initial takeover, idle, battle, renewal and release")

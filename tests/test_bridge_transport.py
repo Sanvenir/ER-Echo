@@ -75,11 +75,14 @@ class BridgeTransport(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await dll.connect(port, key=bytes.fromhex(key)), dict(LEASE, active=False))
                 async with host(folder) as client:
                     await dll.expect_lease(True)
-                    dll.writer.write(line(DATA["frames"]["batch"]))
+                    frame = copy.deepcopy(DATA["frames"]["batch"])
+                    frame["frame"]["perception"] = "open"
+                    dll.writer.write(line(frame))
                     async with asyncio.timeout(3):
                         while not (field := await client.call(FIELD))["ok"]:
                             await asyncio.sleep(0.01)
                     self.assertEqual(field["data"]["grants"], LOW["frame"]["grants"])
+                    self.assertEqual(field["data"]["perception"], "open")
                     self.assertEqual(await client.call(CASES["partial"][1]["call"]), error("not_granted"))
                     self.assertTrue(dll.business.empty())
                 await dll.expect_lease(False)

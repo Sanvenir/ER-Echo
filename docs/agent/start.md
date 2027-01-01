@@ -6,22 +6,24 @@
 
 ## 1. 启用
 
-先退出游戏，停止导表、Director 和其他 IPC 监听。第一次执行以下命令会初始化本机私有目录，选择二号队友、共享感知和回环端口 7811。仅修改当前插件的 `[agent]`，不会覆盖旧版 `[ipc]` 或队友档案。
+先退出游戏，停止导表、Director 和其他 IPC 监听。第一次执行以下命令会初始化本机私有目录，选择一号队友、开阔感知和回环端口 7811。模型可以看到玩家周围 35 米内未交战的敌人，可能提前发现隐藏敌人。仅修改当前插件的 `[agent]`，不会覆盖旧版 `[ipc]` 或队友档案。
+
+插件与 Bridge 请使用同一版本。接管期间，一号空闲时会用原生战斗 AI 迎敌，明确的行动指令优先，其他队友照常活动。玩家要求停手时，已有任务使用 `cancel`，无任务且 `native_combat=true` 时使用 `position` 的 `cease` 模式，偏移为零。`combat_order` 是同一角色在本次接管中的持续战斗设置。停手后为 `cease`，不会因当前动作计时结束而恢复攻击。需要撤回跟随用零偏移 `position(retreat)`，恢复自由战斗用 `position(resume)` 或明确下达攻击。确认恢复的回执为 `resumed`。普通归队仍是一次 `move(recall)`。控制断开后，队友恢复完整的原生 AI。
 
 ```powershell
 python -B -m tools.agent_setup enable
-python -B -m bridge.agent_server serve --control session --slots 2 --perception shared
+python -B -m bridge.agent_server serve --control session --slots 1
 ```
 
 保持此窗口开启。默认目录为 `%LOCALAPPDATA%\ER-Echo\agent`。多套安装请在各自的**每个窗口**先设置相同的 `$env:ER_ECHO_AGENT_DIR`，每套安装指定不同的本机绝对路径，首次使用时目录必须尚未创建。选择插件目录外的用户私有位置，勿共享、上传或打印 `game.key` 和 `endpoint.json`。能读取此目录的程序都必须可信。
 
 ## 2. 接入角色
 
-启动游戏，进档并召出二号。在第二个窗口查询战况，再启动角色，要求二号归队一次。启动前可用 `python -B -m agent run --help` 查看参数。安装包只含正式运行入口，`replay` 是源码仓库的测试命令。
+启动游戏，进档并召出一号。在第二个窗口查询战况，再启动角色，要求一号归队一次。启动前可用 `python -B -m agent run --help` 查看参数。安装包只含正式运行入口，`replay` 是源码仓库的测试命令。
 
 ```powershell
 '{}' | python -B -m bridge.agent_cli call get_battlefield
-python -B -m agent run --mode A --slots 2 --order recall
+python -B -m agent run --mode A --slots 1 --order recall
 ```
 
 单次查询只读。若提示 `disconnected`，请检查两个窗口的目录设置、游戏是否已重启、Bridge 是否正在运行。若提示 `inactive` 或 `not_granted`，检查占用控制权的会话、出战号位和游戏状态。只有收到 `completed` 和 `arrived` 才能确认归队成功。
@@ -29,20 +31,20 @@ python -B -m agent run --mode A --slots 2 --order recall
 用 Ctrl+C 先停止上一个角色。试跑 C 模式时可以直接使用包内的[本地评分示例](../../agent/utility_role.py)。它根据血量、距离和可见威胁在沉默、提醒和归队之间选择，核实到达后才回应。它只演示事件和动作流程，不理解自然语言，也不需要账号。
 
 ```powershell
-python -B -m agent run --mode C --slots 2 --model python -B -m agent.utility_role
+python -B -m agent run --mode C --slots 1 --model python -B -m agent.utility_role
 ```
 
 要接入能理解角色设定的 Agent，将下方示例路径换成自己的可信本机适配程序。安装包不含语言模型或账号。B 模式加 `--goal protect` 可指定回护目标。
 
 ```powershell
-python -B -m agent run --mode C --slots 2 --model python -B C:\LocalAgent\decide.py
+python -B -m agent run --mode C --slots 1 --model python -B C:\LocalAgent\decide.py
 ```
 
 适配程序在每轮判断时读取 stdin 的一行 UTF-8 JSON，包含 [Skill](../../agent/skills/er-echo-role/SKILL.md)、观察和可选动作。stdout 只返回一行 JSON，沉默用 `{}`，说话用 `{"say":"小心。"}`，行动则原样返回 `actions` 中的一个对象。适配程序拥有当前用户的本地权限。
 
 ## 3. 改用 MCP 客户端
 
-停止上面的角色和 Bridge，再从插件目录运行 `python -B -m bridge.agent_server serve --control mcp --slots 2 --perception shared`。在支持 stdio 的客户端里添加下列配置，把 `cwd` 换成本机实际插件目录，必要时把 `command` 换成 Python 3.11 的绝对路径。若自定义了私有目录，也要让客户端继承同一个 `ER_ECHO_AGENT_DIR`。
+停止上面的角色和 Bridge，再从插件目录运行 `python -B -m bridge.agent_server serve --control mcp --slots 1`。在支持 stdio 的客户端里添加下列配置，把 `cwd` 换成本机实际插件目录，必要时把 `command` 换成 Python 3.11 的绝对路径。若自定义了私有目录，也要让客户端继承同一个 `ER_ECHO_AGENT_DIR`。
 
 ```json
 {
@@ -63,14 +65,14 @@ python -B -m agent run --mode C --slots 2 --model python -B C:\LocalAgent\decide
 使用同一版的 DLL、AI、Bridge 和角色宿主。要给一号、二号分配不同任务，先在上方 `enable` 和 `serve` 两处都设置 `--slots 1 2`。单角色的 `--slots 2` 只授权二号，角色参数 `--slots all` 也不能扩大授权。示例使用持续的 session 入口，每次选一条运行，Ctrl+C 释放该控制会话。
 
 ```powershell
-python -B -m agent run --mode A --slots 2 --order focus:force:lock --ttl-ms 10000
+python -B -m agent run --mode A --slots 1 --order focus:force:lock --ttl-ms 10000
 python -B -m agent run --mode A --slots 1,2 --order focus:weights:80:30:10:60
-python -B -m agent run --mode A --slots 2 --order position:once:1:3
-python -B -m agent run --mode A --slots 2 --order position:follow:-2:3 --ttl-ms 15000
-python -B -m agent run --mode C --slots 2 --model python -B -m agent.utility_role --tactics
+python -B -m agent run --mode A --slots 1 --order position:once:1:3
+python -B -m agent run --mode A --slots 1 --order position:follow:-2:3 --ttl-ms 15000
+python -B -m agent run --mode C --slots 1 --model python -B -m agent.utility_role --tactics
 ```
 
-- 第一条只追击玩家当前锁定的已知目标。也可用 `focus:prefer:ally1` 协助一号，或用 `focus:force:attacker` 追击已确认的近期攻击者。没有对应线索时先重新观察。
+- 第一条只追击玩家当前锁定的已知目标。也可用 `focus:prefer:ally2` 协助二号，或用 `focus:force:attacker` 追击已确认的近期攻击者。没有对应线索时先重新观察。
 - 第二条的四个数依次为保护玩家、配合玩家锁定、优先低血和分散攻击，各 0～100。它们只影响选敌。招式选择由游戏 AI 负责。
 - 站位使用玩家角色的前向米数、右向米数。第三条前进 1 米、靠右 3 米。第四条保持右后方偏移。`hold` 保持下令时的目标点，`follow` 随玩家移动。任务最多持续 15 秒。需要长时间陪玩时，在新观察中重新评估。
 - 最后一条是可选的离线评分示例。角色可以不采取动作。要理解自然语言和人设，请改用自己的本机决策适配程序。
@@ -86,20 +88,21 @@ python -B -m agent run --mode C --slots 2 --model python -B -m agent.utility_rol
 
 ## 5. M3 施法、救援和表情
 
-二号需要已出战并获授权。先确认 `party[].spells` 中的记忆槽、法术编号、消耗、距离和 `reason`。每行是一次独立演示，运行中可输入 Ctrl+C 退出。敌人必须来自当前公开战况，`lock` 代表玩家已锁定的敌人。
+一号需要已出战并获授权。先确认 `party[].spells` 中的记忆槽、法术编号、消耗、距离和 `reason`。每行是一次独立演示，运行中可输入 Ctrl+C 退出。敌人必须来自当前公开战况，`lock` 代表玩家已锁定的敌人。
 
 ```powershell
-python -B -m agent run --mode A --slots 2 --order cast:6422:player
-python -B -m agent run --mode A --slots 2 --order cast:6050:self
-python -B -m agent run --mode A --slots 2 --order cast:4000:enemy:lock
-python -B -m agent run --mode A --slots 2 --order cast:6900:enemy:lock
-python -B -m agent run --mode A --slots 2 --order set_rule:6422:55:5000 --rule-ttl-ms 90000 --review-stdin
-python -B -m agent run --mode A --slots 2 --order expression:rest:3000
+python -B -m agent run --mode A --slots 1 --order cast:6422:player
+python -B -m agent run --mode A --slots 1 --order cast:6050:self
+python -B -m agent run --mode A --slots 1 --order cast:4000:enemy:lock
+python -B -m agent run --mode A --slots 1 --order cast:6900:enemy:lock
+python -B -m agent run --mode A --slots 1 --order set_rule:6422:55:5000 --rule-ttl-ms 90000 --review-stdin
+python -B -m agent run --mode A --slots 1 --order expression:rest:3000
 ```
 
-- 第五条让二号在 90 秒内监测玩家血量。降至 55% 或以下时回防，靠近后施放治疗。缺蓝时等待，其他能施法的队员可接手。再次触发需血量回到阈值以上，且距离上次成功已满 5 秒。退出会话、玩家接管、角色失效或任务失败都可提前结束规则。
+- 第五条让一号在 90 秒内监测玩家血量。降至 55% 或以下时回防，靠近后施放治疗。缺蓝时等待，其他能施法的队员可接手。再次触发需血量回到阈值以上，且距离上次成功已满 5 秒。退出会话、玩家接管、角色失效或任务失败都可提前结束规则。
 - 在同一个带 `--review-stdin` 的会话输入 `history`，或在同一 MCP 连接调用 `get_history` 并传入 `{"limit":16}`。只保留最近 120 秒内至多 64 条记录。换图、换权限或重连后可能没有先前记录。
 - 起手为 `casting`，治疗或增益等效果已观察为 `effect_observed`，规则成功治疗一次为 `healed`。看到 `effect_unknown` 时无法确认命中。不要根据起手或动作结束推断命中或救援成功。
+- 治疗玩家可从 35 米以内尝试靠近再施放。`aim=player` 保留当前战斗设置，`aim=rescue` 同时撤回跟随、停止自主攻击。对话端使用 `set_rule` 的 `standing=true` 登记常驻救援，`false` 关闭。以 `rule_enabled`、`rule_disabled` 和角色的 `rescue_rule` 确认设置。语音宿主在新鲜战况下另行下达治疗和跟随动作。外部控制器使用这些持续偏好也需要自行轮询驱动。未指定 standing 的限时规则按旧接口在游戏内执行。
 - 当前按游戏可用参数识别治疗 6421～6424、增益 6050 和 6600、攻击魔法 4000、攻击祷告 6010 和 6900。仅使用已装备的记忆和触媒。版本差异或特殊法术可返回 `unsupported`。
 - 动作名支持 `point`、`beckon`、`cheer`、`point_down`、`rest`，也可以用 `happy` 和 `calm`。只有休息姿态可指定保持 500～10000 毫秒，默认 3 秒。队友指前和招手只作表演。
 
@@ -122,8 +125,8 @@ Test-Path .\agent\skills\er-echo-role\SKILL.md
 
 ## 7. 暂停、调整或切回 v1
 
-- 用 Ctrl+C 退出角色即可暂停，恢复时重新启动角色。若只需观察，启动 Bridge 时去掉 `--control session --slots 2`。只有所选入口的第一个持续会话可以写入。[协议与工具定义](v1.schema.json)
-- 调整权限前先退出角色、Bridge 和游戏。在 `enable` 与 `serve` 两条命令后使用相同的选项，如 `--port 7812 --slots 1 2 --perception party`，再重启游戏和角色。角色端多号位写作 `--slots 1,2`，`--slots all` 仅控制已授权、存活的成员。感知范围从小到大依次为 `party`（队伍）、`shared`（玩家锁定或队友有交战证据的敌人）和 `open`（还包括 35 米内未确认的候选，可能透露隐藏信息）。
+- 用 Ctrl+C 退出角色即可暂停，恢复时重新启动角色。若只需观察，启动 Bridge 时去掉 `--control session --slots 1`。只有所选入口的第一个持续会话可以写入。[协议与工具定义](v1.schema.json)
+- 调整权限前先退出角色、Bridge 和游戏。在 `enable` 与 `serve` 两条命令后使用相同的选项，如 `--port 7812 --slots 1 2 --perception party`，再重启游戏和角色。角色端多号位写作 `--slots 1,2`，`--slots all` 仅控制已授权、存活的成员。常规接入统一使用 `open`。底层命令的 `party` 仅显示队伍。旧命令中的 `shared` 会按 `open` 处理。
 - 使用 Setup 导表、旧 Director 或旧 IPC 工具前，先停止角色、Bridge 并退出游戏。运行下方命令再重启游戏。同一时间只启动一个监听者。停用保留本机密钥，重新启用时可复用。
 
 ```powershell

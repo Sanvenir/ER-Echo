@@ -6,7 +6,7 @@ use eldenring::cs::{ChrInsExt, SoloParamRepository, SpEffectParam};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
-    mode: String,
+    pub(super) mode: String,
     forward_m: i32,
     right_m: i32,
     near_m: i32,
@@ -15,8 +15,17 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    pub(super) fn retreat(&self) -> bool {
+        self.mode == "retreat"
+    }
+
+    pub(super) fn cease(&self) -> bool {
+        self.mode == "cease"
+    }
+
     pub(super) fn valid(&self) -> bool {
-        matches!(self.mode.as_str(), "once" | "hold" | "follow")
+        (matches!(self.mode.as_str(), "once" | "hold" | "follow")
+            || (matches!(self.mode.as_str(), "cease" | "retreat" | "resume") && self.forward_m == 0 && self.right_m == 0))
             && (-10..=10).contains(&self.forward_m)
             && (-10..=10).contains(&self.right_m)
             && self.forward_m.pow(2) + self.right_m.pow(2) <= 100
@@ -83,13 +92,11 @@ pub(super) fn available() -> bool {
 enum State {
     Move,
     Guard,
-    Battle,
 }
 
 fn encode(state: State, origin: Pos, heading: f32, anchor: Pos) -> Option<u32> {
     let payload = match state {
         State::Guard => 0,
-        State::Battle => 1 << 17,
         State::Move => {
             let (dx, dz) = (anchor.0 - origin.0, anchor.2 - origin.2);
             let steps = (dx.hypot(dz) * 5.).round() as u32;
@@ -141,7 +148,7 @@ pub(super) fn send(chr: &mut ChrIns, bits: u32, trigger: i32) -> bool {
 
 // Physics coordinates are relative to a streaming origin. Accept a jump
 // only when player and companion independently confirm the same grid shift.
-fn shift(before: Pos, after: Pos, buddy_before: Pos, buddy_after: Pos) -> Option<Pos> {
+pub(super) fn shift(before: Pos, after: Pos, buddy_before: Pos, buddy_after: Pos) -> Option<Pos> {
     fn axis(host: f32, buddy: f32) -> Option<f32> {
         if host.abs() < 4. && buddy.abs() < 4. {
             return Some(0.);
@@ -156,17 +163,138 @@ fn shift(before: Pos, after: Pos, buddy_before: Pos, buddy_after: Pos) -> Option
     ))
 }
 
+fn translate(point: &mut Pos, delta: Pos) {
+    point.0 += delta.0;
+    point.1 += delta.1;
+    point.2 += delta.2;
+}
+
+// Keep both movement and actual progress. Walking around a corner deserves
+// more time than standing still, but moving in circles must still time out.
+// A waypoint is a suggestion to the native pathfinder. Never warp or claim
+// the path is passable until the actor actually moves.
+pub(super) struct Route {
+    origin: Pos,
+    goal: Pos,
+    advanced: u64,
+    last_pos: Pos,
+    moved: u64,
+    state: &'static str,
+    attempts: u8,
+    waypoint: Option<(Pos, Pos, u64)>,
+}
+
+impl Route {
+    pub(super) fn new(actor: Pos, goal: Pos, now: u64) -> Self {
+        Self {
+            origin: actor,
+            goal,
+            advanced: now,
+            last_pos: actor,
+            moved: now,
+            state: "approaching",
+            attempts: 0,
+            waypoint: None,
+        }
+    }
+
+    pub(super) fn state(&self) -> &'static str {
+        self.state
+    }
+
+    pub(super) fn rebase(&mut self, delta: Pos) {
+        translate(&mut self.origin, delta);
+        translate(&mut self.goal, delta);
+        translate(&mut self.last_pos, delta);
+        if let Some((point, destination, _)) = &mut self.waypoint {
+            translate(point, delta);
+            translate(destination, delta);
+        }
+    }
+
+    pub(super) fn reset(&mut self, actor: Pos, goal: Pos, now: u64, state: &'static str) {
+        *self = Self::new(actor, goal, now);
+        self.state = state;
+    }
+
+    pub(super) fn update(&mut self, actor: Pos, goal: Pos, now: u64) -> Result<Pos, &'static str> {
+        let d = dist3(actor, goal);
+        let previous = dist3(self.origin, self.goal);
+        if dist3(self.last_pos, actor) >= 0.55 {
+            self.moved = now;
+            self.last_pos = actor;
+        }
+        if let Some((via, destination, until)) = self.waypoint {
+            if now < until && dist3(actor, via) > 2.1 && dist3(goal, destination) < 3.0 {
+                return Ok(via);
+            }
+            self.waypoint = None;
+        }
+        // A running target can keep the gap constant. Closing on the
+        // previous goal counts if the target and the actor have both moved.
+        if d + 0.35 < previous
+            || (dist3(self.goal, goal) > 0.5
+                && dist3(actor, self.origin) > 0.5
+                && dist3(actor, self.goal) + 0.35 < previous)
+        {
+            *self = Self::new(actor, goal, now);
+            return Ok(goal);
+        }
+        let elapsed = now.saturating_sub(self.advanced);
+        let stationary = now.saturating_sub(self.moved);
+        if elapsed >= 12_000 || (elapsed >= 8000 && stationary >= 1800) {
+            log::info!(
+                "agent navigation: no_progress gap={d:.1}m idle={stationary}ms without_gain={elapsed}ms detours={}",
+                self.attempts
+            );
+            return Err("no_progress");
+        }
+        // First refresh the direct goal. Only probe short side steps when
+        // the actor has stopped. Don't interrupt a moving native detour.
+        self.state = if elapsed >= 11_000 || (elapsed >= 6800 && stationary >= 1200) {
+            "stalled"
+        } else if stationary >= 1200 {
+            "repathing"
+        } else {
+            "approaching"
+        };
+        if self.state == "repathing"
+            && self.attempts < 2
+            && elapsed >= 2600 + 2100 * u64::from(self.attempts)
+        {
+            let (dx, dz) = (goal.0 - actor.0, goal.2 - actor.2);
+            let length = dx.hypot(dz);
+            if length > 0.1 {
+                let (x, z) = (dx / length, dz / length);
+                let side = if self.attempts == 0 { 3.5 } else { -3.5 };
+                let ahead = length.min(2.);
+                let via = (
+                    actor.0 + ahead * x + side * z,
+                    actor.1,
+                    actor.2 + ahead * z - side * x,
+                );
+                self.attempts += 1;
+                self.waypoint = Some((via, goal, now + 1600));
+                log::info!(
+                    "agent navigation: detour={} gap={d:.1}m idle={stationary}ms",
+                    self.attempts
+                );
+                return Ok(via);
+            }
+        }
+        Ok(goal)
+    }
+}
+
 pub(super) struct Order {
     plan: Plan,
     anchor: Pos,
     host: Pos,
     actor: Pos,
     travel_origin: Pos,
-    progress_anchor: Pos,
-    progress_actor: Pos,
+    route: Route,
     returning: bool,
-    closest: f32,
-    progress_at: u64,
+    airborne: Option<u64>,
     sent: Option<(State, Pos, u64)>,
 }
 
@@ -184,7 +312,7 @@ impl Order {
         let body = &world.main_player.as_ref().ok_or("unavailable")?.chr_ins;
         let host = pos(body).ok_or("unavailable")?;
         let actor = pos(chr).ok_or("unavailable")?;
-        let anchor = plan.destination(body, host).ok_or("unavailable")?;
+        let anchor = if plan.cease() { actor } else { plan.destination(body, host).ok_or("unavailable")? };
         gesture::reserve_position(chr, TRIGGER, frame)?;
         Ok(Self {
             plan: plan.clone(),
@@ -193,23 +321,25 @@ impl Order {
             actor,
             returning: true,
             travel_origin: actor,
-            progress_anchor: anchor,
-            progress_actor: actor,
-            closest: f32::INFINITY,
-            progress_at: now,
+            route: Route::new(actor, anchor, now),
+            airborne: None,
             sent: None,
         })
+    }
+
+    pub(super) fn navigation(&self) -> &'static str {
+        self.route.state()
     }
 
     pub(super) fn tick(
         &mut self,
         world: &WorldChrMan,
         chr: &mut ChrIns,
-        field: &battle::Field,
+        _field: &battle::Field,
         frame: u64,
         now: u64,
     ) -> Option<Status> {
-        match self.update(world, chr, field, frame, now) {
+        match self.update(world, chr, frame, now) {
             Ok(status) => status,
             Err(code) => Some(("failed", code)),
         }
@@ -219,11 +349,10 @@ impl Order {
         &mut self,
         world: &WorldChrMan,
         chr: &mut ChrIns,
-        field: &battle::Field,
         frame: u64,
         now: u64,
     ) -> Result<Option<Status>, &'static str> {
-        if crate::movement::inventory_open() || !companion_command::grounded(chr) {
+        if crate::movement::inventory_open() {
             return Err("interrupted");
         }
         let once = self.plan.mode == "once";
@@ -233,70 +362,59 @@ impl Order {
         let body = &world.main_player.as_ref().ok_or("unavailable")?.chr_ins;
         let host = pos(body).ok_or("unavailable")?;
         let actor = pos(chr).ok_or("unavailable")?;
-        let delta = shift(self.host, host, self.actor, actor).ok_or("unreachable")?;
+        let delta = shift(self.host, host, self.actor, actor).ok_or("position_changed")?;
         self.host = host;
         self.actor = actor;
-        for point in [
-            &mut self.travel_origin,
-            &mut self.progress_anchor,
-            &mut self.progress_actor,
-        ] {
-            point.0 += delta.0;
-            point.1 += delta.1;
-            point.2 += delta.2;
-        }
-        if self.plan.mode == "follow" {
+        translate(&mut self.travel_origin, delta);
+        self.route.rebase(delta);
+        if self.plan.cease() {
+            // Do not turn a stop into a return trip after knockback.
+            self.anchor = actor;
+        } else if self.plan.mode == "follow" {
             self.anchor = self.plan.destination(body, host).ok_or("unavailable")?;
         } else {
-            self.anchor.0 += delta.0;
-            self.anchor.1 += delta.1;
-            self.anchor.2 += delta.2;
+            translate(&mut self.anchor, delta);
         }
+        // A short hop down a slope must not abandon the order. Continue
+        // checking the reservation and the world, but do not steer in air.
+        if !companion_command::grounded(chr) {
+            self.sent = None;
+            if now.saturating_sub(*self.airborne.get_or_insert(now)) > 1200 {
+                return Err("interrupted");
+            }
+            return Ok(None);
+        }
+        self.airborne = None;
         let d = dist3(actor, self.anchor);
         // Too distant, directly above or below, or no local ground to share.
         let height = (actor.1 - self.anchor.1).abs();
-        if d > 50. || height > 5. || (height > 2. && d < height + 1.) {
-            return Err("unreachable");
+        if d > 50. {
+            log::info!(
+                "agent position: position_too_far mode={} gap={d:.1}m",
+                self.plan.mode
+            );
+            return Err("position_too_far");
+        }
+        if height > 5. || (height > 2. && d < height + 1.) {
+            log::info!(
+                "agent position: height_gap mode={} gap={d:.1}m height={height:.1}m",
+                self.plan.mode
+            );
+            return Err("height_gap");
         }
         self.returning = self.plan.needs_move(d, self.returning) || height > 1.5;
         if once && !self.returning {
             return Ok(Some(("completed", "arrived")));
         }
-        let chase = self.plan.chase_m as f32;
-        let fighting = !once
-            && d <= chase
-            && height < 2.
-            && companion_command::focus_target::current_enemy(chr)
-                .filter(|&h| companion_command::focus_target::valid(world, h))
-                .and_then(|h| world.chr_ins_by_handle(&h))
-                // A remembered enemy behind cover cannot suspend a public order.
-                .filter(|enemy| field.observed(spawn(enemy)))
-                .and_then(|enemy| pos(enemy))
-                .is_some_and(|enemy| dist3(enemy, self.anchor) <= chase);
-        let state = if fighting {
-            State::Battle
-        } else if self.returning {
-            State::Move
+        // A formation order only licenses movement. A nearby enemy must not
+        // turn following or holding into an unsolicited combat order.
+        let (state, goal) = if self.returning {
+            (State::Move, self.route.update(actor, self.anchor, now)?)
         } else {
-            State::Guard
-        };
-        if state != State::Move {
             self.travel_origin = actor;
-            self.closest = f32::INFINITY;
-        } else if d < self.closest - 0.25
-            || (dist3(self.progress_anchor, self.anchor) > 0.5
-                && dist3(self.progress_actor, actor) > 0.5
-                && dist3(actor, self.progress_anchor) < self.closest - 0.25)
-        {
-            // A running player can keep the gap constant. Advancing on the
-            // previous follow point is progress, a moving goal alone is not.
-            self.progress_anchor = self.anchor;
-            self.progress_actor = actor;
-            self.closest = d;
-            self.progress_at = now;
-        } else if now.saturating_sub(self.progress_at) > 3200 {
-            return Err("unreachable");
-        }
+            self.route.reset(actor, self.anchor, now, "holding");
+            (State::Guard, self.anchor)
+        };
 
         let refresh = match self.sent {
             None => true,
@@ -305,20 +423,18 @@ impl Order {
                 age >= 120
                     && (state != old
                         || age >= 1200
-                        || (state == State::Move && age >= 300 && dist3(point, self.anchor) > 0.75))
+                        || (state == State::Move && age >= 300 && dist3(point, goal) > 0.75))
             }
         };
         if refresh {
             let heading = senses::heading(chr).ok_or("unavailable")?;
-            let bits = encode(state, actor, heading, self.anchor).ok_or("unreachable")?;
+            let bits = encode(state, actor, heading, goal).ok_or("unreachable")?;
             if !send(chr, bits, TRIGGER) {
                 return Err("unavailable");
             }
-            self.sent = Some((state, self.anchor, now));
+            self.sent = Some((state, goal, now));
         }
-        if (state == State::Move && dist3(self.travel_origin, actor) < 0.15)
-            || (state == State::Battle && self.returning)
-        {
+        if state == State::Move && dist3(self.travel_origin, actor) < 0.15 {
             return Ok(None);
         }
         let code = if state == State::Move {
@@ -353,7 +469,16 @@ mod tests {
 
     #[test]
     fn validates_formation_limits_before_computing_offsets() {
+        let mut stop = plan("cease");
+        assert!(!stop.valid());
+        stop.forward_m = 0;
+        stop.right_m = 0;
+        assert!(stop.valid() && stop.cease());
         assert!(plan("follow").valid());
+        stop.mode = "retreat".into();
+        assert!(stop.valid() && stop.retreat());
+        stop.right_m = 1;
+        assert!(!stop.valid());
         assert!(!plan("warp").valid());
         assert!(!Plan {
             forward_m: i32::MIN,
@@ -403,6 +528,88 @@ mod tests {
         assert!(f.needs_move(4., true));
         assert!(plan("hold").needs_move(2., false));
         assert!(!plan("once").needs_move(1.2, true));
+    }
+
+    #[test]
+    fn stationary_route_replans_both_sides_then_reports_a_stop() {
+        let actor = (0., 1., 0.);
+        let goal = (0., 1., 10.);
+        let mut route = Route::new(actor, goal, 0);
+        assert_eq!(route.update(actor, goal, 1000), Ok(goal));
+        assert_eq!(route.state(), "approaching");
+        assert_eq!(route.update(actor, goal, 1500), Ok(goal));
+        assert_eq!(route.state(), "repathing");
+        let via = route.update(actor, goal, 2700).unwrap();
+        assert!(via.0 > 0. && via.2 > 0. && dist3(via, actor) < 5.);
+        assert_eq!(route.update(actor, goal, 3500), Ok(via));
+        assert_eq!(route.update(actor, goal, 4400), Ok(goal));
+        let other = route.update(actor, goal, 4800).unwrap();
+        assert!(other.0 < 0. && other.2 > 0.);
+        assert_eq!(route.update(actor, goal, 6900), Ok(goal));
+        assert_eq!(route.state(), "stalled");
+        assert_eq!(route.update(actor, goal, 8000), Err("no_progress"));
+    }
+
+    #[test]
+    fn walking_around_an_obstacle_gets_more_time_but_not_an_unbounded_loop() {
+        let goal = (0., 0., 20.);
+        let mut route = Route::new((0., 0., 0.), goal, 0);
+        for step in 1..=10 {
+            let actor = (step as f32, 0., 0.);
+            assert_eq!(route.update(actor, goal, step * 1000), Ok(goal));
+            assert_eq!(route.state(), "approaching");
+        }
+        assert_eq!(route.update((11., 0., 0.), goal, 11_000), Ok(goal));
+        assert_eq!(route.state(), "stalled");
+        assert_eq!(
+            route.update((12., 0., 0.), goal, 12_000),
+            Err("no_progress")
+        );
+    }
+
+    #[test]
+    fn advancing_with_a_running_target_and_fighting_are_progress() {
+        let mut route = Route::new((0., 0., 0.), (0., 0., 10.), 0);
+        for step in 1..=14 {
+            let z = step as f32;
+            let goal = (0., 0., z + 10.);
+            assert_eq!(route.update((0., 0., z), goal, step * 1000), Ok(goal));
+            assert_eq!(route.state(), "approaching");
+        }
+        let actor = (0., 0., 22.);
+        let goal = (0., 0., 24.);
+        route.reset(actor, goal, 15_000, "engaged");
+        assert_eq!(route.state(), "engaged");
+        assert_eq!(route.update(actor, goal, 15_100), Ok(goal));
+        assert_eq!(route.state(), "approaching");
+    }
+
+    #[test]
+    fn changing_destination_clears_a_side_step_without_resetting_idle_time() {
+        let actor = (1., 0., 0.);
+        let goal = (12., 0., 0.);
+        let mut route = Route::new(actor, goal, 0);
+        let via = route.update(actor, goal, 2600).unwrap();
+        assert_ne!(via, goal);
+        let moving = (18., 0., 0.);
+        assert_eq!(route.update(actor, moving, 3000), Ok(moving));
+        assert_eq!(route.update(actor, moving, 8050), Err("no_progress"));
+    }
+
+    #[test]
+    fn streaming_rebase_preserves_detours_without_counting_them_as_advancement() {
+        let actor = (0., 0., 0.);
+        let goal = (10., 0., 0.);
+        let mut route = Route::new(actor, goal, 0);
+        let via = route.update(actor, goal, 2700).unwrap();
+        route.rebase((32., 0., 0.));
+        let new_actor = (32., 0., 0.);
+        let new_goal = (42., 0., 0.);
+        assert_eq!(
+            route.update(new_actor, new_goal, 3000),
+            Ok((via.0 + 32., via.1, via.2))
+        );
+        assert_eq!(route.update(new_actor, new_goal, 8050), Err("no_progress"));
     }
 
     #[test]

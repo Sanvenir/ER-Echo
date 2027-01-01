@@ -17,6 +17,10 @@ class Stopped(Exception):
     """Release the session. Resuming is an explicit player operation."""
 
 
+class ObservationUnavailable(Stopped):
+    """A read found no fresh game frame. Never raised for a write or receipt."""
+
+
 @dataclass
 class Request:
     tool: str
@@ -117,6 +121,9 @@ class Host:
 
     async def _forget(self, reason, *, keep_requests=False):
         await self._cancel_turn()
+        self._clear_state(reason, keep_requests=keep_requests)
+
+    def _clear_state(self, reason, *, keep_requests):
         self.events.clear()
         self.fresh_bind = False
         self.order = self.result = self.retry_after = None
@@ -128,6 +135,8 @@ class Host:
         start = self.clock()
         reply = await self.call("get_battlefield")
         if not reply["ok"]:
+            if reply["code"] == "unavailable":
+                raise ObservationUnavailable(reply["code"])
             raise Stopped(reply["code"])
         field = reply["data"]
         mode = field["perception"]
@@ -190,6 +199,8 @@ class Host:
                 raise Stopped("not_granted")
             if is_rule and len(slots) != 1:
                 raise Stopped("invalid")
+            if is_rule and value.get("standing") is False:
+                continue
             for slot in slots:
                 actor = members[slot]
                 equipped = equipped_spells(actor).get(value["spell_id"])
@@ -382,8 +393,8 @@ class Host:
             raise ValueError("receipt identity mismatch")
         # The schema validates state/code pairs. Check the action they attest to as well.
         completion = {"move": ("arrived",), "gesture": ("animation_finished",), "cancel": ("cancelled",),
-                      "focus": ("target_down",), "position": ("arrived",),
-                      "cast": ("effect_observed", "effect_unknown"), "set_rule": ("effect_unknown",)}
+                      "focus": ("target_down",), "position": ("arrived", "resumed"),
+                      "cast": ("effect_observed", "effect_unknown"), "set_rule": ("effect_unknown", "rule_enabled", "rule_disabled")}
         for row in rows:
             if row["state"] == "completed" and row["code"] not in completion[request.tool]:
                 raise ValueError("receipt action mismatch")
@@ -567,6 +578,8 @@ class Host:
                                 world_id=ctx["world_id"], after=self.cursor,
                                 timeout_ms=0 if self.cursor < old["cursor"] else wait_ms)
         if not reply["ok"] and reply["code"] != "world_changed":
+            if reply["code"] == "unavailable":
+                raise ObservationUnavailable(reply["code"])
             raise Stopped(reply["code"])
         page = reply.get("data")
         finished = self.turn is not None and self.turn.task.done()
@@ -634,6 +647,10 @@ class Host:
             if finished:
                 await self._finish()
             return
+        await self._autonomous()
+
+    async def _autonomous(self):
+        field = self.field
         if not self.role.proactive:
             self.events.clear()
             self.result = None

@@ -14,6 +14,8 @@ V2 增加[双向语音与插话](voice/v2.md)。G 负责控制台、字幕、输
 
 [V2 外放补验](voice/v2-echo.md)记录了同一段声音的新旧版本对照、真人插话、合成失真和游戏内回声。游戏实测中，默认麦克风只向独立测量程序提供音量与回声数据，实际指令来自固定合成文件。
 
+[V3 持续陪玩](voice/v3.md)沿用四方分工。G 处理现场控制权、三项设置、独立工作台和安装后实测。B 实现[标准流控制台与只读面板](voice-harness/console.md)，R 实现[会话隔离和发言预算](voice-role/README.md)，V 实现[运行中切换、分句和语音偏好](voice-audio/session.md)。游戏写入仍由同一个角色宿主校验。公开包只带两名虚构角色，外部游戏通道留在对应控制台项目。
+
 | 会话 | 负责什么 | 建议主写路径 | V0 首次交付 |
 |---|---|---|---|
 | **G · 主会话** | 契约、共用样例、游戏能力、安装、集成、性能与实测 | `docs/voice*.md`、`docs/voice/`、`tests/fixtures/voice/`、`tests/test_voice_contract*.py`、`tests/test_voice_integration*.py`、`mod/`、`ai/`、`tools/` | V0a 契约、样例、校验器和基线清单。V0b 组装入口与跨进程回放 |

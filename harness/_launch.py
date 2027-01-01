@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 
 
@@ -56,6 +57,10 @@ def command(kind, argv):
     if not exe and kind == "dsh" and os.name == "nt":
         desktop = (Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local"))
                    / "Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd")
+        if desktop.is_file():
+            exe = str(desktop)
+    if not exe and kind == "mcode" and os.name == "nt":
+        desktop = Path.home() / ".minimax-code/mcode.cmd"
         if desktop.is_file():
             exe = str(desktop)
     return (exe or kind, "acp")
@@ -130,6 +135,20 @@ def _job(pid):
     return kill
 
 
+# On Windows CreateProcess runs synchronously even in create_subprocess_exec.
+# Starting desktop DSH can take longer than an entire Bridge read deadline.
+# Start our small bundled interpreter on the event loop and let that process
+# launch ACP. It shares the original pipes, without buffering any ACP bytes.
+# Wait for the parent to install its Job before starting any descendants.
+_WINDOWS_ACP = """
+import os, subprocess, sys
+if os.read(0, 1) != b'1':
+    sys.exit(1)
+sys.exit(subprocess.call(sys.argv[1:], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr,
+                         creationflags=subprocess.CREATE_NO_WINDOW))
+"""
+
+
 class Child:
     def __init__(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="echo-", ignore_cleanup_errors=True)
@@ -138,6 +157,9 @@ class Child:
 
     async def start(self, kind, argv, limit):
         args, self.cwd, env = prepare(kind, argv, Path(self.tmp.name))
+        delegated = os.name == "nt" and kind in ("dsh", "mcode")
+        if delegated:
+            args = [sys.executable, "-I", "-B", "-S", "-c", _WINDOWS_ACP, *args]
         flags = (dict(creationflags=subprocess.CREATE_NO_WINDOW) if os.name == "nt"
                  else dict(start_new_session=True))
         self.proc = await asyncio.create_subprocess_exec(
@@ -145,6 +167,9 @@ class Child:
             cwd=self.cwd, env=env, limit=limit, **flags)
         if os.name == "nt":
             self.kill_job = _job(self.proc.pid)
+        if delegated:
+            self.proc.stdin.write(b"1")
+            await self.proc.stdin.drain()
 
     async def close(self):
         try:

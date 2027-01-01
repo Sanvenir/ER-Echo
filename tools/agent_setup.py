@@ -8,7 +8,31 @@ from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parents[1]
-AGENT_KEYS = {"enabled", "slots", "perception", "port", "directory"}
+AGENT_KEYS = {"enabled", "slots", "name", "perception", "port", "directory"}
+
+
+def read_settings(text):
+    """Return only the [agent] section. The caller decides which keys it supports."""
+    found = inside = False
+    entries = {}
+    for raw in text.lstrip("\ufeff").splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            inside = line.lower() == "[agent]"
+            if inside and found:
+                raise ValueError("Duplicate [agent] sections")
+            found |= inside
+        elif inside and not line.startswith((";", "#")) and "=" in line:
+            key, value = line.split("=", 1)
+            entries[key.strip().lower()] = value.strip()
+    return entries
+
+
+def parse_slots(value):
+    parts = re.split(r", *| +", value)
+    if len(set(parts)) != len(parts) or not all(re.fullmatch(r"10|[1-9]", s) for s in parts):
+        raise ValueError("Expected distinct slots from 1 to 10")
+    return tuple(map(int, parts))
 
 
 def configure(text, settings):
@@ -55,8 +79,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     enable = commands.add_parser("enable", help="initialize local credentials and select v2")
-    enable.add_argument("--slots", nargs="+", type=int, choices=range(1, 11), default=[2])
-    enable.add_argument("--perception", choices=("party", "shared", "open"), default="shared")
+    enable.add_argument("--slots", nargs="+", type=int, choices=range(1, 11),
+                        help="explicit slots, defaults to the current grant or slot 1")
+    enable.add_argument("--perception", choices=("party", "open"), default="open",
+                        type=lambda value: "open" if value == "shared" else value)
     enable.add_argument("--port", type=int, default=7811)
     commands.add_parser("disable", help="restore v1 without deleting local credentials")
     args = parser.parse_args()
@@ -67,11 +93,17 @@ def main():
         text = ini.read_bytes().decode("utf-8")
         settings = {}
         if args.command == "enable":
+            previous = read_settings(text)
+            active = previous.get("enabled") in ("true", "1")
+            if args.slots is None:
+                args.slots = parse_slots(previous.get("slots", "")) if active else (1,)
             if not 1 <= args.port <= 65535 or len(set(args.slots)) != len(args.slots):
                 parser.error("Use port 1..65535 and distinct slots.")
             folder = private_directory()
             settings = dict(slots=",".join(map(str, args.slots)), perception=args.perception,
                             port=args.port, directory=folder)
+            if active and previous.get("name") and len(args.slots) == 1:
+                settings["name"] = previous["name"]
         updated = configure(text, settings)
         if settings:
             from bridge.agent_local import initialize

@@ -27,6 +27,10 @@
 .PARAMETER CodeOnly
   仅打包本次 DLL 和许可到 build\payload-code-only，用于 CI 验证，不能安装。
 
+.PARAMETER WithSenseVoice
+  从 build\voice-asr 校验并打包本地模型和依赖。缺少 python-3.11.9-embed-amd64.zip 时，
+  构建机自动下载并核对官方嵌入版，玩家不需要联网、安装 Python 或修改 PATH。
+
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File er-echo\tools\package_payload.ps1
 #>
@@ -35,12 +39,14 @@ param(
     [switch]$SkipBuild,
     [string]$OutDir,
     [string]$Version = '0.5.0',
-    [switch]$CodeOnly
+    [switch]$CodeOnly,
+    [switch]$WithSenseVoice
 )
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot          # er-echo/
 if ($CodeOnly) {
+    if ($WithSenseVoice) { throw 'The offline ASR runtime is only for installable builds.' }
     if ($OutDir) { throw '-CodeOnly uses a dedicated output directory' }
     $OutDir = Join-Path $repo 'build\payload-code-only'
 }
@@ -134,7 +140,8 @@ $toolExclude = @(
     '_probe_magic*.py', 'analyze_dump.py', 'profile.*.json', '_inspect_regulation.mjs',
     'package_release.ps1', 'package_nexus.ps1', 'package_payload.ps1', 'package_plugin.ps1', 'build_all.ps1', 'publish_github_release.ps1', 'verify_release.py',
     'from_save', 'from_save_account', 'mambo_obs', '__pycache__', '*.pyc', 'Setup',
-    'game.key', 'endpoint.json', '.env*', 'agent_setup.py',
+    'game.key', 'endpoint.json', '.env*', 'agent_setup.py', 'stage_voice_sensevoice.py',
+    'voice_check.py', 'voice_session.py', 'voice_game.py', 'setup_agent.py',
     # 开发/自动化脚本：不随发布包分发（换 DLL、模拟按键、抓图、ESD 构建、打包脚本）。
     'auto_start.ps1', 'enter_game.ps1', 'focus_game.ps1', 'press_key.ps1', 'sit_grace.ps1',
     'shot.ps1', 'swap_dll_on_exit.ps1', 'watch_state.py', 'verify_after_restart.py',
@@ -156,14 +163,46 @@ foreach ($file in @(
     'voice\__init__.py', 'harness\__init__.py', 'harness\_acp.py',
     'harness\_launch.py', 'docs\voice\start.md',
     'voice\capture.py', 'voice\asr.py', 'voice\live.py', 'docs\voice\input.json',
-    'agent\voice_context.py', 'voice\context.py',
+    'agent\voice_context.py', 'agent\voice_semantics.py', 'agent\voice_tactics.py', 'voice\context.py',
     'agent\voice_feedback.py', 'harness\speech.py', 'voice\presentation.py',
     'voice\subtitles.py', 'voice\playback.py', 'voice\render.py', 'voice\echo.py',
-    'voice\echo_gate.py'
+    'voice\echo_gate.py', 'voice\action_log.py', 'voice\player.py', 'voice\sensevoice.py',
+    'echo_session.py', 'agent\voice_social.py', 'agent\voice_practice.py', 'agent\voice_transcript.py',
+    'harness\console.py', 'harness\demo_console.py',
+    'voice_store.py', 'agent\voice_pacts.py', 'harness\experience.py', 'docs\voice\v4.md',
+    'tools\voice_name.py', 'tools\voice_check.py', 'tools\voice_session.py', 'tools\voice_game.py', 'docs\voice\setup.md'
 )) {
     $parent = Split-Path -Parent $file
     $dest = if ($parent) { Join-Path $shared $parent } else { $shared }
     Copy-One (Join-Path $repo $file) $dest
+}
+
+if ($WithSenseVoice) {
+    Say '[..] 校验并复制本机 SenseVoice、CPU 运行库和嵌入版 Python ...' 'Cyan'
+    & python -B -S -X utf8 (Join-Path $repo 'tools\stage_voice_sensevoice.py') --fetch-python (Join-Path $shared 'voice_runtime')
+    if ($LASTEXITCODE -ne 0) { throw 'Offline SenseVoice staging failed' }
+    # The same test launcher works at the archive root and after installation.
+    $launcher = @'
+@echo off
+setlocal
+cd /d "%~dp0" || exit /b 1
+if exist "_internal\payload\shared\echo_voice.py" cd /d "_internal\payload\shared"
+if not exist "voice_runtime\model\model.int8.onnx" goto missing
+if not exist "echo_voice.py" goto missing
+if not exist "voice_runtime\python\python.exe" goto missing
+"voice_runtime\python\python.exe" -E -B -S -X utf8 -m echo_voice VOICE_ARGS
+if not errorlevel 1 exit /b 0
+echo Check the messages above. See docs\voice\setup.md.
+pause
+exit /b 1
+:missing
+echo Extract the complete ER Echo SenseVoice ZIP before running this launcher.
+pause
+exit /b 2
+'@
+    Write-Crlf (Join-Path $shared 'Voice-PTT-Test.cmd') ($launcher.Replace('VOICE_ARGS','--ptt-test --asr sensevoice'))
+    Write-Crlf (Join-Path $shared 'Voice-Role-Test.cmd') ($launcher.Replace('VOICE_ARGS','--role-test --listen ptt --asr sensevoice --share-transcript --ptt-diagnostics --player-subtitles console'))
+    Write-Crlf (Join-Path $shared 'Voice-PTT-Game.cmd') ($launcher.Replace('VOICE_ARGS','--listen ptt --asr sensevoice --ptt-diagnostics --player-subtitles overlay --subtitles overlay --mode A --slots all --provider local'))
 }
 
 # 内置档案（彩蛋 / 备用角色）：install\profiles\builtin_*.json -> payload\shared\profiles\
@@ -222,8 +261,9 @@ size at a Site of Grace. Resummon after changing weapons to refresh built-in ski
   tools\                     doctor.ps1 自检、导出工具、IPC 客户端
   bridge\                    旧版 Director 或本机 Agent Bridge，二选一
   agent\                     可选角色宿主与 Skill，默认关闭
-  docs\voice\start.md        Voice V2 双向语音与字幕，麦克风和播音默认关闭
-  docs\agent\start.md        Agent 本机启停与回退说明（需 Python 3.11）
+  docs\voice\setup.md        从 Setup「语音助手」开始，默认关闭，语音版已带 Python 3.11
+  docs\voice\start.md        Voice V4 角色陪玩与控制台，麦克风和播音默认关闭
+  docs\agent\start.md        Agent 本机启停与回退说明
   docs\                      安装 / 插件 / Convergence / 使用说明
   LICENSES\ THIRD-PARTY-LICENSES.txt
 

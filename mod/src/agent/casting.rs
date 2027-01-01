@@ -12,6 +12,8 @@ use std::sync::atomic::AtomicBool;
 const SIGNAL: i32 = 13712;
 const ENEMY: i32 = 13717;
 const ACK: u32 = 6810;
+const PLAYER_LEASH: f32 = 35.;
+const HEAL_DISTANCE: f32 = 2.5;
 static PLAYER_COVERED: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn covers_player() -> bool {
@@ -41,10 +43,14 @@ pub(super) struct Request {
     pub(super) enemy_id: Option<String>,
 }
 impl Request {
+    pub(super) fn rescue(&self) -> bool {
+        self.aim == "rescue"
+    }
+
     pub(super) fn valid(&self) -> bool {
         self.spell_id > 0
             && match self.aim.as_str() {
-                "player" | "self" => self.enemy_id.is_none(),
+                "player" | "rescue" | "self" => self.enemy_id.is_none(),
                 "enemy" => self.enemy_id.as_deref().is_some_and(valid_id),
                 _ => false,
             }
@@ -54,11 +60,15 @@ impl Request {
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Rule {
+    pub(super) standing: Option<bool>,
     hp_pct: u8,
     spell_id: i32,
     cooldown_ms: u64,
 }
 impl Rule {
+    pub(super) fn view(&self) -> Value {
+        json!({"spell_id":self.spell_id, "hp_pct":self.hp_pct, "cooldown_ms":self.cooldown_ms})
+    }
     pub(super) fn valid(&self) -> bool {
         (10..=90).contains(&self.hp_pct)
             && self.spell_id > 0
@@ -94,7 +104,7 @@ fn pulse(
 ) -> Result<(), &'static str> {
     let bits = match spell {
         Some(s) => packet(s.id, s.slot),
-        None => packet(0, 0), // rule's approach step
+        None => packet(0, 0), // Lua follows the live host, without sending spell input.
     }
     .ok_or("unsupported")?;
     let routing = (slot - 1) | ((enemy as usize) << 4);
@@ -167,11 +177,108 @@ fn gap(chr: &ChrIns, other: &ChrIns) -> Result<f32, &'static str> {
     distance(pos(chr), pos(other)).ok_or("unavailable")
 }
 
+// Give the host a little room to move while the cast winds up. If a crowded
+// formation prevents getting closer, the spell's own radius is still valid.
+#[derive(Default)]
+struct Approach {
+    best: Option<f32>,
+    progress: u64,
+}
+impl Approach {
+    fn needed(&mut self, distance: f32, range: f32, now: u64) -> Result<bool, &'static str> {
+        if distance > PLAYER_LEASH {
+            return Err("out_of_range");
+        }
+        if self.best.is_none_or(|best| distance + 0.25 < best) {
+            self.best = Some(distance);
+            self.progress = now;
+        }
+        let stalled = now.saturating_sub(self.progress);
+        if distance <= range && (distance <= HEAL_DISTANCE || stalled >= 900) {
+            self.best = None;
+            return Ok(false);
+        }
+        if stalled >= 3500 {
+            return Err("no_progress");
+        }
+        Ok(true)
+    }
+}
+
+// Compare the actual recipients of an area prayer without treating another
+// character's HP gain as proof that the requested target was healed.
+struct HealTrace {
+    player: i32,
+    caster: i32,
+    allies: Vec<(usize, Spawn, i32)>,
+}
+impl HealTrace {
+    fn ally(world: &WorldChrMan, who: Spawn, slot: usize) -> Option<&ChrIns> {
+        let ally = world.chr_ins_by_handle(&who.0)?;
+        (spawn(ally) == who
+            && spirit::is_clone(ally)
+            && spirit::companion_slot(world, ally)? + 1 == slot)
+            .then_some(ally)
+    }
+
+    fn capture(
+        world: &WorldChrMan,
+        chr: &ChrIns,
+        actors: &[Actor],
+        player: i32,
+        caster: i32,
+    ) -> Self {
+        // Use only the session's slot list and revalidate each live spawn on
+        // both sides of the cast. Never log names, handles or spawn addresses.
+        let allies = actors
+            .iter()
+            .filter_map(|actor| {
+                if actor.handle.0 == chr.field_ins_handle {
+                    return None;
+                }
+                let slot = actor.target.slot;
+                let ally = Self::ally(world, actor.handle, slot)?;
+                if gap(chr, ally).ok()? > 8.0 {
+                    return None;
+                }
+                Some((slot, actor.handle, vitals(ally)?.0))
+            })
+            .collect();
+        Self {
+            player,
+            caster,
+            allies,
+        }
+    }
+
+    fn report(
+        &self,
+        world: &WorldChrMan,
+        slot: usize,
+        aim: &str,
+        player: i32,
+        caster: i32,
+        result: &str,
+    ) {
+        let changes: Vec<_> = self
+            .allies
+            .iter()
+            .filter_map(|&(slot, who, before)| {
+                let ally = Self::ally(world, who, slot)?;
+                Some(format!("{slot}:{before}->{}", vitals(ally)?.0))
+            })
+            .collect();
+        log::info!(
+            "agent heal: slot={slot} aim={aim} result={result} player_hp={}->{player} caster_hp={}->{caster} allies=[{}]",
+            self.player, self.caster, changes.join(",")
+        );
+    }
+}
+
 // A shared low-health episode must not race a second rule on another member.
 #[derive(Default)]
 pub(super) struct Rescue {
     owner: Option<Spawn>,
-    spent: bool,
     until: u64,
 }
 impl Rescue {
@@ -183,19 +290,19 @@ impl Rescue {
         }) {
             self.owner = None;
         }
-        if !tasks
-            .values()
-            .any(|t| t.cast.as_ref().is_some_and(|o| o.triggered))
-            && now >= self.until
-        {
-            self.spent = false;
+        if now >= self.until {
+            self.until = 0;
         }
+    }
+    fn finish(&mut self, until: u64) {
+        self.owner = None;
+        self.until = until;
     }
     fn claim(&mut self, who: Spawn, now: u64) -> bool {
         if self.owner == Some(who) {
             return true;
         }
-        if self.owner.is_some() || self.spent || now < self.until {
+        if self.owner.is_some() || now < self.until {
             return false;
         }
         self.owner = Some(who);
@@ -214,9 +321,8 @@ pub(super) struct Order {
     bound: bool,
     since: u64,
     next: u64,
-    best: f32,
-    progress: u64,
-    returning: bool,
+    approach: Approach,
+    heal_trace: Option<HealTrace>,
     sent: bool,
     input: Option<u64>,
     hit_points: i32,
@@ -230,6 +336,10 @@ pub(super) struct Order {
 }
 
 impl Order {
+    pub(super) fn waiting_rule(&self) -> bool {
+        self.rule.is_some() && !self.reserved && self.input.is_none()
+    }
+
     pub(super) fn casting(&self) -> bool {
         self.input.is_some()
     }
@@ -245,7 +355,7 @@ impl Order {
             return Err("unavailable");
         }
         let rule = a.rule.clone();
-        let spell = match &rule {
+        let mut spell = match &rule {
             Some(r) => Request {
                 spell_id: r.spell_id,
                 aim: "player".into(),
@@ -253,6 +363,11 @@ impl Order {
             },
             None => a.spell.clone().ok_or("unsupported")?,
         };
+        // The session owns the cease-fire that accompanies a withdrawal.
+        // Actual spell validation and evidence always target the host.
+        if spell.rescue() {
+            spell.aim = "player".into();
+        }
         let target = spell
             .enemy_id
             .as_ref()
@@ -269,7 +384,12 @@ impl Order {
                         )?,
                         None => 0.,
                     };
-                    if range > s.range_m {
+                    let limit = if spell.aim == "player" {
+                        PLAYER_LEASH
+                    } else {
+                        s.range_m
+                    };
+                    if range > limit {
                         return Err("out_of_range");
                     }
                 }
@@ -288,9 +408,8 @@ impl Order {
             bound: false,
             since: now,
             next: 0,
-            best: f32::INFINITY,
-            progress: now,
-            returning: false,
+            approach: Approach::default(),
+            heal_trace: None,
             sent: false,
             input: None,
             hit_points: 0,
@@ -323,11 +442,10 @@ impl Order {
         self.sent = false;
         self.started = false;
         self.launched = false;
-        self.returning = false;
+        self.approach = Approach::default();
+        self.heal_trace = None;
         self.since = now;
         self.next = now;
-        self.progress = now;
-        self.best = f32::INFINITY;
     }
 
     pub(super) fn tick(
@@ -338,10 +456,24 @@ impl Order {
         frame: u64,
         now: u64,
         rescue: &mut Rescue,
+        actors: &[Actor],
     ) -> Option<Status> {
-        let status = match self.update(world, chr, field, frame, now, rescue) {
+        let status = match self.update(world, chr, field, frame, now, rescue, actors) {
             Ok(status) => status,
-            Err(code) => ("failed", code),
+            Err(code) => {
+                if let Some(trace) = self.heal_trace.take() {
+                    if let (Some((hp, ..)), Some((caster, ..))) = (
+                        world
+                            .main_player
+                            .as_ref()
+                            .and_then(|host| vitals(&host.chr_ins)),
+                        vitals(chr),
+                    ) {
+                        trace.report(world, self.slot, &self.spell.aim, hp, caster, code);
+                    }
+                }
+                ("failed", code)
+            }
         };
         Some(status)
     }
@@ -354,6 +486,7 @@ impl Order {
         frame: u64,
         now: u64,
         rescue: &mut Rescue,
+        actors: &[Actor],
     ) -> Result<Status, &'static str> {
         let host = &world.main_player.as_ref().ok_or("unavailable")?.chr_ins;
         let (hp, max, ..) = vitals(host).ok_or("unavailable")?;
@@ -373,9 +506,6 @@ impl Order {
                         "armed"
                     },
                 ));
-            }
-            if self.triggered && !self.reserved {
-                return Ok(("running", "cooldown"));
             }
             if !self.triggered {
                 if now < self.cooldown {
@@ -470,6 +600,16 @@ impl Order {
                 self.started && gained && distance <= 3.5
             };
             if effect_seen {
+                if let Some(trace) = self.heal_trace.take() {
+                    trace.report(
+                        world,
+                        self.slot,
+                        &self.spell.aim,
+                        hp,
+                        actor_hp.0,
+                        "effect_observed",
+                    );
+                }
                 log::info!(
                     "agent cast: slot={} spell={id} observed hp={heal} fp={} elapsed={elapsed}",
                     self.slot,
@@ -477,61 +617,51 @@ impl Order {
                 );
                 if let Some(rule) = &self.rule {
                     self.cooldown = now + rule.cooldown_ms;
-                    rescue.until = now + 1000;
-                    rescue.spent = true;
+                    // An observed heal can leave a badly hurt player below
+                    // the threshold. Re-evaluate only after the shared delay.
+                    rescue.finish(self.cooldown);
+                    self.triggered = false;
                     self.reset(chr, frame, now);
                     return Ok(("running", "healed"));
                 }
                 return Ok(("completed", "effect_observed"));
-            }
-            if is_player && distance > 3.5 && !self.launched {
-                return Err("out_of_range");
             }
             if let Some(t) = target {
                 if !self.launched && native::current_enemy(chr) != Some(t.field_ins_handle) {
                     return Err("target_lost");
                 }
             }
+            // An acknowledged prayer cannot be steered. Even if the host
+            // moves away, finish observing it instead of issuing new input.
             if elapsed > 4200 {
-                return if self.started {
-                    Ok(("completed", "effect_unknown"))
-                } else {
-                    Err("interrupted")
-                };
+                if !self.started {
+                    return Err("interrupted");
+                }
+                if let Some(trace) = self.heal_trace.take() {
+                    trace.report(
+                        world,
+                        self.slot,
+                        &self.spell.aim,
+                        hp,
+                        actor_hp.0,
+                        "effect_unknown",
+                    );
+                }
+                return Ok(("completed", "effect_unknown"));
             }
             return Ok(("running", "casting"));
         }
         if now < self.next {
             return Ok((
                 "running",
-                if self.returning {
+                if self.rule.is_some() && self.approach.best.is_some() {
                     "returning"
                 } else {
                     "preparing"
                 },
             ));
         }
-        let data = spells::check(chr, id, &self.spell.aim);
-        if self.rule.is_some() && distance > 3.0 {
-            if distance > 35.0 {
-                return Err("out_of_range");
-            }
-            if distance + 0.25 < self.best {
-                self.best = distance;
-                self.progress = now;
-            } else if now.saturating_sub(self.progress) > 3500 {
-                return Err("unreachable");
-            }
-            self.returning = true;
-            pulse(chr, self.slot, None, false)?;
-            self.next = now + 550;
-            return Ok(("running", "returning"));
-        }
-        if self.returning {
-            self.returning = false;
-            self.since = now;
-        }
-        let spell = match data {
+        let spell = match spells::check(chr, id, &self.spell.aim) {
             Err("no_fp") if self.rule.is_some() => {
                 self.reset(chr, frame, now);
                 self.triggered = false;
@@ -541,6 +671,34 @@ impl Order {
             }
             other => other?,
         };
+        if is_player && (!self.sent || distance > spell.range_m || self.approach.best.is_some()) {
+            let returning = self.approach.best.is_some();
+            if self.approach.needed(distance, spell.range_m, now)? {
+                if !returning {
+                    log::info!(
+                        "agent heal: slot={} approach distance={distance:.1}m",
+                        self.slot
+                    );
+                }
+                pulse(chr, self.slot, None, false)?;
+                self.next = now + 550;
+                return Ok((
+                    "running",
+                    if self.rule.is_some() {
+                        "returning"
+                    } else {
+                        "preparing"
+                    },
+                ));
+            }
+            if returning {
+                self.since = now;
+                log::info!(
+                    "agent heal: slot={} in_range distance={distance:.1}m",
+                    self.slot
+                );
+            }
+        }
         if distance > spell.range_m {
             return Err("out_of_range");
         }
@@ -565,16 +723,20 @@ impl Order {
             actor_hp.0
         };
         self.hit_source = target.and_then(senses::attacker);
+        if spell.kind == "heal" {
+            self.heal_trace = Some(HealTrace::capture(world, chr, actors, hp, actor_hp.0));
+        }
         self.fp = actor_hp.2;
         self.buff_before = buff(chr, id);
         self.bullets = bullets(owner, id);
         if !self.sent {
             log::info!(
-                "agent cast: slot={} spell={id} memory={} fp={} cost={} distance={distance:.1}",
+                "agent cast: slot={} spell={id} memory={} fp={} cost={} distance={distance:.1} aim={}",
                 self.slot,
                 spell.slot,
                 self.fp,
-                spell.fp_cost
+                spell.fp_cost,
+                self.spell.aim
             );
         }
         pulse(chr, self.slot, Some(spell), target.is_some())?;
@@ -601,16 +763,50 @@ mod tests {
         let mut group = Rescue::default();
         assert!(group.claim(actor(1), 10));
         assert!(!group.claim(actor(2), 11));
-        group.spent = true;
-        group.until = 1200;
+        group.finish(1200);
         group.refresh(&HashMap::new(), 1100);
         assert!(!group.claim(actor(2), 1150));
         group.refresh(&HashMap::new(), 1200);
         assert!(group.claim(actor(2), 1200));
     }
     #[test]
+    fn withdrawal_heal_must_not_target_an_enemy() {
+        let mut spell = Request {
+            spell_id: 6421,
+            aim: "rescue".into(),
+            enemy_id: None,
+        };
+        assert!(spell.valid() && spell.rescue());
+        spell.enemy_id = Some("E1".into());
+        assert!(!spell.valid());
+    }
+    #[test]
+    fn direct_heal_approaches_after_recall_and_tracks_player() {
+        let mut path = Approach::default();
+        assert_eq!(path.needed(35.1, 3., 0), Err("out_of_range"));
+        assert_eq!(path.needed(35., 3., 0), Ok(true));
+        assert_eq!(path.needed(3.4, 3., 3050), Ok(true));
+        assert_eq!(path.needed(2.5, 3., 3600), Ok(false));
+        assert_eq!(path.needed(5., 3., 4200), Ok(true));
+        assert_eq!(path.needed(2.9, 3., 4800), Ok(true));
+        assert_eq!(path.needed(2.9, 3., 5800), Ok(false));
+        assert_eq!(path.needed(3.4, 3., 6300), Ok(true));
+        assert_eq!(path.needed(3.4, 3., 9900), Err("no_progress"));
+    }
+    #[test]
+    fn rescue_can_repeat_only_after_shared_cooldown() {
+        let mut group = Rescue::default();
+        assert!(group.claim(actor(2), 1000));
+        group.finish(6100);
+        assert!(!group.claim(actor(2), 6099));
+        assert!(!group.claim(actor(1), 6099));
+        assert!(group.claim(actor(2), 6100));
+        assert!(!group.claim(actor(1), 6100));
+    }
+    #[test]
     fn exact_threshold_and_live_only() {
         let rule = Rule {
+            standing: None,
             spell_id: 6422,
             hp_pct: 60,
             cooldown_ms: 5000,

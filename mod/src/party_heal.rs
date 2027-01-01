@@ -128,6 +128,13 @@ fn steps(distance: f32) -> Option<u32> {
 
 pub(super) fn pulse(world: &mut WorldChrMan, frame: u64) -> Option<FieldInsHandle> {
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if state.pending.is_some_and(|(id, _)| crate::agent::controlled(id)) {
+        state.pending = None;
+        state.attempts = 0;
+    }
+    if state.casting.is_some_and(|(id, _)| crate::agent::controlled(id)) {
+        state.casting = None;
+    }
     let flags = unsafe { CSEventFlagMan::instance_mut() }.ok()?;
     let bank = &mut flags.virtual_memory_flag;
     if bank.get_flag(ARMED) {
@@ -173,6 +180,7 @@ pub(super) fn pulse(world: &mut WorldChrMan, frame: u64) -> Option<FieldInsHandl
         for chr in world.summon_buddy_chr_set.characters() {
             let actor = chr.field_ins_handle;
             if !living(chr)
+                || crate::agent::controlled(actor)
                 || !grounded(chr)
                 || crate::gesture::actor_busy(actor)
                 || super::retaliating(actor)

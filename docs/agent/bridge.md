@@ -48,7 +48,7 @@ agent_send request_id=batch_0 qpc_ns=123456789000
 
 ## M3 联调
 
-DLL 发送 `hello.contract="1.2"`，Bridge 回显相同版本。双向证明使用 ASCII 文本 `ER-Echo/1.2|角色|session_id|nonce`。旧 DLL 保留 1.0 和 1.1 握手与各自的证明前缀。1.2 连接也接受完整 M1 最小快照和 M2 快照，方便 Rust 联调。旧快照没有的能力不补造，尝试新写入返回 `unsupported`。本地回顾同样可用于老版本。
+新版 DLL 发送 `hello.contract="1.2"` 并声明 `scoped=true`，Bridge 回显相同版本。首次 `lease` 同时提供 `slots`。DLL 只接管此列表与本地授权重合的号位，并在断开控制后交还原生 AI。缺少首条号位列表时，新 DLL 会拒绝握手，升级时请同步更新 Bridge。旧 DLL 未声明 `scoped` 时仍使用原有报文。双向证明使用 ASCII 文本 `ER-Echo/1.2|角色|session_id|nonce`。旧 DLL 保留 1.0 和 1.1 握手与各自的证明前缀。1.2 连接也接受完整 M1 最小快照和 M2 快照，方便 Rust 联调。旧快照没有的能力不补造，尝试新写入返回 `unsupported`。本地回顾同样可用于老版本。
 
 ### 先看谁能施法
 
@@ -109,7 +109,7 @@ DLL 在 `hello.contract` 声明 `1.1`，Bridge 在 `welcome.contract` 回显。�
 | `contacts[].bearing_deg`、`height_m`、`boss` | 相对玩家朝向的角度，右侧为正，范围 −180° 到 180°。另有高差和 Boss 标记 |
 | `engaged_by`、`attacking` | 已交战队友的号位数组、敌人正在攻击的号位。后者为 0 表示玩家，null 表示未知 |
 
-未知读数保留 null。收到 `contacts_changed` 后重读快照。游戏端先按感知过滤再生成事件与游标。Bridge 在 `party` 下不公开敌人，在 `shared` 下只接受 `player_lock` 和 `party_contact`，在 `open` 下才接受 `unconfirmed`。所有角色引用均从**该帧可见集合**转换，不可见时输出 null。仅当 DLL 沿用同一内部引用时才沿用原编号。重新发现后若 DLL 分配新引用，Bridge 也会分配新编号。换世界或断线后清空映射。
+未知读数保留 null。收到 `contacts_changed` 后重读快照。游戏端先按感知过滤再生成事件与游标。Bridge 在 `party` 下不公开敌人，接收旧版 `shared` 快照时只接受 `player_lock` 和 `party_contact`，在 `open` 下才接受 `unconfirmed`。所有角色引用均从**该帧可见集合**转换，不可见时输出 null。仅当 DLL 沿用同一内部引用时才沿用原编号。重新发现后若 DLL 分配新引用，Bridge 也会分配新编号。换世界或断线后清空映射。
 
 ### 从观察下令
 
@@ -154,7 +154,7 @@ python -B -m bridge.agent_cli session
 
 ```powershell
 python -B -m bridge.agent_server init
-python -B -m bridge.agent_server serve --port 0 --control session --slots 2 --perception shared
+python -B -m bridge.agent_server serve --port 0 --control session --slots 2
 ```
 
 - `init` 每个安装只执行一次。默认新建 `%LOCALAPPDATA%\ER-Echo\agent`，可通过 `ER_ECHO_AGENT_DIR` 指向独立的新目录。Windows 下先移除新目录的继承权限并仅授予当前用户 SID 完全控制。已有目录会拒绝初始化。不要放在仓库、游戏模组分发目录或共享目录中。
@@ -162,7 +162,7 @@ python -B -m bridge.agent_server serve --port 0 --control session --slots 2 --pe
 - 运行时还需分发 `docs/agent/v1.schema.json`，相对于仓库根保留现有位置。运行时不依赖 `tests/`。Bridge 自行选择另一个回环临时端口供本机客户端使用，将端口和每次启动随机生成的工具通道凭据写入同目录 `endpoint.json`。客户端只读此文件，双方用随机挑战验证身份。工具通道与游戏密钥独立。只在受信任的同一用户下运行，能读取该私有目录的进程属于信任范围。两条连接都限于本机，HMAC 不加密流量。每个目录只运行一个 Bridge。
 - 只读启动可省去 `--control` 和 `--slots` 两项。控制入口二选一，`session` 对应 CLI 长会话，`mcp` 对应完成初始化的 MCP。号位必须显式指定，`--slots 2` 只允许二号，`--slots 1 2` 允许两人。实际授权取本机选择和 DLL 各帧授权的交集。`--controller` 默认为 `local_role`，DLL 必须在快照中回传相同控制者。
 - 只有指定入口第一个持续会话可写，其他连接保持只读且不会自动接管。控制者退出时立即发 `active=false`，其余时间每 500 ms 续租。恢复陪玩须重新启动授权客户端并等新快照。缩小号位或改变感知时先关闭控制客户端，停止服务，再以新设置启动并清空宿主旧上下文。Bridge 重启后须重启工具进程。
-- `--perception` 默认 `shared`，也可选 `party` 或显式 `open`。DLL 应先过滤事件和候选，Bridge 再按快照声明的模式过滤候选，过滤后按首次可见顺序分配 E 编号。若 DLL 上报比本机允许范围更宽的模式，或中途变更感知，连接会关闭，避免通过游标泄露额外活动。
+- 命令行 `--perception` 默认 `open`，保留低级选项 `party`。旧的 `shared` 参数按 `open` 处理。DLL 应先过滤事件和候选，Bridge 再按快照声明的模式过滤候选，过滤后按首次可见顺序分配 E 编号。若 DLL 上报比本机允许范围更宽的模式，或中途变更感知，连接会关闭，避免通过游标泄露额外活动。
 
 ## 宿主与工具
 

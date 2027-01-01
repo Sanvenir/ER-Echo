@@ -337,7 +337,8 @@ fn check_follow_progress(
     for chr in world.summon_buddy_chr_set.characters() {
         let id = chr.field_ins_handle;
         let Some(pos) = world_pos(chr)
-            .filter(|&p| living(chr) && grounded(chr) && dist3(p, anchor) > 7.0)
+            .filter(|&p| living(chr) && !crate::agent::controlled(id)
+                && grounded(chr) && dist3(p, anchor) > 7.0)
         else {
             stalls.remove(&id);
             continue;

@@ -23,12 +23,14 @@ const RECONNECT: Duration = Duration::from_secs(2);
 pub(crate) struct Batch {
     pub session_id: String,
     pub active: bool,
+    pub slots: u16,
     pub lease_seq: u64,
     pub messages: Vec<Value>,
 }
 
 struct Link {
     session_id: String,
+    slots: u16,
     open: Arc<AtomicBool>,
     outgoing: SyncSender<Value>,
     active: bool,
@@ -91,6 +93,7 @@ impl Mailbox {
                     link.expire(Instant::now());
                     return Some(Batch {
                         session_id: link.session_id.clone(),
+                        slots: link.slots,
                         active: link.active,
                         lease_seq: link.lease_seq,
                         messages,
@@ -199,12 +202,14 @@ fn connect(addr: SocketAddrV4, dir: &Path, tx: &SyncSender<Update>) -> io::Resul
     let ready = authenticate(&welcome, &session, &key)?;
     write_line(reader.get_mut(), &ready)?;
     // First lease is the Bridge's acknowledgement of our proof, even in read-only mode.
-    let first = handshake_line(&mut reader, deadline)?;
+    let mut first = handshake_line(&mut reader, deadline)?;
+    let slots = take_slots(&mut first)?;
     let active = parse_lease(&first, &session)?;
     let open = Arc::new(AtomicBool::new(true));
     let (outgoing, rx) = sync_channel(CAPACITY);
     let mut link = Link {
         session_id: session.clone(),
+        slots,
         open: open.clone(),
         outgoing,
         active: false,
@@ -281,6 +286,21 @@ fn request_id(value: &Value) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
     })
+}
+
+// The Bridge's configured subset is immutable for this connection. Only
+// intersect it with the local grant, never treat the remote list as authority.
+fn take_slots(first: &mut Value) -> io::Result<u16> {
+    let slots = first.as_object_mut().and_then(|m| m.remove("slots")).ok_or_else(invalid)?;
+    let mut mask = 0u16;
+    for slot in slots.as_array().ok_or_else(invalid)? {
+        let n = slot.as_u64().filter(|n| (1..=10).contains(n)).ok_or_else(invalid)?;
+        if mask & (1 << n) != 0 {
+            return Err(invalid());
+        }
+        mask |= 1 << n;
+    }
+    Ok(mask)
 }
 
 fn parse_lease(msg: &Value, session: &str) -> io::Result<bool> {
@@ -405,7 +425,7 @@ impl<'de> Deserialize<'de> for Checked {
 }
 
 fn hello(session: &str) -> Value {
-    json!({"v":2, "type":"hello", "contract":CONTRACT, "session_id":session})
+    json!({"v":2, "type":"hello", "contract":CONTRACT, "session_id":session, "scoped":true})
 }
 
 fn authenticate(msg: &Value, session: &str, key: &[u8; 32]) -> io::Result<Value> {
@@ -525,6 +545,7 @@ mod tests {
         (
             Link {
                 session_id: id.into(),
+                slots: 1 << 2,
                 open: Arc::new(AtomicBool::new(true)),
                 outgoing,
                 active: false,
@@ -543,7 +564,17 @@ mod tests {
         let key = unhex(handshake["test_key_hex"].as_str().unwrap()).unwrap();
         let lines = &handshake["lines"];
         let session = lines[0]["session_id"].as_str().unwrap();
-        assert_eq!(hello(session), lines[0]);
+        let mut greeting = lines[0].clone();
+        greeting["scoped"] = json!(true);
+        assert_eq!(hello(session), greeting);
+        let mut lease = lines[3].clone();
+        lease["slots"] = json!([2, 10]);
+        assert_eq!(take_slots(&mut lease).unwrap(), (1 << 2) | (1 << 10));
+        assert_eq!(lease, lines[3]);
+        for bad in [json!([0]),json!([2,2]),json!([11]),json!([true]),json!(null)] {
+            lease["slots"] = bad;
+            assert!(take_slots(&mut lease).is_err());
+        }
         assert_eq!(authenticate(&lines[1], session, &key).unwrap(), lines[2]);
         assert!(parse_lease(&lines[3], session).unwrap());
         assert!(parse_lease(&lines[3], "other").is_err());

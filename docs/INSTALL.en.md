@@ -4,6 +4,16 @@
 
 Back up your save, close the game and quit any earlier Setup from the tray. Extract the entire Setup ZIP to a writable folder, keeping `_internal` beside `ER-Echo-Setup.exe`. Select `ELDEN RING\Game` or `Convergence3\ConvergenceER`. Click **Set up ER Echo**, then **Launch game**. Play offline only.
 
+### Optional Chinese voice commands
+
+The full voice ZIP includes Python 3.11 x64 and a local SenseVoice model. In **Voice Assistant**, choose **Check environment**, then **Mic test** or **Try a character**. Both tests work without the game. Hold F3, say “一号回来” (“Slot one, come back”), then release. Press F2 to mute or unmute and enter `/quit` to exit.
+
+After installing ER Echo, check **Enable voice** on either **Setup** or **Voice Assistant**, then click **Launch game**. Use the offline single-player profile. New installations default to slot 1. Select a companion and an optional nickname in Voice Assistant. This does not rename the saved character. Open perception lets the model see unengaged enemies within 35 m of you, including hidden ones. You can also choose **Set up voice** in advance while the game is closed. Both tabs share one setting, off by default and saved separately for each game folder.
+
+Next time, just click **Launch game**. The microphone activates only after your selected companion joins your party. Exiting the game closes the voice session and Bridge it started, even if you quit from the title screen. Enter `/quit` to stop voice early for the rest of this session. Uncheck **Enable voice** to skip automatic startup while keeping access. To restore legacy tools, close the game, uncheck **Enable voice** and choose **Disable access**.
+
+For input problems, [allow desktop microphone access and test the selected device](https://support.microsoft.com/en-us/windows/hardware/drivers/fix-microphone-problems). Spoken replies require a compatible [Simplified Chinese desktop voice](https://support.microsoft.com/en-us/accessibility/windows/narrator/appendix-a-supported-languages-and-voices). Captions work without one. See the [voice setup guide in Chinese](voice/setup.md) for details.
+
 ### Party size and health bars
 
 Both vanilla and The Convergence support **up to 10 companions**, excluding the player. New parties default to 3, or fewer if fewer profiles are available. Upgrades keep your saved size and lineup. When updating manually, replace both `er_echo.dll` and `script\096720_logic.luabnd.dcx` from the same build so recall and follow distances stay in sync.
@@ -34,7 +44,7 @@ If audio is missing, focus the game after loading and check the Windows volume m
 |---|---|---|
 | Game version | **1.17.2** — `eldenring.exe` product version `2.7.2.0` (worldwide) or `2.7.2.1` (JP) | DLL idles or the game crashes (RVA/AOB mismatch) |
 | OS | Windows 10/11 x64 | cannot load (x64 PE) |
-| Runtimes | **none** — no VC++ redist, no .NET, no Python | — |
+| Runtimes | The game DLL uses Windows libraries. The full voice ZIP includes Python. | Only if voice reports missing VC++ libraries, [install or repair the x64 runtime](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist). |
 | Loader | ME2 or me3 for vanilla, bundled me3 for Convergence | Missing DLL, menu or AI |
 | Network | Offline single player via Setup or the manual offline launcher | Online play risks a ban |
 | Saves | `.sl2` is never written; injection happens in memory | back it up anyway |

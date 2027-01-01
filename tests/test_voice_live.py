@@ -35,13 +35,44 @@ class InputTests(unittest.TestCase):
         rows = (("有人说二号回来",.91),("二号回来",.94))
         self.assertEqual(gate.hypotheses(rows,1,2),(None,"not_addressed",()))
 
-    def test_wake_timeout_not_extended_by_a_followup(self):
+    def test_wake_timeout_rolls_only_on_an_accepted_primary(self):
         gate = Gate("wake", Settings())
         self.assertEqual(gate.select("别叫小月回来", .98, 0, 1200)[1], "not_awake")
         self.assertEqual(gate.select("小月", .98, 1300, 2100)[1], "awake")
+        self.assertEqual(gate.until, 5100)
         self.assertEqual(gate.select("二号回来", .93, 5099, 6200)[0], "二号回来")
-        self.assertEqual(gate.select("回来", .93, 6300, 6900)[1], "not_awake")
-        self.assertEqual(gate.select("小月，二号 回来！", .93, 7100, 7900)[0], "二号回来")
+        self.assertEqual(gate.select("接下来去哪儿？", .93, 6300, 6900)[0], "接下来去哪儿?")
+        for text, score in (("嗯……", .99), ("……", .99), ("小月 /quit", .99), ("再来", .54),
+                            ("继续", None), ("啊", .93)):
+            gate.select(text, score, 7000, 7400)
+            self.assertEqual(gate.until, 9900)
+        self.assertEqual(gate.select("回来", .93, 9900, 10500)[1], "not_awake")
+        self.assertEqual(gate.select("小月，二号 回来！", .93, 11000, 11800)[0], "二号回来")
+
+    def test_sensevoice_rolling_window_and_explicit_durations(self):
+        gate = Gate("wake", Settings(engine="sensevoice"), explicit_sensevoice=True)
+        self.assertEqual(gate.select("二号回来", None, 0, 1200)[1], "not_awake")
+        self.assertEqual(gate.select("小月", None, 1300, 2100)[1], "awake")
+        self.assertEqual(gate.until, 17100)
+        self.assertEqual(gate.select("你觉得呢？", None, 17099, 18200)[1], "accepted")
+        self.assertEqual(gate.until, 33200)
+        self.assertEqual(gate.select("小悦，二号回来", None, 19100, 20000)[1], "unclear_name")
+        self.assertEqual(gate.select("继续", None, 33200, 34100)[1], "not_awake")
+        for ms in (0, 3000, 60000):
+            cfg = Settings(engine="sensevoice", followup_ms=ms)
+            gate = Gate("wake", cfg, explicit_sensevoice=True)
+            self.assertEqual(gate.select("小月，听得到吗", None, 100, 500)[1], "accepted")
+            self.assertEqual(gate.until, 500 + ms)
+            self.assertEqual(gate.select("再见", None, gate.until, gate.until + 300)[1], "not_awake")
+
+    def test_free_dialogue_preserves_full_utterance_and_ignores_noise(self):
+        gate = Gate("free", Settings(engine="sensevoice"), explicit_sensevoice=True)
+        for line in ("今天去哪", "他说二号回来", "先别动", "好", "停"):
+            self.assertEqual(gate.select(line, None, 1, 2), (line, "accepted"))
+        for line in ("。？！", "嗯……", "啊", "/quit", "小月 /quit", "小月"):
+            self.assertIsNone(gate.select(line, None, 1, 2)[0])
+        self.assertIsNone(gate.select("回来", .65, 1, 2)[0])
+        self.assertEqual(gate.until, 0)
 
     def test_open_requires_a_direct_address_and_retains_questions(self):
         gate = Gate("open", Settings())
@@ -63,19 +94,22 @@ class InputTests(unittest.TestCase):
         self.assertEqual(gate.select("二号回来", None, 0, 100)[0], "二号回来")
 
     def test_invalid_settings_do_not_enable_audio(self):
-        self.assertEqual(Settings.read(Path("docs/voice/input.json")), Settings())
+        self.assertEqual(Settings.read(Path("docs/voice/input.json")), Settings(followup_ms=3000, silence_ms=260))
         with tempfile.TemporaryDirectory() as root:
             path = Path(root)/"input.json"
             for obj in ({"name":"二号"}, {"name":"第一号"}, {"name":"不要"}, {"name":"他说"},
                         {"name":"全部"}, {"key":"f2"}, {"allow_unscored":"yes"}, {"device":True},
-                        {"listen":"open"}, {"share_transcript":True}, {"model":"./external"},
-                        {"silence_ms":121}, {"threshold":0}, {"min_confidence":.1}):
+                        {"listen":"open"}, {"share_transcript":True}, {"model":"./external"}, {"silence_ms":None},
+                        {"silence_ms":121}, {"threshold":0}, {"min_confidence":.1},
+                        {"followup_ms":None}, {"followup_ms":60001}, {"followup_ms":True}):
                 path.write_text(json.dumps(obj), encoding="utf8")
                 with self.assertRaises(ValueError, msg=obj):
                     Settings.read(path)
             path.write_text('{"key":"f2","key":"f5"}', encoding="utf8")
             with self.assertRaises(ValueError):
                 Settings.read(path)
+            path.write_text('{"followup_ms":60000}', encoding="utf8")
+            self.assertEqual(Settings.read(path).followup_ms, 60000)
 
     def test_wav_never_accepts_truncated_audio(self):
         with tempfile.TemporaryDirectory() as root:
@@ -114,6 +148,121 @@ class LocalInput(unittest.IsolatedAsyncioTestCase):
 
     def final(self):
         return [m for m in self.messages if m["kind"]=="final"]
+
+    def pair(self, *, complete=True):
+        """A second onset just 140 ms after the first segment's silence cutoff."""
+        self.voice.capture(self.voice.generation, "start", b"", 1000)
+        self.voice.capture(self.voice.generation, "end", b"first", 1100)
+        self.voice.capture(self.voice.generation, "start", b"", 1240)
+        if complete:
+            self.voice.capture(self.voice.generation, "end", b"second", 1900)
+
+    async def test_wake_continuation_during_decode_preserves_both_onsets(self):
+        self.assertTrue(await self.voice.switch("wake"))
+        self.recognizer.recognize.side_effect = [("小月", .99), ("接下来去哪", .98)]
+        with patch("voice.live.wire.now_ms", return_value=1240) as clock:
+            self.pair(complete=False)
+            clock.return_value = 1700  # First result arrives while still speaking.
+            await self.voice.pending
+            clock.return_value = 2100
+            self.voice.capture(self.voice.generation, "end", b"second", 2000)
+            await self.voice.pending
+        self.assertEqual([(m["kind"], m["at_ms"]) for m in self.messages],
+                         [("start", 1000), ("abort", 1100), ("start", 1240), ("final", 2000)])
+        self.assertEqual([m["text"] for m in self.final()], ["接下来去哪"])
+
+    async def test_free_buffers_one_complete_segment_and_ignores_duplicate_end(self):
+        self.cli.args = SimpleNamespace(provider="dsh", listen="free", share_transcript=True)
+        self.assertTrue(await self.voice.switch("free"))
+        self.recognizer.recognize.side_effect = [("你好", .99), ("今天去哪", .98)]
+        with patch("voice.live.wire.now_ms", return_value=1240) as clock:
+            self.pair()
+            clock.return_value = 2050
+            self.voice.capture(self.voice.generation, "end", b"duplicate", 1920)
+            self.send(self.voice.generation)  # A third segment cannot replace either.
+            await self.voice.pending
+        self.assertEqual([m["at_ms"] for m in self.messages], [1000, 1100, 1240, 1900])
+        self.assertEqual([m["text"] for m in self.final()], ["你好", "今天去哪"])
+        self.assertEqual([c.args[0] for c in self.recognizer.recognize.call_args_list],
+                         [b"first", b"second"])
+
+    async def test_echo_cannot_wake_or_extend_through_a_buffered_followup(self):
+        self.assertTrue(await self.voice.switch("wake"))
+        self.voice.replies = Mock()
+        self.cli.barge_in = Mock()
+        self.voice.replies.is_echo.side_effect = [True, False, False, True]
+        self.recognizer.recognize.side_effect = [("小月", .99), ("回来", .99)] * 2
+        for expected in (0, 5100):
+            with patch("voice.live.wire.now_ms", return_value=1240) as clock:
+                self.pair()
+                clock.return_value = 2100
+                await self.voice.pending
+            self.assertEqual(self.voice.gate.until, expected)
+        self.assertFalse(self.final())
+        self.assertEqual([c.args[1] for c in self.voice.replies.is_echo.call_args_list],
+                         [1000, 1240, 1000, 1240])
+
+    async def test_machine_reset_or_expired_decode_drops_the_buffer(self):
+        for action in ("mute", "device", "epoch", "stale", "text"):
+            with self.subTest(action=action), patch("voice.live.wire.now_ms", return_value=1240) as clock:
+                self.pair()
+                clock.return_value = 3000 if action == "stale" else 2000
+                if action == "mute":
+                    self.voice.mute(True)
+                    self.voice.mute(False)
+                elif action == "device":
+                    self.voice.capture(1, "offline", b"", 2000)
+                elif action == "epoch":
+                    self.host.epoch += 1
+                elif action == "text":
+                    self.voice.reset(replacing_with_text=True)
+                await self.voice.pending
+                self.assertIsNone(self.voice._followup)
+                self.assertFalse(self.final())
+                self.voice.reset()
+
+    async def test_f3_preempts_decode_and_buffered_sound(self):
+        with patch("voice.live.wire.now_ms", return_value=1240) as clock:
+            self.pair()
+            old = self.voice.pending
+            clock.return_value = 2100
+            for kind in ("ptt_down", "ptt_start", "end"):
+                self.voice.capture(0, kind, b"manual", 2100)
+            await self.voice.pending
+            self.assertTrue(old.cancelled())
+        self.recognizer.recognize.assert_called_once_with(b"manual")
+        self.assertEqual([m.get("source", m["kind"]) for m in self.messages],
+                         ["open", "abort", "ptt", "final"])
+
+    async def test_abort_discards_only_the_incomplete_followup(self):
+        with patch("voice.live.wire.now_ms", return_value=1240):
+            self.pair(complete=False)
+            self.voice.capture(0, "abort", b"", 1240)
+            await self.voice.pending
+        self.recognizer.recognize.assert_called_once_with(b"first")
+        self.assertEqual([m["kind"] for m in self.messages], ["start", "final"])
+
+    async def test_quick_unmute_does_not_drop_first_fresh_turn(self):
+        with patch("voice.live.wire.now_ms", return_value=1240) as clock:
+            self.pair()
+            clock.return_value = 2100
+            self.voice.mute(True)
+            self.voice.mute(False)
+            self.send()
+            await self.voice.pending
+        self.recognizer.recognize.assert_called_once_with(bytes(640))
+        self.assertEqual([m["kind"] for m in self.messages], ["start", "abort", "start", "final"])
+
+    async def test_zero_window_still_requires_name_on_buffered_speech(self):
+        self.assertTrue(await self.voice.switch("wake"))
+        self.voice.gate.followup_ms = 0
+        self.recognizer.recognize.side_effect = [("小月", .99), ("回来", .99)]
+        with patch("voice.live.wire.now_ms", return_value=1240) as clock:
+            self.pair()
+            clock.return_value = 2100
+            await self.voice.pending
+        self.assertFalse(self.final())
+        self.assertEqual(self.events[-1][1]["state"], "not_awake")
 
     async def test_background_and_failed_asr_never_become_final(self):
         self.recognizer.recognize.return_value = ("他说二号回来", .99)

@@ -7,6 +7,7 @@ when an event is delivered and when an asynchronous recognition completes.
 from collections import deque
 import ctypes as c
 from functools import cache
+from math import isqrt
 import struct
 import threading
 from time import perf_counter
@@ -18,6 +19,10 @@ FRAME_BYTES = RATE * FRAME_MS // 1000 * 2
 _PCM = struct.Struct(f"<{FRAME_BYTES // 2}h")
 
 
+def _rms(pcm):
+    return isqrt(sum(n * n for n in _PCM.unpack(pcm)) // (FRAME_BYTES // 2))
+
+
 class Segmenter:
     """Feed one 20 ms signed little-endian mono frame at a time.
 
@@ -25,8 +30,9 @@ class Segmenter:
     split into an apparently valid command and an unrelated tail.
     """
 
-    def __init__(self, mode, *, threshold=400, silence_ms=260, max_ms=8000):
-        if mode not in ("ptt", "open", "wake"):
+    def __init__(self, mode, *, threshold=400, silence_ms=260, max_ms=8000, hands_free=False):
+        if (mode not in ("ptt", "open", "wake") or type(hands_free) is not bool
+                or hands_free and mode == "ptt"):
             raise ValueError("capture mode")
         if (type(threshold) is not int or not 1 <= threshold <= 32767
                 or type(silence_ms) is not int or not 60 <= silence_ms <= 2000
@@ -34,7 +40,12 @@ class Segmenter:
                 or silence_ms >= max_ms):
             raise ValueError("capture settings")
         self.ptt = mode == "ptt"
-        self._energy = threshold ** 2 * (FRAME_BYTES // 2)
+        # Automatic starts can interrupt a spoken reply. Require 100 ms of
+        # consecutive activity and 120 ms total before sending a hands-free clip.
+        self._onset = 5 if hands_free else 3
+        self._minimum = 6 if hands_free else 4
+        self.threshold = threshold
+        self.frame_rms = 0
         self._gap = (silence_ms + FRAME_MS - 1) // FRAME_MS
         self._limit = max_ms // FRAME_MS
         self._pre = deque(maxlen=8)
@@ -57,7 +68,7 @@ class Segmenter:
     def _finish(self):
         events = []
         if self._audio:
-            if self._loud < 4:
+            if self._loud < self._minimum:
                 events.append(("abort", b""))
             else:
                 events.append(("end", bytes(self._audio)))
@@ -69,10 +80,14 @@ class Segmenter:
             self.reset()
             raise ValueError("expected a 20 ms PCM16 frame and a boolean key state")
         if self.ptt and not pressed:
+            self.frame_rms = 0
             self._blocked = False
             return self._finish()
 
-        loud = sum(n * n for n in _PCM.unpack(pcm)) >= self._energy
+        # Integer RMS has exactly the same cutoff as comparing squared energy
+        # with an integer threshold. Reuse this measurement for the PTT meter.
+        self.frame_rms = _rms(pcm)
+        loud = self.frame_rms >= self.threshold
         self._quiet = 0 if loud else self._quiet + 1
         if self._blocked:
             if not self.ptt and self._quiet >= self._gap:
@@ -81,11 +96,10 @@ class Segmenter:
             return []
 
         if not self._audio:
-            # Three consecutive active frames reject a single click. Keep
-            # earlier consonants, but never pre-roll before a PTT press.
+            # Keep earlier consonants, but never pre-roll before a PTT press.
             self._pre.append(pcm)
             self._loud = self._loud + 1 if loud else 0
-            if self._loud < 3:
+            if self._loud < self._onset:
                 return []
             self._audio.extend(b"".join(self._pre))
             self._pre.clear()
@@ -98,6 +112,53 @@ class Segmenter:
         if not self.ptt and self._quiet >= self._gap:
             return self._finish()
         return []
+
+
+class _PttMeter:
+    """Aggregate only held frames. A cancelled stream discards the entire meter."""
+
+    def __init__(self, gate):
+        self.gate = gate
+        self.held_ms = self.active_ms = 0
+        self.peak = self.raw_peak = 0
+        self.overrun = False
+
+    def update(self, held, raw_rms, events):
+        outcome = ""
+        if held:
+            if self.gate._blocked and not self.held_ms:
+                # An old press surviving a restart cannot start a new utterance.
+                return None
+            if self.held_ms % 100 == 0:
+                self.peak = self.raw_peak = 0
+            level = self.gate.frame_rms
+            self.peak = max(self.peak, level)
+            self.raw_peak = max(self.raw_peak, level if raw_rms is None else raw_rms)
+            self.held_ms += FRAME_MS
+            if level >= self.gate.threshold:
+                self.active_ms += FRAME_MS
+            if events and events[0][0] == "abort":
+                self.overrun = True
+            if self.held_ms != FRAME_MS and self.held_ms % 100:
+                return None
+            phase = "pressed" if self.held_ms == FRAME_MS else "held"
+        elif self.held_ms:
+            phase = "released"
+            if self.overrun:
+                outcome = "too_long"
+            elif events:
+                outcome = "submitted" if events[0][0] == "end" else "short"
+            else:
+                outcome = "quiet"
+        else:
+            return None
+        data = dict(phase=phase, peak=self.peak, raw_peak=self.raw_peak,
+                    threshold=self.gate.threshold, held_ms=self.held_ms,
+                    active_ms=self.active_ms, outcome=outcome)
+        if not held:
+            self.held_ms = self.active_ms = 0
+            self.overrun = False
+        return data
 
 
 _VK = {f"f{i}": 0x6f + i for i in range(1, 25)}
@@ -331,14 +392,25 @@ class Capture:
 
     callback(generation, kind, data, at_ms) must return promptly. Use a
     thread-safe loop handoff. Control methods only request changes; never
-    wait for native calls or callbacks on the event loop.
+    wait for native calls or callbacks on the event loop. Opt-in PTT
+    diagnostics carry only levels, durations, the threshold and segment status.
     """
     def __init__(self, mode, callback, *, device=None, key="F3", threshold=400,
-                 silence_ms=260, max_ms=8000, frame_filter=None):
-        self._segmenter = Segmenter(mode, threshold=threshold, silence_ms=silence_ms, max_ms=max_ms)
+                 silence_ms=260, max_ms=8000, frame_filter=None, fresh_start=False,
+                 diagnostics=False, hands_free=False):
+        if type(diagnostics) is not bool:
+            raise ValueError("diagnostics")
+        settings = dict(threshold=threshold, silence_ms=silence_ms, max_ms=max_ms)
+        self._segmenter = Segmenter(mode, **settings, hands_free=hands_free)
+        self._manual = Segmenter("ptt", **settings) if hands_free else None
+        self._diagnostics = diagnostics and (self._segmenter.ptt or hands_free)
+        if fresh_start:
+            # A mode/role switch cannot turn the tail of an earlier utterance
+            # into a new order. Wait for silence or release before rearming.
+            self._segmenter.reset()
         self._callback = callback
         self._filter = frame_filter
-        self._key = validate_key(key) if mode == "ptt" else None
+        self._key = validate_key(key) if mode == "ptt" or hands_free else None
         self._cv = threading.Condition()
         self._cancel = threading.Event()
         self._worker = threading.Thread(target=self._run, name="echo-mic", daemon=True)
@@ -428,6 +500,11 @@ class Capture:
             self._name = name
         if gen != 1:
             self._segmenter.reset()
+        manual = self._manual
+        was_held = False
+        if manual:
+            manual.reset()  # A press already held across a mode/device change is not fresh.
+        meter = _PttMeter(manual or self._segmenter) if self._diagnostics else None
         with Microphone(device, key=self._key) as mic:
             with self._cv:
                 if cancel.is_set():
@@ -443,10 +520,25 @@ class Capture:
                     if _name(device) != name:
                         raise OSError("device changed")
                     check_at = perf_counter() + 0.5
-                if self._filter and (self._key is None or held):
+                raw_rms = None
+                if self._filter and (not self._segmenter.ptt or held):
+                    if meter and held:
+                        raw_rms = _rms(pcm)
                     pcm = self._filter(pcm, int(perf_counter() * 1000))
-                for kind, data in self._segmenter.feed(pcm, pressed=held):
-                    self._emit(gen, kind, data)
+                override = manual is not None and (held or was_held)
+                if manual:
+                    if held and not was_held:
+                        # Discard a partial automatic turn and block its tail
+                        # until a full gap after release. Only held PCM is PTT.
+                        self._segmenter.reset()
+                        self._emit(gen, "ptt_down")
+                    was_held = held
+                    pressed_events = manual.feed(pcm, pressed=held)
+                events = pressed_events if override else self._segmenter.feed(pcm, pressed=held)
+                if meter and (sample := meter.update(held, raw_rms, events)):
+                    self._emit(gen, "ptt", sample)
+                for kind, data in events:
+                    self._emit(gen, "ptt_start" if override and kind == "start" else kind, data)
 
     def _run(self):
         gen = 0
@@ -470,5 +562,7 @@ class Capture:
                             self._change()
                 finally:
                     self._segmenter.reset()
+                    if self._manual:
+                        self._manual.reset()
         finally:
             self.close()

@@ -110,7 +110,7 @@ async def _exchange(child, obj):
     await child.stdin.drain()
     raw = await child.stdout.readline()
     if not raw:
-        raise ConnectionError("session EOF")
+        raise EOFError("session EOF")
     return decode(raw)
 
 
@@ -127,6 +127,7 @@ _ACTIONS = {
     "position": "站位", "cast": "施法", "set_rule": "规则",
 }
 _CODES = {
+    "resumed": "允许自主战斗", "rule_enabled": "已开启持续救援", "rule_disabled": "已关闭持续救援",
     "queued": "已入队，结果未知", "moving": "正在移动", "arrived": "已到达",
     "animation_started": "动作已开始", "animation_finished": "动作已结束",
     "targeting": "正在选敌", "tracking": "正在追踪目标", "following": "正在跟随",
@@ -139,6 +140,9 @@ _CODES = {
     "world_changed": "世界已切换", "actor_changed": "出战实例发生变化", "superseded": "被新任务替代",
     "deadline": "已过期", "dead": "角色已死亡", "busy": "角色正忙",
     "unreachable": "不可达", "unsupported": "不支持此动作", "interrupted": "被打断",
+    "target_too_far": "目标超出追击范围", "pursuer_too_far": "追击时离玩家太远",
+    "position_too_far": "离指定位置太远", "position_changed": "无法确认位置变化",
+    "height_gap": "与目标高差太大", "no_progress": "未能继续接近目标",
     "not_active": "原任务未在执行", "not_granted": "缺少授权", "unavailable": "不可用，原因未知",
     "no_fp": "FP 不足", "no_catalyst": "缺少施法媒介", "requirements": "未满足施法条件",
     "not_equipped": "未装备", "wrong_target": "目标不适用", "out_of_range": "超出范围",
@@ -163,12 +167,17 @@ def _public_record(slot, kind, code):
         return False
     # In particular a malformed success must never become a positive report.
     return {
+        "resumed": kind == "position", "rule_enabled": kind == "set_rule", "rule_disabled": kind == "set_rule",
         "arrived": kind in ("move", "position"), "animation_finished": kind == "gesture",
         "target_down": kind == "focus", "healed": kind == "set_rule", "waiting_fp": kind == "set_rule",
         "effect_observed": kind == "cast", "effect_unknown": kind in ("cast", "set_rule"),
         "armed": kind == "set_rule", "returning": kind == "set_rule", "cooldown": kind == "set_rule",
         "preparing": kind in ("cast", "set_rule"), "casting": kind in ("cast", "set_rule"),
         "ending": kind == "gesture",
+        "target_too_far": kind == "focus", "pursuer_too_far": kind == "focus",
+        "position_too_far": kind == "position", "position_changed": kind == "position",
+        "height_gap": kind in ("focus", "position"),
+        "no_progress": kind in ("focus", "position", "set_rule", "cast"),
     }.get(code, True)
 
 
@@ -234,15 +243,29 @@ async def read_history(limit, slots):
 
 
 class SessionLost(ConnectionError):
-    """No reconnect. A write lost in transit may already have been executed."""
+    """A write lost in transit may already have been executed.
+
+    The diagnostic fields contain only a fixed stage, a validated tool name
+    and elapsed time. Never include the request, reply or raw exception.
+    """
+    def __init__(self, reason, *, stage="tool_io", tool=None, elapsed_ms=0):
+        super().__init__(reason)
+        self.stage = stage
+        self.tool = tool
+        self.elapsed_ms = elapsed_ms
 
 
 class Session:
     """One owner, one outstanding call. Never reconnect or retry a write."""
 
+    # Only the Setup console opts in. Other CLI clients keep their original
+    # deadline. Writes and result queries never receive a grace period.
+    read_grace = 0
+
     def __init__(self, argv=DEFAULT_SESSION, cwd=None):
         self.argv = argv
         self.cwd = cwd
+        self.last_fault = None
 
     async def __aenter__(self):
         self.child = await _start(self.argv, self.cwd)
@@ -252,17 +275,41 @@ class Session:
         await _stop(self.child, graceful=True)
 
     async def __call__(self, tool, **arguments):
+        self.last_fault = None
         call = dict(tool=tool, arguments=arguments)
         validate(tool + "Call", call)
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+
+        def fault(stage, reason):
+            return SessionLost(reason, stage=stage, tool=tool, elapsed_ms=int((loop.time() - started) * 1000))
+
+        timeout = 2 + arguments.get("timeout_ms", 0) / 1000
+        grace = self.read_grace if tool in ("get_battlefield", "wait_events") else 0
         try:
-            async with asyncio.timeout(2 + arguments.get("timeout_ms", 0) / 1000):
+            async with asyncio.timeout(timeout + grace):
                 reply = await _exchange(self.child, call)
-        except OSError as exc:
+            validate(tool + "Output", reply)
+        except (OSError, EOFError) as exc:
             # Do not resume a FIFO after a lost or timed-out reply. Even the
             # next line could be an answer to the previous operation.
             uncertain = "request_id" in arguments
-            raise SessionLost("disconnected: unknown_result" if uncertain else "disconnected") from exc
-        validate(tool + "Output", reply)
+            stage = ("tool_timeout" if isinstance(exc, TimeoutError) else
+                     "tool_eof" if isinstance(exc, EOFError) else "tool_io")
+            raise fault(stage, "disconnected: unknown_result" if uncertain else "disconnected") from exc
+        except ValueError:
+            self.last_fault = fault("tool_invalid", "invalid")
+            raise
+        if grace and reply["ok"] and loop.time() - started >= timeout:
+            # Drained exactly one matching answer. Keep the authenticated
+            # stream, but never deliver stale observations to the decision
+            # loop. Voice will discard its turn and require a newer frame.
+            self.last_fault = fault("tool_slow", "unavailable")
+            return dict(ok=False, code="unavailable")
+        if not reply["ok"] and reply["code"] in ("disconnected", "unknown_result"):
+            # Leave valid errors on the wire unchanged. The caller decides
+            # whether to abandon this session and may inspect the cause.
+            self.last_fault = fault("tool_reply", reply["code"])
         return reply
 
 

@@ -34,10 +34,13 @@ class DLL:
         self.leases = asyncio.Queue()
         self.business = asyncio.Queue()
 
-    async def connect(self, port, session=HELLO["session_id"], key=KEY, split=False, contract="1.0"):
+    async def connect(self, port, session=HELLO["session_id"], key=KEY, split=False, contract="1.0", scoped=False):
         self.reader, self.writer = await asyncio.open_connection("127.0.0.1", port)
         self.session = session
-        hello = line(dict(HELLO, session_id=session, contract=contract))
+        fields = dict(HELLO, session_id=session, contract=contract)
+        if scoped:
+            fields["scoped"] = True
+        hello = line(fields)
         if split:
             self.writer.write(hello[:13])
             await asyncio.sleep(0.02)
@@ -180,6 +183,20 @@ async def running(mode="session", slots=(1, 2), perception="shared"):
 
 
 class BridgeTraces(unittest.IsolatedAsyncioTestCase):
+    async def test_scoped_game_only_receives_authorized_slots_and_releases_owner(self):
+        async with running(slots=[2], perception="open") as (server, folder):
+            dll = DLL()
+            first = await dll.connect(server.game_port, contract="1.2", scoped=True)
+            try:
+                self.assertEqual(first, dict(LEASE, active=False, slots=[2]))
+                async with host(folder) as client:
+                    await client.call(FIELD)
+                    await dll.expect_lease(True)
+                await dll.expect_lease(False)
+                self.assertTrue(dll.business.empty())
+            finally:
+                await dll.close()
+
     async def replay(self, name, steps, mode):
         first = DATA["frames"][steps[0]["snapshot"]]["frame"]
         async with running(mode, perception=first["perception"]) as (server, folder):

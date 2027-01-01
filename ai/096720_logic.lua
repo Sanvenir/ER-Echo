@@ -647,7 +647,7 @@ local function castGoal(ai, mode)
         return false
     end
     if payload == 0 then
-        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 1.8, TARGET_SELF, false, -1)
+        ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, TARGET_HOSTPLAYER, 0.9, TARGET_SELF, false, -1)
         return true
     end
     local flag = ai:GetStringIndexedNumber("EchoCastFlag")
@@ -898,7 +898,67 @@ local function agentFocus(ai)
     return true
 end
 
+-- The DLL sends a per-actor lease only while the authenticated owner has
+-- control. Timer 13 is otherwise used for retaliation, disabled on this actor.
+-- 13703 permits the normal battle goal. 13718 reserves the actor for
+-- an order or ceasefire. Neither enables roaming or automatic support.
+local function exclusive(ai, mode)
+    if ai:GetStringIndexedNumber("EchoExclusive") ~= 1 then return false end
+    if mode == 0 and ai:GetTimer(RETALIATION_TIMER) > 0 then return true end
+    ai:SetStringIndexedNumber("EchoExclusive", 0)
+    return false
+end
+
+local function mayDefend(ai, mode)
+    return ai:GetStringIndexedNumber("EchoDefend") == 1
+        and ai:GetHp(TARGET_HOSTPLAYER) > 0 and combatTarget(ai, mode)
+        and ai:IsVisibleCurrTarget() and not remoteEnemy(ai)
+end
+
+local function ownershipInterrupt(ai, mode, activation)
+    if not activation or ai:GetTeamType(TARGET_SELF) ~= 47 then return nil end
+    local defend = ai:GetSpecialEffectActivateInterruptId(13703) and ai:HasSpecialEffectId(TARGET_SELF, 13703)
+    if mode == 0 and (defend or
+        (ai:GetSpecialEffectActivateInterruptId(13718) and ai:HasSpecialEffectId(TARGET_SELF, 13718))) then
+        local renew = exclusive(ai, mode)
+        ai:SetTimer(RETALIATION_TIMER, 1.5)
+        ai:SetStringIndexedNumber("EchoDefend", defend and 1 or 0)
+        if renew then
+            -- Keep a live battle goal across heartbeats but revoke it on
+            -- an order, loss of sight, or a target leaving the combat leash.
+            if ai:GetStringIndexedNumber("EchoNativeFight") ~= 1 or mayDefend(ai, mode) then
+                return false
+            end
+            ai:SetStringIndexedNumber("EchoNativeFight", 0)
+            return true
+        end
+        ai:SetStringIndexedNumber("EchoExclusive", 1)
+        ai:SetStringIndexedNumber("EchoOrder", 0)
+        for _, key in ipairs({"EchoRetaliating", "EchoRandomActive", "EchoWeaponPending",
+                "EchoHealPending", "EchoSeekingSight", "EchoRegroup", "EchoLootTicket",
+                "EchoGestureHolding", "EchoGestureInput"}) do
+            ai:SetStringIndexedNumber(key, 0)
+        end
+    elseif ai:GetSpecialEffectActivateInterruptId(13719) and ai:HasSpecialEffectId(TARGET_SELF, 13719)
+        and ai:GetStringIndexedNumber("EchoExclusive") == 1 then
+        ai:SetStringIndexedNumber("EchoExclusive", 0)
+        ai:SetStringIndexedNumber("EchoDefend", 0)
+        ai:SetStringIndexedNumber("EchoNativeFight", 0)
+        ai:SetStringIndexedNumber("EchoCasting", 0)
+        ai:SetStringIndexedNumber("EchoAgent", 0)
+        ai:SetStringIndexedNumber("EchoFocus", 0)
+        ai:SetTimer(RETALIATION_TIMER, 0)
+        return "release"
+    else
+        return nil
+    end
+    return true
+end
+
 function erEcho96720_Logic(ai)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13703)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13718)
+    ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13719)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13712)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13710)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13711)
@@ -919,8 +979,19 @@ function erEcho96720_Logic(ai)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 14613)
     ai:AddObserveSpecialEffectAttribute(TARGET_SELF, 13752)
     local mode = order(ai)
+    ai:SetStringIndexedNumber("EchoNativeFight", 0)
     if castGoal(ai, mode) then return end
     if agentGoal(ai, mode) then return end
+    if exclusive(ai, mode) then
+        if agentFocus(ai) then return end
+        if mayDefend(ai, mode) then
+            ai:SetStringIndexedNumber("EchoNativeFight", 1)
+            ai:AddTopGoal(ai:GetExcelParam(AI_EXCEL_THINK_PARAM_TYPE__battleGoalID), -1)
+        else
+            ai:AddTopGoal(GOAL_COMMON_Wait, 0.25, TARGET_NONE)
+        end
+        return
+    end
     if mode == 0 and ai:GetStringIndexedNumber("EchoRetaliating") == 1 and autonomy(ai) then
         return
     end
@@ -1098,12 +1169,21 @@ function erEcho96720_Interupt(ai, goal)
     local mode = order(ai)
     local changed = mode ~= ai:GetStringIndexedNumber("EchoOrder")
     local activation = ai:IsInterupt(INTERUPT_ActivateSpecialEffect)
-    local casting = castInterrupt(ai, goal, mode, activation)
-    if casting ~= nil then return casting end
-    local focus = focusInterrupt(ai, goal, mode, activation)
-    if focus ~= nil then return focus end
-    local agent = agentInterrupt(ai, goal, mode, activation)
-    if agent ~= nil then return agent end
+    -- The engine can batch a lease change with its first command. Apply
+    -- ownership first, then let the command request the single replan.
+    local lease = ownershipInterrupt(ai, mode, activation)
+    if lease ~= "release" then
+        local result = castInterrupt(ai, goal, mode, activation)
+        if result == nil then result = focusInterrupt(ai, goal, mode, activation) end
+        if result == nil then result = agentInterrupt(ai, goal, mode, activation) end
+        if result or (result == false and not lease) then return result end
+    end
+    if lease then
+        goal:ClearSubGoal()
+        ai:Replaning()
+        return true
+    end
+    if exclusive(ai, mode) then return false end
     local warp = mode == 2 and activation and ai:GetSpecialEffectActivateInterruptId(15452)
     local stalled = mode == 0 and not changed and activation and ai:GetSpecialEffectActivateInterruptId(15452)
         and not ai:IsEventFlag(6772) and ai:GetStringIndexedNumber("EchoRegroup") ~= 0

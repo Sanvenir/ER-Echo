@@ -14,7 +14,7 @@ import threading
 
 from .agent_contract import LIMIT, VERSION, WIRE, decode, error, line, valid
 from .agent_local import HOST, authenticate, directory, initialize
-from .agent_state import Bridge, PERCEPTIONS
+from .agent_state import Bridge
 
 HANDSHAKE_TIMEOUT = 5
 LEASE_INTERVAL = 0.5
@@ -94,8 +94,11 @@ class Server:
         self.sessions = set()
         self.connections = set()
         self.listeners = []
+        self.on_fault = None
+        self._closing = False
 
     async def start(self, port):
+        self._closing = False
         try:
             game = await _listen(port, self._game)
             self.listeners.append(game)
@@ -109,6 +112,7 @@ class Server:
             raise
 
     async def close(self):
+        self._closing = True
         for listener in self.listeners:
             listener.close()
         tasks = list(self.connections)
@@ -136,22 +140,25 @@ class Server:
         # One stalled socket must not accumulate a backlog of leases/commands.
         # Make the heartbeat's drain timeout apply to any queued bytes.
         writer.transport.set_write_buffer_limits(high=0)
-        self.bridge.connect(session, writer, contract)
+        self.bridge.connect(session, writer, contract, scoped=hello.get("scoped") is True)
 
     async def _renew(self, writer):
         while self.bridge.writer is writer:
             await asyncio.sleep(LEASE_INTERVAL)
             if self.bridge.writer is writer:
-                self.bridge.lease()
                 try:
+                    self.bridge.lease()
                     await asyncio.wait_for(writer.drain(), LEASE_INTERVAL)
                 except (asyncio.TimeoutError, OSError):
                     writer.transport.abort()
-                    return
+                    # The reader will now see EOF. Report only this first
+                    # cause, from the task which owns the connection.
+                    return "game_heartbeat"
 
     async def _game(self, reader, writer):
         self.connections.add(asyncio.current_task())
         heartbeat = None
+        stage = None
         try:
             if self.bridge.writer:
                 return
@@ -161,13 +168,22 @@ class Server:
                 self.bridge.receive(await _message(reader, "fromGame"))
                 # A continuous burst of already-buffered frames must not starve leases.
                 await asyncio.sleep(0)
-        except (asyncio.IncompleteReadError, OSError, asyncio.TimeoutError):
-            pass
+        except asyncio.IncompleteReadError:
+            stage = "game_eof"
+        except OSError:
+            stage = "game_io"
         except (ValueError, asyncio.LimitOverrunError):
+            stage = "game_invalid"
             print(f"Agent {VERSION}: rejected DLL handshake or game frame.", file=sys.stderr, flush=True)
         finally:
             if self.bridge.writer is writer:
                 self.bridge.disconnect()
+                if stage and not self._closing and self.on_fault is not None:
+                    if heartbeat and heartbeat.done() and not heartbeat.cancelled() and not heartbeat.exception():
+                        stage = heartbeat.result() or stage
+                    # A failed diagnostic sink must never block cleanup.
+                    with suppress(Exception):
+                        self.on_fault(stage)
             writer.transport.abort()
             self.connections.discard(asyncio.current_task())
             if heartbeat:
@@ -248,7 +264,8 @@ def main():
     serve = modes.add_parser("serve")
     serve.add_argument("--port", type=int, default=7811)
     serve.add_argument("--controller", choices=(CONTROLLER,), default=CONTROLLER)
-    serve.add_argument("--perception", choices=PERCEPTIONS, default="shared")
+    serve.add_argument("--perception", choices=("party", "open"), default="open",
+                       type=lambda value: "open" if value == "shared" else value)
     serve.add_argument("--control", choices=("session", "mcp"))
     serve.add_argument("--slots", type=int, nargs="+", default=[], choices=range(1, 11))
     args = parser.parse_args()

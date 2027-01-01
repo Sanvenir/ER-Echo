@@ -28,7 +28,8 @@ param(
     [switch]$SkipPayload,
     [switch]$Onefile,
     [string]$Version = '0.5.0',
-    [switch]$CodeOnly
+    [switch]$CodeOnly,
+    [switch]$WithSenseVoice
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,6 +40,7 @@ $tools = Join-Path $repo 'tools'
 $dist = Join-Path $repo 'dist\tools'
 $payload = Join-Path $repo 'build\payload'
 $work = Join-Path $repo 'build'
+if ($WithSenseVoice -and ($CodeOnly -or $Onefile)) { throw 'SenseVoice requires the full onedir Setup.' }
 if ($CodeOnly) {
     if ($Onefile -or $SkipPayload) { throw '-CodeOnly requires a fresh onedir payload' }
     $dist = Join-Path $repo 'dist\ci'
@@ -80,6 +82,7 @@ if (-not $SkipPayload) {
     Write-Host '[..] building payload ...' -ForegroundColor Cyan
     $payloadArgs = @('-SkipBuild', '-Version', $Version)
     if ($CodeOnly) { $payloadArgs += '-CodeOnly' }
+    if ($WithSenseVoice) { $payloadArgs += '-WithSenseVoice' }
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $tools 'package_payload.ps1') @payloadArgs
     if ($LASTEXITCODE -ne 0) { throw "payload build failed (exit $LASTEXITCODE)" }
 }
@@ -90,6 +93,9 @@ if (-not (Test-Path (Join-Path $payload 'shared\er_echo.dll'))) {
 # A cached payload built before the local tools exclusion must not be reused.
 if (Test-Path -LiteralPath (Join-Path $payload 'shared\tools\mambo_obs')) {
     throw 'Local tools found in payload. Rebuild without -SkipPayload.'
+}
+if ([bool]$WithSenseVoice -ne (Test-Path -LiteralPath (Join-Path $payload 'shared\voice_runtime'))) {
+    throw 'SenseVoice selection differs from cached payload. Rebuild without -SkipPayload.'
 }
 
 # ---------------------------------------------------------------- icon
@@ -190,6 +196,14 @@ if ($CodeOnly) {
 }
 
 $readme = Join-Path $dist 'README-Setup.txt'
+Copy-Item -LiteralPath (Join-Path $tools 'setup_agent.py') -Destination (Join-Path $onedir 'ER-Echo-Agent.py')
+Copy-Item -LiteralPath (Join-Path $repo 'docs\agent\release.md') -Destination (Join-Path $onedir 'AGENTS.md')
+Copy-Item -LiteralPath (Join-Path $payload 'shared\docs\voice\setup.md') -Destination (Join-Path $onedir 'Voice-Setup.md')
+foreach ($required in 'setup_diagnostics.py','voice_name.py','setup_voice.py','setup_permissions.py','er_echo_setup.py') {
+    if (-not (Test-Path -LiteralPath (Join-Path $onedir "_internal\payload\shared\tools\$required"))) {
+        throw "Agent module missing from payload: $required"
+    }
+}
 # Always regenerate: the instructions ship next to the exe and change with the GUI.
 $text = @"
 艾尔登回响 / ER Echo $Version - installer / profile exporter
@@ -228,6 +242,48 @@ or run ER-Echo-Setup.exe again to reopen the same window. Use Quit from the tray
 menu to exit.
 onedir build: copy the whole folder, not just the exe.
 "@
+if ($WithSenseVoice) {
+    Copy-Item -LiteralPath (Join-Path $payload 'shared\Voice-PTT-Test.cmd') -Destination $onedir
+    Copy-Item -LiteralPath (Join-Path $payload 'shared\Voice-Role-Test.cmd') -Destination $onedir
+    $guide = [IO.File]::ReadAllText((Join-Path $payload 'shared\docs\voice\start.md'))
+    $guide = $guide.Replace('](setup.md)', '](Voice-Setup.md)').Replace('](../agent/start.md)', '](_internal/payload/shared/docs/agent/start.md)')
+    $guide = $guide.Replace('](input.json)', '](_internal/payload/shared/docs/voice/input.json)')
+    $guide = $guide.Replace('](../../voice_contract.py)', '](_internal/payload/shared/voice_contract.py)')
+    [IO.File]::WriteAllText((Join-Path $onedir 'Voice-PTT.md'), $guide, [Text.UTF8Encoding]::new($false))
+    Copy-Item -LiteralPath (Join-Path $repo 'docs\voice\v33.md') -Destination (Join-Path $onedir 'Voice-V3.3.md')
+    Copy-Item -LiteralPath (Join-Path $payload 'shared\docs\voice\v4.md') -Destination (Join-Path $onedir 'Voice-V4.md')
+    $text = @"
+语音助手 · Voice V4 · Windows x64
+从托盘退出旧 Setup，完整解压 ZIP，运行 ER-Echo-Setup.exe。打开「语音助手」。
+已内置 Python 3.11 和 SenseVoice CPU 识别模型，不用安装 Python、pip 或申请密钥。
+先点「检查环境」和「按键试音」。按住 F3 说「一号回来」，松开看转写，输入 /quit 退出试音。
+在安装页选好游戏目录，首次安装请点「一键配置」。勾选「启用语音」后，点「启动游戏」即可。
+仅限离线单人。想直接说话，请在语音助手选「DSH 对话」「自由对话」并允许分享转写。
+单人对话默认由一号出战，也可在「语音助手」换号位、取称呼。进档并部署所选队友后开始收音。退出游戏会自动关闭本次语音和 Bridge。
+按 F2 静音，语音窗口输入 /quit 退出。手动设置和官方下载链接见 Voice-Setup.md。
+战术约定与共同经历见 Voice-V4.md。在角色控制台输入 /v4 查看帮助。
+保留原话字幕与语音上下文理解，三种识别方案的对照报告见 Voice-V3.3.md。
+语音识别仍在本机运行。无需百炼密钥或 MiniCPM，不会自动向云端发送音频。
+解压后双击 Voice-PTT-Test.cmd，按住 F3 说话，松开查看本地转写。仅测试，不控制游戏。
+双击 Voice-Role-Test.cmd 通过文字或 F3 与本机示例角色试聊，模拟一号队友，仅预览动作。
+Voice-PTT-Game.cmd 仅供手动管理 Bridge 的玩家使用。不要同时打开多个控制窗口。详见 Voice-PTT.md。
+Voice Assistant includes Python and SenseVoice. Select Check environment, then Mic test. No game required.
+Select Enable voice, then Launch game. Deploy your chosen companion (slot 1 by default) in offline single player. Choose DSH chat for hands-free use.
+Voice and Bridge close with the game. Type /quit to stop voice early.
+
+$text
+"@
+}
+$text = @"
+让 DSH、MiniMax Code、Codex 等助手配置或排查问题
+在解压目录打开客户端并告诉它「读取 AGENTS.md，先检查 ER Echo，再按我的要求接入」。
+选择让 DSH 和队友对话后，可选自由对话、唤醒续聊、F3 或仅文字，还能选择中文播报和队友称呼。
+前三种模式会分享转写。自由对话和唤醒续聊会持续拾音。若没有这些选项，请确认 DSH 打开的是本次解压的新目录。
+命令行入口为 ER-Echo-Agent.py。使用 Python 3.11+，无需点击界面。默认排障不授权游戏。
+Let your agent read AGENTS.md in this extracted folder. Start with python -I -B ER-Echo-Agent.py verify.
+
+$text
+"@
 [IO.File]::WriteAllText($readme, $text, [Text.UTF8Encoding]::new($false))
 Copy-Item -LiteralPath $readme -Destination $onedir -Force
 Copy-Item -LiteralPath (Join-Path $repo "docs\RELEASE-NOTES-$Version.md") -Destination $onedir -Force
@@ -251,7 +307,14 @@ if (Test-Path $probe) {
 }
 
 # Pack the tested onedir with the exe at the archive root and portable entry names.
+& python -B -c "import sys,pathlib,setup_agent; setup_agent.write_manifest(pathlib.Path(sys.argv[1]))" $onedir
+if ($LASTEXITCODE -ne 0) { throw 'Setup file manifest creation failed' }
+& python -I -B -X utf8 (Join-Path $onedir 'ER-Echo-Agent.py') verify
+if ($LASTEXITCODE -ne 0) { throw 'Headless package verification failed' }
+& python -I -B -X utf8 (Join-Path $onedir 'ER-Echo-Agent.py') detect | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Headless detection failed' }
 $archiveBase = Join-Path $dist ($name + '-' + $Version)
+if ($WithSenseVoice) { $archiveBase += '-V4-Companion' }
 & python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" $archiveBase $onedir
 if ($LASTEXITCODE -ne 0) { throw 'Setup ZIP creation failed' }
 $onedirZip = $archiveBase + '.zip'

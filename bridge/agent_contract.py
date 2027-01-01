@@ -59,7 +59,7 @@ def line(obj):
 
 
 def _matches(rule, value):
-    """Only the keywords in v1. Every object is closed and all fields required."""
+    """Only the keywords in v1. Reject unknown keys and validate optional fields."""
     if "$ref" in rule:
         return valid(rule["$ref"].split("/")[-1], value)
     if "oneOf" in rule:
@@ -71,8 +71,8 @@ def _matches(rule, value):
     kind = rule["type"]
     if kind == "object":
         props = rule["properties"]
-        return (isinstance(value, dict) and value.keys() == props.keys()
-                and all(_matches(child, value[key]) for key, child in props.items()))
+        return (isinstance(value, dict) and set(rule["required"]) <= value.keys() <= props.keys()
+                and all(_matches(props[key], item) for key, item in value.items()))
     if kind == "array":
         return (isinstance(value, list) and rule["minItems"] <= len(value) <= rule["maxItems"]
                 and all(_matches(rule["items"], item) for item in value)

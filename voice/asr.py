@@ -49,12 +49,20 @@ def load(engine: str, model: str | None = None, *, hotwords=(), context_enabled=
                 raise ValueError("expected model.int8.onnx and tokens.txt")
         # Native sherpa-onnx loaders sometimes call exit() on model mismatch.
         # Keep even initialization outside the controlling Python process.
-        libraries = []
-        for module in ("sherpa_onnx", "numpy"):
-            pkg = importlib.util.find_spec(module)
-            if pkg is None or not pkg.origin:
-                raise OSError("missing local speech dependencies")
-            libraries.append(str(Path(pkg.origin).resolve().parent.parent))
+        deps = None
+        if engine == "sensevoice":
+            from .sensevoice import paired_dependencies
+            deps = paired_dependencies(root)
+        if deps is not None:
+            libraries = [str(deps)]
+        else:
+            # Keep explicitly installed decoders and custom models working.
+            libraries = []
+            for module in ("sherpa_onnx", "numpy"):
+                pkg = importlib.util.find_spec(module)
+                if pkg is None or not pkg.origin:
+                    raise OSError("missing local speech dependencies")
+                libraries.append(str(Path(pkg.origin).resolve().parent.parent))
         return _Decoder(engine, [sys.executable, "-I", "-S", "-B", "-u", str(Path(__file__).resolve())],
                         (engine, str(root), libraries))
     raise ValueError("unknown local speech engine")
@@ -67,7 +75,7 @@ def _validate(pcm):
 
 def _sherpa_worker():
     engine, model, libraries = json.loads(sys.stdin.buffer.readline())
-    sys.path[:0] = libraries
+    sys.path.extend(libraries)
     import numpy
     from sherpa_onnx import OfflineRecognizer
     net = str(Path(model) / "model.int8.onnx")

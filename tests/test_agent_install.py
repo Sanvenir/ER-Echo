@@ -143,9 +143,10 @@ class AgentInstall(unittest.TestCase):
         self.assertRegex(key, rb"^[0-9a-f]{64}$")
         self.assertNotIn(key, output + self.ini.read_bytes())
         self.assertFalse(list(self.plugin.rglob("game.key")))
-        self.assertIn("[agent]\nenabled=true\nslots=2\nperception=shared\nport=7811\n"
+        self.assertIn("[agent]\nenabled=true\nslots=1\nperception=open\nport=7811\n"
                       f"directory={private}\n", self.ini.read_text("utf-8"))
-        self.entry("tools.agent_setup", "enable")
+        self.entry("tools.agent_setup", "enable", "--perception", "shared")
+        self.assertIn(b"perception=open", self.ini.read_bytes())
         self.install()
         self.assertIn("enabled=true", self.ini.read_text("utf-8"))
         self.entry("tools.agent_setup", "disable")

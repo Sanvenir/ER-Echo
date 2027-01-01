@@ -15,6 +15,7 @@
     profile_export_gui.py --lang auto         # 跟随系统语言启动
     profile_export_gui.py --selftest OUT      # 不开窗口，扫描默认存档并写结果
     profile_export_gui.py --write-ini INI JSON...   # 不开窗口，写 profiles=
+    profile_export_gui.py --install PATH [--voice]  # 完整语音包显式配置队友，首次默认一号，不启动麦克风
     profile_export_gui.py --launch [PATH] [--admin] [--dry-run] [--me3 PATH]
                                                一键启动（原版 ME2/me3、Convergence me3）
 """
@@ -725,6 +726,8 @@ def run_gui(start_lang: str | None = None) -> int:
     from item_art import ART_ERRORS, ItemArt
     from item_names import read_text
     from setup_desktop import SetupInstance, SetupTray
+    from voice_gui import VoiceTab
+    import setup_voice
     import setup_permissions as permissions
     import setup_theme as theme
     from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal as pyqtSignal
@@ -948,6 +951,16 @@ def run_gui(start_lang: str | None = None) -> int:
             self.launch_label = theme.label("Muted")
             self.launch_label.setWordWrap(True)
             launch.addWidget(self.launch_label)
+            voice_row = QHBoxLayout()
+            self.chk_voice = QCheckBox()
+            voice_row.addWidget(self.chk_voice)
+            self.voice_hint = theme.label("Muted")
+            self.voice_hint.setWordWrap(True)
+            voice_row.addWidget(self.voice_hint, 1)
+            self.btn_voice_settings = QPushButton()
+            self.btn_voice_settings.clicked.connect(lambda: self.tabs.setCurrentWidget(self.voice_tab))
+            voice_row.addWidget(self.btn_voice_settings)
+            launch.addLayout(voice_row)
             actions = QHBoxLayout()
             self.btn_install = QPushButton()
             self.btn_install.setObjectName("Primary")
@@ -1155,6 +1168,9 @@ def run_gui(start_lang: str | None = None) -> int:
             self.tabs.addTab(self.setup_tab, "")
             self.tabs.addTab(self.archive_tab, "")
             self.tabs.addTab(export_tab, "")
+            self.voice_tab = VoiceTab(self)
+            self.tabs.addTab(self.voice_tab, "")
+            self.tabs.currentChanged.connect(lambda _: self.voice_tab.refresh())
             self._manual_root = None
             self.tabs.currentChanged.connect(self.prepare_manual_import)
             self.save_edit.textChanged.connect(self.clear_scan)
@@ -1198,11 +1214,24 @@ def run_gui(start_lang: str | None = None) -> int:
                 self._save_timer.start(500)
 
         @staticmethod
-        def _extra_save_key(target):
+        def _extra_save_key(target, group="setup_saves"):
             if target is None or target.kind == setup_core.KIND_UNKNOWN:
                 return None
             root = os.path.normcase(str(target.root.resolve()))
-            return f"setup_saves/{target.edition}/{sha256(root.encode('utf-8')).hexdigest()}"
+            return f"{group}/{target.edition}/{sha256(root.encode('utf-8')).hexdigest()}"
+
+        def _store_voice(self, target):
+            key = self._extra_save_key(target, "voice")
+            if key and setup_voice.bundled():
+                self._settings.setValue(key + "/enabled", self.chk_voice.isChecked())
+                self.voice_tab.save_mode(self._settings, key)
+                self._settings.setValue(key + "/tts", self.voice_tab.tts.isChecked())
+
+        def _restore_voice(self, target):
+            key = self._extra_save_key(target, "voice") if setup_voice.bundled() else None
+            self.chk_voice.setChecked(bool(key and settings_bool(self._saved(key + "/enabled"))))
+            self.voice_tab.restore_mode(self._settings, key)
+            self.voice_tab.tts.setChecked(bool(key and settings_bool(self._saved(key + "/tts"))))
 
         def _store_extra_save(self, key):
             if key is not None:
@@ -1211,10 +1240,13 @@ def run_gui(start_lang: str | None = None) -> int:
         def _set_save_target(self, target):
             previous_key = self._extra_save_key(self.current_target)
             key = self._extra_save_key(target)
-            self.current_target = target
             if previous_key != key:
                 self._store_extra_save(previous_key)
+                self._store_voice(self.current_target)
+            self.current_target = target
+            if previous_key != key:
                 self.save2_edit.setText(self._saved(key) if key else "")
+                self._restore_voice(target)
 
         def _save_settings(self):
             self._settings.setValue("lang", self.lang)
@@ -1230,6 +1262,7 @@ def run_gui(start_lang: str | None = None) -> int:
                     and pathlib.Path(self.path_edit.text().strip()).is_dir()):
                 self._settings.setValue("setup_path", self.path_edit.text().strip())
             self._store_extra_save(self._extra_save_key(target))
+            self._store_voice(target)
             self._settings.setValue("launch_admin", self.chk_admin.isChecked())
             self._settings.setValue("loader", self._loader_choice())
             self._settings.setValue("me3_path", self.me3_edit.text().strip())
@@ -1242,6 +1275,11 @@ def run_gui(start_lang: str | None = None) -> int:
                          self.path_edit, self.save2_edit):
                 edit.textChanged.connect(self._schedule_save)
             self.chk_admin.toggled.connect(self._schedule_save)
+            self.chk_voice.toggled.connect(self._schedule_save)
+            self.voice_tab.role.currentIndexChanged.connect(self._schedule_save)
+            self.voice_tab.listen.currentIndexChanged.connect(self._schedule_save)
+            self.voice_tab.share.toggled.connect(self._schedule_save)
+            self.voice_tab.tts.toggled.connect(self._schedule_save)
             self.loader_box.currentIndexChanged.connect(self._schedule_save)
             self.me3_edit.textChanged.connect(self._schedule_save)
             self.tabs.currentChanged.connect(self._schedule_save)
@@ -1482,6 +1520,10 @@ def run_gui(start_lang: str | None = None) -> int:
             self.tabs.setTabText(0, self.t("tab_setup"))
             self.tabs.setTabText(1, tr("队友档案", "Companion archives"))
             self.tabs.setTabText(2, self.t("tab_export"))
+            self.tabs.setTabText(3, tr("语音助手", "Voice Assistant"))
+            self.btn_voice_settings.setText(tr("语音设置", "Voice settings"))
+            self.chk_voice.setText(tr("启用语音", "Enable voice"))
+            self.voice_tab.retranslate()
             self.manual_hint.setText(self.t("manual_hint"))
             self.advanced_toggle.setText(tr("高级设置", "Advanced settings"))
             self.btn_rename_archive.setText(tr("重命名…", "Rename…"))
@@ -1596,6 +1638,7 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.update_kind()
             self._update_ini_button()
             self.archive_actions_changed()
+            self.voice_tab.refresh()
             self.statusBar().showMessage(msg or self.t("ready"))
 
         def run_worker(self, fn, on_done, logger=None):
@@ -2281,6 +2324,7 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.btn_add_mod.setEnabled(enabled and not self._busy)
                 theme.primary(self.btn_launch, enabled)
                 theme.primary(self.btn_install, not enabled)
+                self.voice_tab.refresh()
 
             text = self.path_edit.text().strip()
             self.launch_label.setToolTip("")
@@ -2359,6 +2403,8 @@ def run_gui(start_lang: str | None = None) -> int:
 
         def setup_launch(self):
             """一键启动：原版走 ME2 bat，Convergence 走 me3（自动选无缝/普通配置）。"""
+            if self.work_in_progress():
+                return
             text = self.path_edit.text().strip()
             if not text:
                 QMessageBox.warning(self, self.t("launch"), self.t("path_missing_msg"))
@@ -2372,8 +2418,16 @@ def run_gui(start_lang: str | None = None) -> int:
                 else:
                     QMessageBox.warning(self, self.t("launch_failed_title"), plan.reason)
                 return
-            if not self.offline():
+            self.update_kind()
+            target = self.current_target
+            with_voice = self.chk_voice.isChecked()
+            if not self.voice_tab.allow_game(target, plan, with_voice):
                 return
+            if setup_core.game_running():
+                QMessageBox.warning(self, self.t("launch"), setup_core.tr(
+                    "游戏正在运行，请先退出当前游戏。", "Exit the current game before launching again."))
+                return
+            voice_options = self.voice_tab.launch_options()
             self.busy(True, self.t("launching"))
             self.setup_log(self.t("log_launch_start").format(
                 kind=setup_core.kind_label(plan.kind), p=plan.summary))
@@ -2381,13 +2435,23 @@ def run_gui(start_lang: str | None = None) -> int:
                 self.setup_log(self.t("log_launch_admin"))
 
             def fn(log):
-                return setup_core.launch(text, admin=admin, log=log, me3_path=me3_path)
+                if with_voice:
+                    try:
+                        return setup_voice.launch_game(target, admin=admin, me3_path=me3_path,
+                                                       log=log, **voice_options)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise SystemExit(str(exc)) from None
+                setup_core.execute_launch(plan, log=log)
+                return None
 
             self.run_worker(fn, self.on_launched, logger=self.setup_log)
 
-        def on_launched(self, res: dict):
+        def on_launched(self, res):
             self.setup_log(self.t("log_launch_done"))
             self.statusBar().showMessage(self.t("log_launch_done"))
+            if res is not None:
+                child, report = res
+                self.voice_tab.track_game(child, report)
 
         def setup_autostart(self):
             games = setup_core.find_game_dirs()
@@ -2436,7 +2500,7 @@ def run_gui(start_lang: str | None = None) -> int:
             if path:
                 self.save2_edit.setText(path)
 
-        def setup_install(self):
+        def setup_install(self, *, voice=False):
             text = self.path_edit.text().strip()
             if not text:
                 QMessageBox.warning(self, self.t("install"), self.t("path_missing_msg"))
@@ -2446,7 +2510,7 @@ def run_gui(start_lang: str | None = None) -> int:
             if target is None or target.kind == setup_core.KIND_UNKNOWN:
                 QMessageBox.warning(self, self.t("install"), self.kind_label.toolTip())
                 return
-            if not self.offline():
+            if self._busy or (not voice and not self.offline()):
                 return
             loader = self._loader_choice()
             me3_path = self._me3_override()
@@ -2460,15 +2524,41 @@ def run_gui(start_lang: str | None = None) -> int:
             if archive is None and not save and not target.ini_path.is_file():
                 archive = self.selected_archive()
             menu_language = self._menu_lang()
-            self.busy(True, self.t("installing"))
+            if voice and not target.ini_path.is_file() and manual_ini(target):
+                if QMessageBox.question(self, self.voice_tab.enable.text(), setup_core.tr(
+                        "检测到手动版。语音助手将安装 Setup 版插件，请避免同时加载两个 DLL。继续吗？",
+                        "A manual installation was detected. Voice setup installs a managed plugin. "
+                        "Avoid loading both DLLs. Continue?"),
+                        QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+                    return
+            teammate = self.voice_tab.teammate_options() if voice else {}
+            self.busy(True, setup_core.tr("正在检查运行库并配置游戏语音…",
+                                         "Checking the runtime and setting up game voice…")
+                      if voice else self.t("installing"))
             self.setup_log(self.t("log_install_start").format(p=target.root))
 
             def fn(log):
+                if voice:
+                    try:
+                        return setup_voice.configure(target, save_override=save, log=log, loader=loader,
+                                                     me3_path=me3_path, language=menu_language, archive=archive,
+                                                     **teammate)
+                    except (OSError, ValueError, RuntimeError) as exc:
+                        raise SystemExit(str(exc)) from None
                 return setup_core.install(text, save, log=log, loader=loader,
                                           me3_path=me3_path,
                                           language=menu_language, managed=True, archive=archive)
 
-            self.run_worker(fn, self.on_installed, logger=self.setup_log)
+            self.run_worker(fn, self.on_voice_installed if voice else self.on_installed, logger=self.setup_log)
+
+        def on_voice_installed(self, result):
+            info, report = result
+            self.on_installed(info)
+            self.voice_tab.show_report(report)
+            self.voice_tab.refresh()
+            self.statusBar().showMessage(setup_core.tr(
+                "语音已配置。勾选「启用语音」后，语音将随游戏启动和关闭。",
+                "Voice configured. Select Enable voice to start and stop voice with the game."))
 
         def on_installed(self, res: dict):
             self.setup_log(self.t("log_install_done").format(p=res["plugin"]))
@@ -2856,6 +2946,9 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if args and args[0] == "--install":
         rest = args[1:]
+        voice = "--voice" in rest
+        if voice:
+            rest.remove("--voice")
         managed = "--archive" in rest
         if managed:
             rest.remove("--archive")
@@ -2864,12 +2957,27 @@ if __name__ == "__main__":
         menu_lang, rest = _pop_option(rest, "--menu-language")
         path = rest[0] if rest else ""
         save = rest[1] if len(rest) > 1 else None
-        _safe_print(json.dumps(setup_core.install(path, save, loader=loader or "auto",
-                                                  me3_path=me3_path,
-                                                  language=menu_lang or
-                                                  setup_core.DEFAULT_MENU_LANGUAGE,
-                                                  managed=managed),
-                               ensure_ascii=False, indent=2))
+        options = dict(loader=loader or "auto", me3_path=me3_path,
+                       language=menu_lang or setup_core.DEFAULT_MENU_LANGUAGE)
+        if voice:
+            import setup_voice
+            if not path:
+                raise SystemExit("Missing game folder for --install --voice")
+            try:
+                result, _ = setup_voice.configure(setup_core.probe(path), save_override=save,
+                                                  log=_safe_print, **options)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise SystemExit(str(exc)) from None
+        else:
+            try:
+                result = setup_core.install(path, save, managed=managed, log=_safe_print, **options)
+            except Exception as exc:
+                # A frozen, windowless installer must return to the caller
+                # instead of waiting indefinitely on a bootloader error dialog.
+                report = _crash_log(exc)
+                _safe_print(f"Install failed. See {report}")
+                raise SystemExit(1) from None
+        _safe_print(json.dumps(result, ensure_ascii=False, indent=2))
         raise SystemExit(0)
     if args and args[0] == "--set-language":
         rest = args[1:]

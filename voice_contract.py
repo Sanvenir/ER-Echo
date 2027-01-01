@@ -1,6 +1,7 @@
 """Voice 0.1 public messages. No game writer, credentials or network access."""
 from copy import deepcopy
 import json
+import math
 import re
 from time import perf_counter
 
@@ -53,12 +54,38 @@ def respond(request, intent, *, at_ms=None):
                  at_ms=at_ms, intent=intent)
 
 
+def split_intent(intent: dict) -> tuple[dict, str | None]:
+    """Separate an accepted Voice intent into an M4 action (or {}) and optional speech."""
+    action = intent.copy()
+    line = action.pop("say", None)
+    return action, line
+
+
+_MEMBER_DETAIL = {"stamina", "max_stamina", "attacker_id", "damage", "damage_age_ms"}
+_CONTACT_DETAIL = {"hp", "max_hp", "boss", "engaged_by", "height_m",
+                   "distance_to_me_m", "height_to_me_m"}
+_TASKS = ("move", "position", "focus", "cast", "set_rule", "gesture", "cancel")
+
+
+def _relative(origin, actor):
+    """Expose relative distances, never world positions or player heading."""
+    start, end = origin.get("pos"), actor.get("pos")
+    if not start or not end:
+        return None, None, None
+    x, y, z = (end[k] - start[k] for k in "xyz")
+    heading = origin.get("heading_deg")
+    bearing = None
+    if heading is not None and (x or z):
+        bearing = round((math.degrees(math.atan2(x, z)) - heading + 180) % 360 - 180, 1)
+    return round(math.hypot(x, y, z), 2), round(y, 2), bearing
+
+
 def project(data):
-    """Only from role.observation + Host history. Keep names, coordinates and IDs local."""
+    """Only from role.observation + Host history. Keep names, coordinates and private IDs local."""
     def member(a):
         return {k: a.get(k) for k in ("hp", "max_hp", "fp", "max_fp", "action", "enemy_id")}
     result = data.get("result") or {}
-    return deepcopy(dict(
+    view = dict(
         persona=data["persona"], mode=data["mode"], goal=data["goal"],
         slots=[a["slot"] for a in data["actors"]], perception=data["perception"],
         player=member(data["player"]),
@@ -70,7 +97,31 @@ def project(data):
         history=data.get("history", [])[-16:],
         result=[dict(slot=r["target"]["slot"], kind=result["tool"], code=r["code"])
                 for r in result.get("outcomes", [])],
-        actions=data["actions"], can_speak=data["can_speak"]))
+        actions=data["actions"], can_speak=data["can_speak"])
+    if data.get("tactical") is True:
+        view.update(tactical=True, in_progress=list(dict.fromkeys(data.get("in_progress", []))))
+        me = {}
+        for row, actor in zip([view["player"], *view["party"]], [data["player"], *data["party"]]):
+            row.update({k: actor.get(k) for k in sorted(_MEMBER_DETAIL)})
+            if "slot" not in row:
+                continue
+            _, height, bearing = _relative(data["player"], actor)
+            row.update(height_m=height, bearing_deg=bearing, order_enemy_id=actor.get("order_enemy_id"))
+            for key in ("navigation", "occupancy", "exclusive", "native_combat", "combat_order", "rescue_rule"):
+                if key in actor:
+                    row[key] = actor[key]
+            if row["slot"] in view["slots"]:
+                if len(view["slots"]) == 1:
+                    me = actor
+                row["spells"] = [{k: spell[k] for k in ("spell_id", "slot", "kind", "fp_cost",
+                                                       "range_m", "reason")}
+                                 for spell in actor.get("spells", [])]
+        for row, enemy in zip(view["contacts"], data["contacts"]):
+            distance, height, _ = _relative(me, enemy)
+            row.update(hp=enemy.get("hp"), max_hp=enemy.get("max_hp"), boss=enemy.get("boss"),
+                       engaged_by=enemy.get("engaged_by", []), height_m=enemy.get("height_m"),
+                       distance_to_me_m=distance, height_to_me_m=height)
+    return deepcopy(view)
 
 
 def _intent(obj, options=None, slots=None, can_speak=True, protect=False):
@@ -116,10 +167,33 @@ def _intent(obj, options=None, slots=None, can_speak=True, protect=False):
     return kind
 
 
+def _reply_intent(obj, options=None, slots=None, can_speak=True, protect=False):
+    """Allow one optional line on the reply, never on candidates or individual orders."""
+    require(type(obj) is dict)
+    if "review" in obj:
+        # A request for local, verified feedback is never a game action.
+        require(obj.keys() == {"review"} and obj["review"] is True and can_speak)
+        return obj
+    decision = obj
+    if "say" in obj and len(obj) > 1:
+        decision, line = split_intent(obj)
+        require(("action" in decision or "orders" in decision) and printable(line, 160))
+    # Keep pure speech subject to can_speak. An attached line can be muted only
+    # after validating both its shape and the entire action against the invitation.
+    _intent(decision, options, slots, can_speak, protect)
+    return obj if can_speak else decision
+
+
 def _view(view):
-    require(type(view) is dict and view.keys() == {
+    require(type(view) is dict)
+    tactical = view.get("tactical") is True
+    require(view.keys() == ({"tactical", "in_progress"} if tactical else set()) | {
         "persona", "mode", "goal", "slots", "perception", "player", "party", "contacts",
         "events", "history", "result", "actions", "can_speak"})
+    if tactical:
+        active = view["in_progress"]
+        require(type(active) is list and len(active) <= len(_TASKS)
+                and all(k in _TASKS for k in active) and len(set(active)) == len(active))
     require(printable(view["persona"], 1024) and view["mode"] in ("A", "B", "C")
             and (view["goal"] is None or (view["mode"] == "B" and view["goal"] == "protect"))
             and type(view["can_speak"]) is bool)
@@ -131,7 +205,14 @@ def _view(view):
     require(slots and all(integer(s, 1, 10) for s in slots) and len(set(slots)) == len(slots))
     enemies = set()
     for c in view["contacts"]:
-        require(type(c) is dict and c.keys() == {"enemy_id", "source", "distance_m", "bearing_deg", "attacking"})
+        fields = {"enemy_id", "source", "distance_m", "bearing_deg", "attacking"}
+        require(type(c) is dict and c.keys() == (fields | _CONTACT_DETAIL if tactical else fields))
+        if tactical:
+            public = c.copy()
+            for key in ("distance_to_me_m", "height_to_me_m"):
+                game_validate("optionalNumber", public.pop(key))
+            require(c["distance_to_me_m"] is None or c["distance_to_me_m"] >= 0)
+            game_validate("enemy11", dict(public, pos=None))
         game_validate("enemyId", c["enemy_id"])
         require(c["enemy_id"] not in enemies and view["perception"] != "party")
         enemies.add(c["enemy_id"])
@@ -143,11 +224,34 @@ def _view(view):
     party = set()
     for i, a in enumerate([view["player"], *view["party"]]):
         keys = {"hp", "max_hp", "fp", "max_fp", "action", "enemy_id"}
-        require(type(a) is dict and a.keys() == (keys | {"slot", "distance_m"} if i else keys))
+        require(type(a) is dict)
+        if tactical:
+            keys.update(_MEMBER_DETAIL)
+            for key in _MEMBER_DETAIL - {"attacker_id"}:
+                game_validate("optionalCount", a[key])
+            require(a["attacker_id"] is None or a["attacker_id"] in enemies)
         if i:
+            keys.update(("slot", "distance_m"))
             require(integer(a["slot"], 1, 10) and a["slot"] not in party)
             party.add(a["slot"])
             game_validate("optionalNumber", a["distance_m"])
+            if tactical:
+                keys.update(("height_m", "bearing_deg", "order_enemy_id"))
+                for key in ("navigation", "occupancy", "exclusive", "native_combat", "combat_order", "rescue_rule"):
+                    if key in a:
+                        keys.add(key)
+                        if key in ("exclusive", "native_combat"):
+                            require(type(a[key]) is bool)
+                        else:
+                            game_validate(key, a[key])
+                for key in ("height_m", "bearing_deg"):
+                    game_validate("optionalNumber", a[key])
+                require(a["bearing_deg"] is None or -180 <= a["bearing_deg"] <= 180)
+                require(a["order_enemy_id"] is None or a["order_enemy_id"] in enemies)
+                if a["slot"] in slots:
+                    keys.add("spells")
+                    game_validate("spells", a["spells"])
+        require(a.keys() == keys)
         for key in ("hp", "max_hp", "fp", "max_fp"):
             game_validate("optionalCount", a[key])
         game_validate("partyAction", a["action"])
@@ -163,8 +267,7 @@ def _view(view):
             if key == "history":
                 require(integer(row["age_ms"]))
             else:
-                require(row["slot"] in slots and row["kind"] in
-                        ("move", "position", "focus", "cast", "set_rule", "gesture", "cancel"))
+                require(row["slot"] in slots and row["kind"] in _TASKS)
     require(len({r["slot"] for r in view["result"]}) == len(view["result"])
             and len({r["kind"] for r in view["result"]}) <= 1)
     for a in view["actions"]:
@@ -183,7 +286,7 @@ def validate(m):
                 and re.fullmatch("[a-zA-Z0-9_-]{1,64}", m["sid"]))
         require(integer(m["turn"], 1) and integer(m["epoch"]) and integer(m["at_ms"]))
         if k == "start":
-            require(m["source"] in ("text", "ptt", "wake", "open"))
+            require(m["source"] in ("text", "ptt", "wake", "open", "free"))
         if k in ("partial", "final", "play"):
             require(printable(m["text"], 160 if k == "play" else 512))
         if k in ("play", "played"):
@@ -191,7 +294,7 @@ def validate(m):
         if k == "played":
             require(m["status"] in ("done", "interrupted", "failed"))
         if k == "decide":
-            require(m["source"] in ("player", "event", "review"))
+            require(m["source"] in ("player", "event", "review", "free", "wake"))
             require(m["text"] == "" if m["source"] == "event" else printable(m["text"], 512))
             require(integer(m["budget_ms"], 1, 30000))
             _view(m["view"])
@@ -200,7 +303,7 @@ def validate(m):
             if m["source"] == "event" and not (m["view"]["mode"] == "C" or m["view"]["goal"]):
                 require(not m["view"]["actions"])
         if k == "reply":
-            _intent(m["intent"])
+            _reply_intent(m["intent"])
         require(len(encode(m)) <= LIMIT)
     except (KeyError, AttributeError, TypeError, OverflowError, RecursionError, IndexError) as exc:
         raise ValueError("invalid voice message") from exc
@@ -217,9 +320,11 @@ def accept(request, reply, *, at_ms=None):
     require(integer(now) and request["at_ms"] <= reply["at_ms"] <= now
             and now - request["at_ms"] < request["budget_ms"])
     v = request["view"]
-    _intent(reply["intent"], v["actions"], v["slots"], v["can_speak"],
-            request["source"] == "event" and v["mode"] == "B")
-    return deepcopy(reply["intent"])
+    if "review" in reply["intent"]:
+        require(request["source"] in ("free", "wake"))
+    intent = _reply_intent(reply["intent"], v["actions"], v["slots"], v["can_speak"],
+                           request["source"] == "event" and v["mode"] == "B")
+    return deepcopy(intent)
 
 
 def loads(line):

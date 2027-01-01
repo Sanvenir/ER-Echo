@@ -67,6 +67,56 @@ impl Member {
     }
 }
 
+// Only a grace menu increase authorizes new slots. This is deliberately separate
+// from Member::pending: it must not count as a casualty or block an empty-party
+// rest summon. The first slot always belongs to that normal summon path.
+#[derive(Default)]
+struct Growth {
+    queued: [bool; roster::MAX_SLOTS],
+    due: u64,
+    expires: u64,
+}
+
+impl Growth {
+    fn resize(&mut self, previous: usize, count: usize, frame: u64) {
+        self.queued[count..].fill(false);
+        if count > previous && count > 1 {
+            self.queued[previous.max(1)..count].fill(true);
+            // Coalesce menu clicks and let the engine register the previous wave.
+            self.due = frame + 90;
+            self.expires = self.due + 300;
+        }
+    }
+
+    fn observe(&mut self, slot: usize, retiring: bool) {
+        // Loading groups already own their slots. A fading group from a prior
+        // count reduction still blocks a request but cannot satisfy the edit.
+        if !retiring {
+            self.queued[slot] = false;
+        }
+    }
+
+    fn next(&mut self, frame: u64, occupied: &[bool]) -> Option<usize> {
+        if self.due == 0 || frame < self.due {
+            return None;
+        }
+        if frame >= self.expires {
+            *self = Self::default();
+            return None;
+        }
+        // Never infer a missing member from a head count. Require the earlier
+        // groups to be present, and only request an explicitly added slot.
+        let slot = occupied.iter().position(|&present| !present)?;
+        if !self.queued[slot] {
+            return None;
+        }
+        // A survivor might not have a live actor yet. Avoid rewriting the
+        // trigger chain every frame while waiting for registration.
+        self.due = frame + 15;
+        Some(slot)
+    }
+}
+
 // The native summon request replaces the owner's group list. Hold the existing
 // records for that update, then return them to the same owner and manager.
 struct Survivor {
@@ -81,6 +131,7 @@ unsafe impl Send for Survivor {}
 #[derive(Default)]
 struct State {
     members: [Member; roster::MAX_SLOTS],
+    growth: Growth,
     restore_chain: bool,
     survivors: Vec<Survivor>,
     manager: usize,
@@ -95,19 +146,25 @@ static STATE: Mutex<State> = Mutex::new(State {
         spawn_cap: None,
         attempted: None,
     }; roster::MAX_SLOTS],
+    growth: Growth { queued: [false; roster::MAX_SLOTS], due: 0, expires: 0 },
     restore_chain: false,
     survivors: Vec::new(),
     manager: 0,
     requested_at: 0,
 });
 
+pub(super) fn resize(previous: usize, count: usize, frame: u64) {
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.growth.resize(previous, count, frame);
+}
+
+pub(super) fn chain_reserved() -> bool {
+    STATE.lock().unwrap_or_else(|e| e.into_inner()).restore_chain
+}
+
 pub(super) fn pending() -> bool {
-    STATE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .members
-        .iter()
-        .any(Member::pending)
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    state.restore_chain || state.members.iter().any(Member::pending)
 }
 
 pub(super) fn recovering_slots() -> [bool; roster::MAX_SLOTS] {
@@ -135,6 +192,24 @@ pub(super) fn held_slot(actor: FieldInsHandle) -> Option<usize> {
 }
 
 impl State {
+    fn clear_members(&mut self) {
+        self.members = Default::default();
+        self.growth = Growth::default();
+    }
+
+    fn next_request(
+        &mut self, frame: u64, now: Instant, immediate: bool, occupied: &[bool],
+    ) -> Option<(usize, &'static str)> {
+        if self.members.iter().any(Member::pending) {
+            let slot = (0..occupied.len())
+                .find(|&i| !occupied[i] && self.members[i].ready(now, immediate))?;
+            let member = &mut self.members[slot];
+            member.attempted = Some(now);
+            return Some((slot, if member.rescue_hp.is_some() { "follow" } else { "death" }));
+        }
+        self.growth.next(frame, occupied).map(|slot| (slot, "roster"))
+    }
+
     fn hold_survivors(&mut self, world: &mut WorldChrMan, rows: &[u32]) -> bool {
         let Some(manager) = spirit::manager(world) else {
             return false;
@@ -152,7 +227,9 @@ impl State {
             else {
                 return false;
             };
-            if !rows.contains(&(group.buddy_param_id as u32)) || !companion_command::living(chr) {
+            if !rows.contains(&(group.buddy_param_id as u32)) || !companion_command::living(chr)
+                || (group.disappear_requested && group.disappear_delay_sec <= 0.0)
+            {
                 return false;
             }
             actors.push(chr.field_ins_handle);
@@ -206,8 +283,11 @@ impl State {
 pub(super) fn tick(frame: u64) {
     let candidate = companion_command::rescue_candidate(frame);
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if !crate::ON_EVENTS.load(Ordering::Acquire) || crate::MANUAL_DISMISS.load(Ordering::Acquire) {
+        state.growth = Growth::default();
+    }
     if crate::world_busy() {
-        state.members = Default::default();
+        state.clear_members();
         return;
     }
     let Ok(world) = (unsafe { WorldChrMan::instance_mut() }) else {
@@ -248,10 +328,11 @@ pub(super) fn tick(frame: u64) {
         || crate::DISMISS_AT.load(Ordering::Acquire) != 0
         || crate::RESUMMON_AT.load(Ordering::Acquire) != 0
     {
-        state.members = Default::default();
+        state.clear_members();
         return;
     }
     state.members[count..].fill(Member::default());
+    state.growth.queued[count..].fill(false);
     let now = Instant::now();
     let Some(manager) = spirit::manager(world) else {
         return;
@@ -267,6 +348,7 @@ pub(super) fn tick(frame: u64) {
             continue;
         };
         occupied[slot] = true;
+        state.growth.observe(slot, group.disappear_requested && group.disappear_delay_sec <= 0.0);
         let Some(chr) = world
             .summon_buddy_chr_set
             .characters()
@@ -355,15 +437,13 @@ pub(super) fn tick(frame: u64) {
             }
         }
     }
-    if let Some(slot) = (0..count).find(|&i| !occupied[i] && state.members[i].ready(now, immediate))
-    {
-        let reason = if state.members[slot].rescue_hp.is_some() { "follow" } else { "death" };
-        state.members[slot].attempted = Some(now);
+    if let Some((slot, reason)) = state.next_request(frame, now, immediate, &occupied[..count]) {
         if unsafe { spirit::sync_trigger_chain(world, trigger, &rows[slot..=slot], 1) } {
             if !state.hold_survivors(world, &rows) {
                 unsafe { spirit::sync_trigger_chain(world, trigger, &rows, count) };
                 return;
             }
+            state.growth.queued[slot] = false;
             state.restore_chain = true;
             state.requested_at = frame;
             // Spawn setup reads BUDDY_ROWS again. Finish bookkeeping and release
@@ -381,6 +461,79 @@ pub(super) fn tick(frame: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grace_reset_summoned_one_between_zero_and_two() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.growth.resize(2, 0, 100);
+        state.growth.resize(0, 1, 148);
+        // The rest timer fires at 190 with only slot one selected.
+        assert_eq!(state.next_request(190, now, false, &[false]), None);
+        state.growth.observe(0, false);
+        state.growth.resize(1, 2, 208);
+        assert_eq!(state.next_request(297, now, false, &[true, false]), None);
+        assert_eq!(state.next_request(298, now, false, &[true, false]), Some((1, "roster")));
+        assert!(!state.members.iter().any(Member::pending));
+
+        // A registered group is enough even before its actor finishes loading.
+        // Later disappearance must never trigger a second menu replacement.
+        state.growth.observe(1, false);
+        assert_eq!(state.next_request(313, now, false, &[true, true]), None);
+        assert_eq!(state.next_request(328, now, false, &[true, false]), None);
+    }
+
+    #[test]
+    fn menu_growth_only_fills_new_slots_and_waits_for_previous_groups() {
+        let mut growth = Growth::default();
+        growth.resize(1, 2, 100);
+        growth.resize(2, 3, 125);
+        assert_eq!(growth.next(190, &[true, false, false]), None);
+        assert_eq!(growth.next(215, &[false, false, false]), None);
+        // An old group that is fading after a trim must leave first.
+        growth.observe(1, true);
+        assert_eq!(growth.next(230, &[true, true, true]), None);
+        assert_eq!(growth.next(245, &[true, false, false]), Some(1));
+        growth.observe(1, false);
+        assert_eq!(growth.next(260, &[true, true, false]), Some(2));
+
+        let mut growth = Growth::default();
+        growth.resize(2, 3, 100);
+        assert_eq!(growth.next(190, &[true, false, false]), None);
+        assert_eq!(growth.next(205, &[false, true, false]), None);
+        assert_eq!(growth.next(220, &[true, true, true]), None);
+    }
+
+    #[test]
+    fn shrink_reset_and_timeout_cancel_only_pending_additions() {
+        let mut state = State::default();
+        state.growth.resize(1, 3, 10);
+        state.growth.resize(3, 2, 25);
+        assert_eq!(state.growth.next(100, &[true, true, false]), None);
+        assert_eq!(state.growth.next(115, &[true, false]), Some(1));
+        state.growth.resize(2, 0, 116);
+        assert_eq!(state.growth.next(130, &[true, false]), None);
+        state.growth.resize(0, 2, 200);
+        state.clear_members(); // dismissal, full re-summon or world change
+        assert_eq!(state.growth.next(290, &[true, false]), None);
+        state.growth.resize(1, 2, 300);
+        assert_eq!(state.growth.next(690, &[true, false]), None);
+    }
+
+    #[test]
+    fn menu_growth_never_bypasses_death_or_stranded_recovery() {
+        let now = Instant::now();
+        let mut state = State::default();
+        state.members[0].died = Some(now);
+        state.growth.resize(1, 2, 100);
+        assert_eq!(state.next_request(190, now, false, &[true, false]), None);
+        assert_eq!(state.next_request(205, now, false, &[false, false]), None);
+        assert_eq!(state.next_request(220, now, true, &[false, false]), Some((0, "death")));
+        state.members[0] = Member { rescue_hp: Some(23), ..Member::default() };
+        assert_eq!(state.next_request(235, now, false, &[false, false]), Some((0, "follow")));
+        state.members[0] = Member::default();
+        assert_eq!(state.next_request(250, now, false, &[true, false]), Some((1, "roster")));
+    }
 
     #[test]
     fn wait_for_native_death_including_transitions_and_long_clips() {

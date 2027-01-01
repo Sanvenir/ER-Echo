@@ -356,7 +356,7 @@ pub(crate) fn tick() {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for chr in world.summon_buddy_chr_set.characters() {
-            if living(chr) && grounded(chr) {
+            if living(chr) && grounded(chr) && !crate::agent::controlled(chr.field_ins_handle) {
                 if healer == Some(chr.field_ins_handle) {
                     chr.apply_speffect(party_heal::SIGNAL, true);
                     continue;
@@ -423,7 +423,7 @@ pub(crate) fn tick() {
         && !crate::movement::menu_open()
         && !crate::companion_command::active();
     for chr in world.summon_buddy_chr_set.characters() {
-        if !living(chr) {
+        if !living(chr) || crate::agent::controlled(chr.field_ins_handle) {
             continue;
         }
         let hp = unsafe { chr.modules.as_ref().data.as_ptr().as_ref() }

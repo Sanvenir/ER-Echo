@@ -354,19 +354,33 @@ impl Policy {
         from: Pos,
         claims: &[Handle],
         keep: Option<Spawn>,
-    ) -> Option<&'a Contact> {
+    ) -> Result<&'a Contact, &'static str> {
         let max = self.chase_m as f32;
         let mut best = None;
         let mut highest = f32::NEG_INFINITY;
+        let mut failure = if self.mode == "force" {
+            "target_lost"
+        } else {
+            "no_contact"
+        };
         for e in &field.visible {
             if self.mode == "force" && self.enemy_id.as_ref() != Some(&e.id) {
                 continue;
             }
-            if e.range > max || (e.at.1 - from.1).abs() > 6. {
+            // If a candidate is inside the player's chase radius but on
+            // another level, increasing the radius alone will not help.
+            if e.range > max {
+                if failure != "height_gap" {
+                    failure = "target_too_far";
+                }
+                continue;
+            }
+            if (e.at.1 - from.1).abs() > 6. {
+                failure = "height_gap";
                 continue;
             }
             if Some(e.who) == keep {
-                return Some(e);
+                return Ok(e);
             }
             let score = self.score(
                 e,
@@ -379,7 +393,7 @@ impl Policy {
                 best = Some(e)
             }
         }
-        best
+        best.ok_or(failure)
     }
 }
 
@@ -390,11 +404,64 @@ pub(super) struct Order {
     next_change: u64,
     next_update: u64,
     next_pulse: u64,
-    last_progress: u64,
-    best_distance: f32,
+    route: position::Route,
+    observed: Option<(Pos, Pos)>,
+    combat_until: u64,
     pursuing: bool,
     bound: bool,
 }
+
+// Native target assignment can succeed while the AI is still waiting on
+// sight or pathfinding. Require a close reciprocal encounter or an attack
+// animation before treating a stationary actor as fighting. The clip bank
+// matches attack_trace.rs, and does not imply that a hit landed.
+fn fighting(tracking: bool, gap: f32, engaged: bool, animation: Option<i32>) -> bool {
+    tracking
+        && ((gap < 4. && engaged)
+            || animation.is_some_and(|id| (30_000..40_000).contains(&(id % 1_000_000))))
+}
+
+fn approach_goal(
+    actor: Pos,
+    goal: Pos,
+    tracking: bool,
+    pursuing: bool,
+    navigation: &str,
+) -> Option<Pos> {
+    if navigation == "engaged" {
+        return None;
+    }
+    let (dx, dz) = (goal.0 - actor.0, goal.2 - actor.2);
+    let distance = dx.hypot(dz);
+    let repath = matches!(navigation, "repathing" | "stalled");
+    // Give native combat the first opportunity to close and attack. If
+    // movement stalls, force a fresh point even when TARGET_ENE_0 matches.
+    if distance <= 2.1 || (tracking && !repath && (!pursuing || distance <= 5.)) {
+        return None;
+    }
+    // An actor and an enemy on opposite sides of the player can be 72m
+    // apart. Move along the segment within the 51m actor-local packet.
+    let scale = (45. / distance).min(1.);
+    Some((actor.0 + dx * scale, goal.1, actor.2 + dz * scale))
+}
+
+fn log_rejection(slot: usize, reason: &str, policy: &Policy, field: &Field, actor: Pos) {
+    if !matches!(reason, "target_too_far" | "height_gap") {
+        return;
+    }
+    let nearest = field
+        .visible
+        .iter()
+        .filter(|e| policy.mode != "force" || policy.enemy_id.as_ref() == Some(&e.id))
+        .min_by(|a, b| a.range.total_cmp(&b.range));
+    if let Some(e) = nearest {
+        log::info!(
+            "agent pursuit: slot={slot} reason={reason} nearest_candidate={:.1}m leash={}m height={:.1}m actor_gap={:.1}m",
+            e.range, policy.chase_m, (e.at.1 - actor.1).abs(), dist3(e.at, actor)
+        );
+    }
+}
+
 impl Order {
     pub(super) fn prepare(
         p: &Policy,
@@ -410,11 +477,14 @@ impl Order {
         let from = pos(chr).ok_or("unavailable")?;
         let e = p
             .choose(field, slot, from, claims, None)
-            .ok_or(if field.visible.is_empty() {
-                "no_contact"
-            } else {
-                "unreachable"
-            })?;
+            .inspect_err(|reason| log_rejection(slot, reason, p, field, from))?;
+        log::info!(
+            "agent pursuit: slot={slot} target={:.1}m leash={}m height={:.1}m actor_gap={:.1}m",
+            e.range,
+            p.chase_m,
+            (e.at.1 - from.1).abs(),
+            dist3(e.at, from)
+        );
         Ok(Self {
             selected: e.who,
             policy: p.clone(),
@@ -422,11 +492,16 @@ impl Order {
             next_change: now + p.hold_ms,
             next_update: 0,
             next_pulse: 0,
-            last_progress: now,
-            best_distance: f32::INFINITY,
+            route: position::Route::new(from, e.at, now),
+            observed: None,
+            combat_until: 0,
             pursuing: false,
             bound: false,
         })
+    }
+
+    pub(super) fn navigation(&self) -> &'static str {
+        self.route.state()
     }
 
     pub(super) fn tick(
@@ -474,14 +549,18 @@ impl Order {
         if !native::valid(world, target.0) {
             return Some(("failed", "target_lost"));
         }
-        let Some(next) = self.policy.choose(
+        let next = match self.policy.choose(
             field,
             self.slot,
             from,
             claims,
             (now < self.next_change).then_some(target),
-        ) else {
-            return Some(("failed", "unreachable"));
+        ) {
+            Ok(next) => next,
+            Err(reason) => {
+                log_rejection(self.slot, reason, &self.policy, field, from);
+                return Some(("failed", reason));
+            }
         };
         if next.who != target {
             if self.bound {
@@ -491,8 +570,9 @@ impl Order {
             self.selected = next.who;
             self.pursuing = false;
             self.next_change = now + self.policy.hold_ms.max(400);
-            self.best_distance = f32::INFINITY;
-            self.last_progress = now;
+            self.route = position::Route::new(from, next.at, now);
+            self.observed = None;
+            self.combat_until = 0;
             self.next_pulse = 0;
         }
         let h = self.selected.0;
@@ -511,13 +591,16 @@ impl Order {
         let Some(gap) = distance(Some(from), Some(point)) else {
             return Some(("failed", "target_lost"));
         };
-        if world
-            .main_player
-            .as_ref()
-            .and_then(|p| pos(&p.chr_ins))
-            .is_none_or(|at| dist3(at, from) > self.policy.chase_m as f32 + 2.)
-        {
-            return Some(("failed", "unreachable"));
+        let Some(host) = world.main_player.as_ref().and_then(|p| pos(&p.chr_ins)) else {
+            return Some(("failed", "unavailable"));
+        };
+        let outer = dist3(host, from);
+        if outer > self.policy.chase_m as f32 + 2. {
+            log::info!(
+                "agent pursuit: slot={} reason=pursuer_too_far actor_range={outer:.1}m leash={}m target={:.1}m",
+                self.slot, self.policy.chase_m, next.range
+            );
+            return Some(("failed", "pursuer_too_far"));
         }
         if !self.bound || native::current_enemy(chr) != Some(h) {
             if !native::assign(chr, Some(enemy)) {
@@ -526,22 +609,65 @@ impl Order {
             self.bound = true;
         }
         let tracking = native::current_enemy(chr) == Some(h);
-        // A force order may briefly lose the native target to a closer
-        // attacker. Keep moving toward the requested contact, not the
-        // interloper. Leave actual attacks and close combat to the game.
-        let pursuit = gap > 5. && (self.pursuing || !tracking);
+        if let Some((previous_host, previous_actor)) = self.observed.replace((host, from)) {
+            if let Some(delta) = position::shift(previous_host, host, previous_actor, from) {
+                self.route.rebase(delta);
+            } else {
+                // Drop any fixed detour on an ambiguous coordinate change.
+                // The live target has already been revalidated this tick.
+                self.route = position::Route::new(from, point, now);
+            }
+        }
+        if fighting(
+            tracking,
+            gap,
+            next.engaged.contains(&self.slot),
+            gesture::clip(chr).map(|c| c.0),
+        ) {
+            self.combat_until = now + 1000;
+        }
+        let previous = self.navigation();
+        let goal = if tracking && now < self.combat_until {
+            self.route.reset(from, point, now, "engaged");
+            None
+        } else {
+            let via = match self.route.update(from, point, now) {
+                Ok(via) => via,
+                Err(reason) => {
+                    log::info!(
+                        "agent pursuit: slot={} reason={reason} tracking={tracking} actor_gap={gap:.1}m target={:.1}m leash={}m",
+                        self.slot, next.range, self.policy.chase_m
+                    );
+                    return Some(("failed", reason));
+                }
+            };
+            // A lateral probe is never allowed to expand the order's leash.
+            let destination = if dist3(host, via) <= self.policy.chase_m as f32 + 2. {
+                via
+            } else {
+                point
+            };
+            approach_goal(
+                from,
+                destination,
+                tracking,
+                self.pursuing,
+                self.navigation(),
+            )
+        };
+        if self.navigation() != previous {
+            log::info!(
+                "agent pursuit: slot={} navigation={} tracking={tracking} actor_gap={gap:.1}m target={:.1}m",
+                self.slot, self.navigation(), next.range
+            );
+        }
+        let pursuit = goal.is_some();
         if now >= self.next_pulse || pursuit != self.pursuing {
-            if !position::focus_pulse(chr, PULSE, pursuit.then_some(point)) {
+            if !position::focus_pulse(chr, PULSE, goal) {
                 return Some(("failed", "unavailable"));
             }
             self.pursuing = pursuit;
             self.next_pulse = now + 400;
-        }
-        if (tracking && gap < 4.) || gap + 0.35 < self.best_distance {
-            self.best_distance = gap;
-            self.last_progress = now;
-        } else if now.saturating_sub(self.last_progress) > 4000 {
-            return Some(("failed", "unreachable"));
         }
         Some(("running", if tracking { "tracking" } else { "targeting" }))
     }
@@ -608,6 +734,96 @@ mod tests {
     }
 
     #[test]
+    fn target_assignment_alone_cannot_mask_a_stall() {
+        let actor = (0., 0., 0.);
+        let target = (0., 0., 18.);
+        let mut route = position::Route::new(actor, target, 0);
+        assert_eq!(
+            approach_goal(actor, target, true, false, route.state()),
+            None
+        );
+        let aim = route.update(actor, target, 1250).unwrap();
+        assert_eq!(route.state(), "repathing");
+        assert_eq!(
+            approach_goal(actor, aim, true, false, route.state()),
+            Some(target)
+        );
+        let aim = route.update(actor, target, 2800).unwrap();
+        assert_ne!(aim, target);
+        assert_eq!(
+            approach_goal(actor, aim, true, true, route.state()),
+            Some(aim)
+        );
+        assert_eq!(route.update(actor, target, 8150), Err("no_progress"));
+    }
+
+    #[test]
+    fn tracking_ignores_other_fights_and_respects_melee_and_ranged_attacks() {
+        assert!(!fighting(true, 3., false, Some(0)));
+        assert!(!fighting(true, 8., true, Some(20_010)));
+        assert!(!fighting(false, 2., true, Some(23_030_040)));
+        assert!(fighting(true, 2., true, Some(20_010)));
+        assert!(fighting(true, 12., false, Some(23_030_040)));
+        let actor = (0., 0., 0.);
+        let target = (12., 0., 0.);
+        assert_eq!(approach_goal(actor, target, true, true, "engaged"), None);
+        assert_eq!(
+            approach_goal(actor, (4., 0., 0.), true, true, "approaching"),
+            None
+        );
+        assert_eq!(
+            approach_goal(actor, target, false, false, "approaching"),
+            Some(target)
+        );
+    }
+
+    #[test]
+    fn long_chase_encodes_an_intermediate_point_in_the_native_packet() {
+        let actor = (36., 0., 0.);
+        let target = (-35., 0., 0.);
+        let via = approach_goal(actor, target, true, false, "repathing").unwrap();
+        assert!(dist3(actor, via) <= 51.);
+        assert!(via.0 > target.0 && via.0 < 0.);
+        assert_eq!(
+            approach_goal(actor, (36., 2., 0.), true, false, "repathing"),
+            None
+        );
+    }
+
+    #[test]
+    fn pursuit_rejections_distinguish_range_height_and_missing_targets() {
+        let mut f = Field::default();
+        let force = Policy {
+            mode: "force".into(),
+            enemy_id: Some("T1".into()),
+            chase_m: 15,
+            ..policy()
+        };
+        let pick = |p: &Policy, field: &Field| {
+            p.choose(field, 2, (0., 0., 0.), &[], None).map(|e| e.who.1)
+        };
+        assert_eq!(pick(&policy(), &f), Err("no_contact"));
+        f.visible.push(enemy(2));
+        assert_eq!(pick(&force, &f), Err("target_lost"));
+        let mut target = enemy(1);
+        target.range = 22.;
+        target.at.2 = 22.;
+        f.visible.push(target);
+        assert_eq!(pick(&force, &f), Err("target_too_far"));
+        assert_eq!(pick(&policy(), &f), Ok(2));
+        f.visible[1].range = 15.;
+        f.visible[1].at.2 = 13.;
+        f.visible[1].at.1 = 6.01;
+        assert_eq!(pick(&force, &f), Err("height_gap"));
+        f.visible[0].range = 36.;
+        assert_eq!(pick(&policy(), &f), Err("height_gap"));
+        f.visible.reverse();
+        assert_eq!(pick(&policy(), &f), Err("height_gap"));
+        f.visible[0].at.1 = 6.;
+        assert_eq!(pick(&force, &f), Ok(1));
+    }
+
+    #[test]
     fn weighted_switching_preserves_friends_and_chase_ceiling() {
         let mut f = Field {
             visible: (1..=5).map(enemy).collect(),
@@ -620,6 +836,7 @@ mod tests {
         f.visible[4].range = 30.;
         let pick = |p: Policy, keep| {
             p.choose(&f, 2, (0., 0., 0.), &[who(1).0], keep)
+                .ok()
                 .map(|e| e.who.1)
         };
         assert_eq!(

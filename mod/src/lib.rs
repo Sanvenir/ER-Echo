@@ -214,6 +214,16 @@ fn dismiss_now() {
     }
 }
 
+/// F7 and IPC dismiss must also cancel a pending grace request or its verification.
+fn dismiss_manually() {
+    MANUAL_DISMISS.store(true, Ordering::Release);
+    SUMMON_AT.store(0, Ordering::Release);
+    SUMMON_VERIFY_AT.store(0, Ordering::Release);
+    RESUMMON_AT.store(0, Ordering::Release);
+    ARCHIVE_RESUMMON.store(false, Ordering::Release);
+    DISMISS_AT.store(frame(), Ordering::Release);
+}
+
 /// 解散 → 隔 `summon_after` 帧重召。
 fn start_resummon(dismiss_for: u64, summon_after: u64) {
     let now = frame();
@@ -360,6 +370,8 @@ static MULTI_SUMMON: AtomicBool = AtomicBool::new(false);
 static ON_EVENTS: AtomicBool = AtomicBool::new(false);
 /// 上一步是否坐在赐福上（用于取上升/下降沿）。
 static SITTING: AtomicBool = AtomicBool::new(false);
+/// A squad fading after F7 is not evidence of another world reset at this grace.
+static MANUAL_DISMISS: AtomicBool = AtomicBool::new(false);
 /// 计划在哪个帧执行「事件触发召唤」（0 = 没有计划）。
 static SUMMON_AT: AtomicU64 = AtomicU64::new(0);
 /// 触发来源（日志用）：1=坐火 2=传送/加载 3=复活。
@@ -522,7 +534,9 @@ fn apply_roster_count() {
     let (_, base) = unsafe { params::apply_buddy_count(&rows, count) };
     // 引擎的 trigger→BuddyParam 映射链是世界加载时建的，改 BuddyParam 不会更新它；
     // 这里把链对齐到当前人数（截断/重连），人数切换后不用重开游戏也能生效。
-    if base > 0 {
+    // Individual recovery owns the trigger until the engine consumes its request.
+    // Its restore pass reads the latest count, including edits made in that window.
+    if base > 0 && !squad_recovery::chain_reserved() {
         if let Ok(world) = unsafe { WorldChrMan::instance_mut() } {
             if spirit::manager(world).is_some() {
                 let ok = unsafe { spirit::sync_trigger_chain(world, base, &rows, count) };
@@ -1074,6 +1088,24 @@ fn apply_friendly_fire(on: bool) {
     }
 }
 
+fn set_menu_count(next: u8, available: usize) {
+    let previous = roster::active_count(available);
+    roster::set_count(next, available);
+    apply_roster_count();
+    log::info!("menu: companion count -> {next}");
+    if ON_EVENTS.load(Ordering::Acquire) && !SAFE_MODE.load(Ordering::Acquire)
+        && !MANUAL_DISMISS.load(Ordering::Acquire)
+        && DISMISS_AT.load(Ordering::Acquire) == 0 && RESUMMON_AT.load(Ordering::Acquire) == 0
+    {
+        // The original rest timer may already have fired while the count was
+        // zero. Let the normal empty-party path handle the first member.
+        if previous == 0 && next > 0 {
+            schedule_summon(SRC_REST, 90);
+        }
+        squad_recovery::resize(previous, next as usize, frame());
+    }
+}
+
 fn poll_roster_flags() {
     if !CONFIG_DONE.load(Ordering::Acquire) {
         return;
@@ -1121,26 +1153,10 @@ fn poll_roster_flags() {
         }
     }
     match flag {
-        roster::FLAG_COUNT_0 => {
-            roster::set_count(0, profiles.len());
-            apply_roster_count();
-            log::info!("menu: companion count -> 0 (no summon until changed)");
-        }
-        roster::FLAG_COUNT_1 => {
-            roster::set_count(1, profiles.len());
-            apply_roster_count();
-            log::info!("menu: companion count -> 1");
-        }
-        roster::FLAG_COUNT_2 => {
-            roster::set_count(2, profiles.len());
-            apply_roster_count();
-            log::info!("menu: companion count -> 2");
-        }
-        roster::FLAG_COUNT_3 => {
-            roster::set_count(3, profiles.len());
-            apply_roster_count();
-            log::info!("menu: companion count -> 3");
-        }
+        roster::FLAG_COUNT_0 => set_menu_count(0, profiles.len()),
+        roster::FLAG_COUNT_1 => set_menu_count(1, profiles.len()),
+        roster::FLAG_COUNT_2 => set_menu_count(2, profiles.len()),
+        roster::FLAG_COUNT_3 => set_menu_count(3, profiles.len()),
         roster::FLAG_APPLY => {
             log::info!("menu: apply roster -> dismiss + re-summon");
             apply_roster_count();
@@ -1148,9 +1164,7 @@ fn poll_roster_flags() {
         }
         roster::FLAG_COUNT_CYCLE => {
             let next = (roster::get().count + 1) % (roster::MAX_SLOTS as u8 + 1);
-            roster::set_count(next, profiles.len());
-            apply_roster_count();
-            log::info!("menu: companion count -> {next} (cycle)");
+            set_menu_count(next, profiles.len());
         }
         _ => {
             if let Some(slot) = roster::FLAG_SLOT.iter().position(|&f| f == flag) {
@@ -1214,7 +1228,7 @@ fn tick(_task: &FD4TaskData) {
     }
     // F7 = 收回克隆体（等价于 dismiss）
     if input::is_key_pressed(0x76) {
-        DISMISS_AT.store(frame, Ordering::Release);
+        dismiss_manually();
         log::info!("hotkey F7: dismiss requested (auto summon off until next F8/rest)");
     }
 
@@ -1611,7 +1625,9 @@ fn src_name(src: u32) -> &'static str {
 }
 
 fn schedule_summon(src: u32, delay: u64) {
-    if RESUMMON_AT.load(Ordering::Acquire) != 0 {
+    if RESUMMON_AT.load(Ordering::Acquire) != 0
+        || (src == SRC_REST && MANUAL_DISMISS.load(Ordering::Acquire))
+    {
         return;
     }
     let at = FRAME.load(Ordering::Relaxed) + delay;
@@ -1633,6 +1649,7 @@ fn detect_summon_events(in_game: bool) {
     }
     // 进游戏（读档完成、玩家实体出现）→ 自动刷一队
     if !SEEN_PLAYER.swap(true, Ordering::AcqRel) {
+        MANUAL_DISMISS.store(false, Ordering::Release);
         log::info!("event: entered game -> summon scheduled in 360 frames");
         schedule_summon(SRC_LOAD, 360);
         // 新档/新世界：把边沿检测的基准重置掉，避免拿上一局的旧值误判
@@ -1647,6 +1664,7 @@ fn detect_summon_events(in_game: bool) {
         let sitting = spirit::sitting_from_flags(flags);
         let prev = SITTING.swap(sitting, Ordering::AcqRel);
         if sitting && !prev {
+            MANUAL_DISMISS.store(false, Ordering::Release);
             log::info!("event: sat at grace -> summon scheduled in 150 frames");
             schedule_summon(SRC_REST, 150);
         } else if !sitting && prev {
@@ -2052,7 +2070,7 @@ fn summon_plain() -> Result<(), String> {
 /// `player_has_alive_summon` 清掉（否则管理器认为「已经有一个」而丢弃请求）。
 fn summon_force() -> Result<(), String> {
     if squad_recovery::pending() {
-        return Err("defeated companions are already queued for individual recovery".into());
+        return Err("individual companion summon pending".into());
     }
     if RESUMMON_AT.load(Ordering::Acquire) != 0 {
         return Ok(());
@@ -2096,7 +2114,9 @@ fn issue_summon() -> Result<(), String> {
     }
     // 人数 → 载体行 trigger；必须在引擎处理 request 之前写。
     apply_roster_count();
-    submit_summon(world, &profiles)
+    submit_summon(world, &profiles)?;
+    MANUAL_DISMISS.store(false, Ordering::Release);
+    Ok(())
 }
 
 fn submit_summon(world: &mut WorldChrMan, profiles: &[profile::Profile]) -> Result<(), String> {
@@ -4320,11 +4340,12 @@ fn run_command(cmd: &ipc::Command) -> Result<(), String> {
             Ok(())
         }
         "dismiss" => {
-            CLONE_ACTIVE.store(false, Ordering::Release);
             let world = unsafe { WorldChrMan::instance_mut() }.map_err(|_| "no WorldChrMan")?;
             let mgr = spirit::manager_mut(world).ok_or("summon_buddy_manager is null")?;
             mgr.disappear_requested = true;
             mgr.buddy_disappear_delay_sec = 0.0;
+            CLONE_ACTIVE.store(false, Ordering::Release);
+            dismiss_manually();
             log::info!("dismiss requested");
             Ok(())
         }

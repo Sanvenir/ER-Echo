@@ -1,5 +1,9 @@
 # Voice 0.1 · B 外部角色
 
+**DSH 持续对话**　按[语音助手教程](../voice/setup.md)开启自由对话或唤醒续聊。DSH 的 `decide.source` 区分 `free` 与 `wake`。持续拾音的每轮先判断是否在对二号讲话，可以保持沉默 `{}`、回答、下令并接话，或用 `{"review":true}` 请求本机报告真实执行结果。查询不能附带动作、目标或对白。F3 可以临时切入按键说话。
+
+**V3 独立角色控制台**　[试用小岚和岩舟、接入角色程序或只读面板](console.md)。新增 `--provider console` 与 `--panel-command`。普通 `stdio`、DSH、MiniMax Code 保留下面的接口。
+
 G 的 Python 3.11 入口（标准库，工作区或安装根目录）。`argv` 是拆分后的参数，包含 `acp`。可执行程序和脚本建议用绝对路径，子进程的工作目录是新的空目录。不要传密钥、用户文本、已有会话编号、插件或权限参数。
 
 ```python
@@ -28,7 +32,7 @@ finally:
 
 ## 运行范围和限制
 
-- B 的安装文件为 `harness/__init__.py`、`harness/_acp.py`、`harness/_launch.py` 和 `harness/speech.py`。依赖 G 的 `voice_contract.py`、既有 `agent` 与 schema。无需另装 Python 包。保留 M4 的 CLI 和 MCP。没有游戏写通道。
+- B 的安装文件为 `harness/__init__.py`、`harness/_acp.py`、`harness/_launch.py`、`harness/speech.py`、`harness/console.py` 和 `harness/demo_console.py`。依赖 G 的 `voice_contract.py`、既有 `agent` 与 schema。无需另装 Python 包。保留 M4 的 CLI 和 MCP。没有游戏写通道。
 - 预热只启动子进程，完成 ACP initialize、session/new 和会话级设置。不开旧会话，不触发模型决策。每个 sid、epoch 使用一个进程。切换二者之一重启子进程。标准流角色收到 UTF-8 LF 终止的 decide，需要返回一行 reply。stdout 只准输出协议，stderr 丢弃。子进程工作目录为空，环境采用白名单，Windows 使用 Job Object 清理，Unix 使用独立进程组。受信任的 stdio 程序以当前用户权限运行，不能当作操作系统沙箱使用。
 - ACP 只发送 source、text、view 的 JSON 和固定规则作为单个文本块。不带 sid、请求编号、场景答案或主机诊断。客户端无 fs、terminal 等能力，mcpServers 为空，权限请求统一答 cancelled，其他反向调用返回方法不支持。忽略思考，遇到工具调用作废。最终必须是 end_turn 和一个无额外包装的 JSON 对象。用 respond 包装后再走 accept，超时或无效不补发。
 - DSH 限制本次启动的 native 工具白名单为空，停用 PTC、工具插件、目录提示、技能读取、会话遥测，设置只读和临时会话存储。MiniMax 用临时 --config 将 tools、builtinTools、skills 配为空，关闭 PTC、记忆、子任务派发和网络搜索，选 default 询问权限。两端都优先选取所公布的 off，其次 low 推理档。实测 DSH 为 off，MiniMax 为 low。
@@ -37,6 +41,12 @@ finally:
 - `last_stats` 只有计数和时间。ready_ms、first_text_ms、intent_ms、elapsed_ms 都从原始 decide.at_ms 计时，分别为就绪、首个正文块、最终有效对象最后一个正文块到齐、完整结束并通过校验。预热时 ready_ms 从 warmup 调用计算。context_used 是 ACP 报告的上下文占用，不能当作计费量。
 
 ## V2 台词与插话
+
+语音适配器可在一个已获准的动作或 `orders` 顶层附带一句 `say`，例如 `{"action":"recall","say":"我这就来。"}`。通过 `voice_contract.accept` 校验后用 `split_intent` 分离，只有动作部分交给游戏。禁言或台词过滤不丢弃合法动作。纯对白不生成游戏指令。模型应在有明确指令且有匹配选项时返回完整动作，不得仅口头承诺或预报结果。
+
+所有新提交都收到接令或执行中回执后才播放随附台词。若游戏直接给出终态，跳过接令。回执按本机请求、号位和版本核对，进度、失败及完成均由本机报告。无回执时不推断成功，不自动补发。
+
+单人接令时，ACP 适配器还可把归队、撤销、攻击锁定目标等固定动作列为本轮选项。模型可用 `pick` 选中其中一项并附带 `say`。适配器只接受当前轮次提供的键，拒绝额外参数，按原模板还原后再走同一套授权和实时校验。选项键只存在于模型与适配器之间。
 
 DSH 和 MiniMax Code 只拼接当前请求的正文，在 `end_turn` 后才读取意图。即使提前收齐了完整 JSON，也要等该轮结束。思考块、用量、stderr 和错误消息不作台词。工具调用、非正常结束、格式错误或权限不符令整轮无效。标准流角色仍须返回一行完整的 Voice 0.1 `reply`。
 

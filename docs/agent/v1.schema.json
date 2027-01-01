@@ -99,6 +99,10 @@
       "required": ["hp","max_hp","fp","max_fp","pos","action","stamina","max_stamina","heading_deg","enemy_id","attacker_id","damage","damage_age_ms"],
       "additionalProperties": false
     },
+    "combat_order": {"enum":["free","cease","retreat"]},
+    "rescue_rule": {"$ref":"#/$defs/rule"},
+    "navigation": {"enum":["none","approaching","engaged","holding","repathing","stalled"]},
+    "occupancy": {"enum":["dead","airborne","menu","player","healing","retaliating","loot","focus","position","spell","gesture","recall","animation","free"]},
     "actor": {"oneOf":[{"$ref":"#/$defs/actor10"},{"$ref":"#/$defs/actor11"},{"$ref":"#/$defs/actor12"}]},
     "actor10": {
       "type": "object",
@@ -197,6 +201,12 @@
         "damage": {"$ref":"#/$defs/count"},
         "damage_age_ms": {"$ref":"#/$defs/optionalCount"},
         "order_enemy_id": {"$ref":"#/$defs/optionalEnemyId"},
+        "navigation": {"$ref":"#/$defs/navigation"},
+        "occupancy": {"$ref":"#/$defs/occupancy"},
+        "exclusive": {"type":"boolean"},
+        "native_combat": {"type":"boolean"},
+        "combat_order": {"$ref":"#/$defs/combat_order"},
+        "rescue_rule": {"$ref":"#/$defs/rescue_rule"},
         "spells": {"$ref":"#/$defs/spells"}
       },
       "required": [
@@ -287,6 +297,12 @@
         "damage": {"$ref":"#/$defs/count"},
         "damage_age_ms": {"$ref":"#/$defs/optionalCount"},
         "order_enemy_id": {"$ref":"#/$defs/optionalRef"},
+        "navigation": {"$ref":"#/$defs/navigation"},
+        "occupancy": {"$ref":"#/$defs/occupancy"},
+        "exclusive": {"type":"boolean"},
+        "native_combat": {"type":"boolean"},
+        "combat_order": {"$ref":"#/$defs/combat_order"},
+        "rescue_rule": {"$ref":"#/$defs/rescue_rule"},
         "spells": {"$ref":"#/$defs/spells"}
       },
       "required": [
@@ -591,7 +607,7 @@
           "properties": {
             "target": {"$ref":"#/$defs/target"},
             "state": {"const":"completed"},
-            "code": {"enum":["arrived","animation_finished","cancelled","target_down","effect_observed","effect_unknown"]}
+            "code": {"enum":["resumed","rule_enabled","rule_disabled","arrived","animation_finished","cancelled","target_down","effect_observed","effect_unknown"]}
           },
           "required": ["target","state","code"],
           "additionalProperties": false
@@ -625,6 +641,12 @@
                 "no_contact",
                 "busy",
                 "unreachable",
+                "target_too_far",
+                "pursuer_too_far",
+                "position_too_far",
+                "position_changed",
+                "height_gap",
+                "no_progress",
                 "unsupported",
                 "interrupted",
                 "not_active",
@@ -1030,6 +1052,22 @@
       ]
     },
     "plan": {
+      "oneOf": [{"$ref":"#/$defs/movePlan"},{"$ref":"#/$defs/ceasePlan"}]
+    },
+    "ceasePlan": {
+      "type": "object",
+      "properties": {
+        "mode": {"enum":["cease","retreat","resume"]},
+        "forward_m": {"const":0},
+        "right_m": {"const":0},
+        "near_m": {"type":"integer","minimum":1,"maximum":6},
+        "far_m": {"type":"integer","minimum":2,"maximum":12},
+        "chase_m": {"$ref":"#/$defs/chase"}
+      },
+      "required": ["mode","forward_m","right_m","near_m","far_m","chase_m"],
+      "additionalProperties": false
+    },
+    "movePlan": {
       "type": "object",
       "properties": {
         "mode": {"enum":["once","hold","follow"]},
@@ -1102,7 +1140,7 @@
       "oneOf": [
         {
           "type": "object",
-          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"enum":["player","self"]},"enemy_id":{"type":"null"}},
+          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"enum":["player","self","rescue"]},"enemy_id":{"type":"null"}},
           "required": ["spell_id","aim","enemy_id"],
           "additionalProperties": false
         },
@@ -1118,7 +1156,7 @@
       "oneOf": [
         {
           "type": "object",
-          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"enum":["player","self"]},"enemy_id":{"type":"null"}},
+          "properties": {"spell_id":{"$ref":"#/$defs/spellId"},"aim":{"enum":["player","self","rescue"]},"enemy_id":{"type":"null"}},
           "required": ["spell_id","aim","enemy_id"],
           "additionalProperties": false
         },
@@ -1133,6 +1171,7 @@
     "rule": {
       "type": "object",
       "properties": {
+        "standing": {"type":"boolean"},
         "hp_pct": {"type":"integer","minimum":10,"maximum":90},
         "spell_id": {"$ref":"#/$defs/spellId"},
         "cooldown_ms": {"type":"integer","minimum":1000,"maximum":30000}
@@ -1249,6 +1288,7 @@
             "cooldown",
             "healed",
             "ending",
+            "resumed","rule_enabled","rule_disabled",
             "arrived",
             "animation_finished",
             "cancelled",
@@ -1266,6 +1306,12 @@
             "no_contact",
             "busy",
             "unreachable",
+            "target_too_far",
+            "pursuer_too_far",
+            "position_too_far",
+            "position_changed",
+            "height_gap",
+            "no_progress",
             "unsupported",
             "interrupted",
             "not_active",
@@ -1350,7 +1396,7 @@
     },
     "helloMessage": {
       "type": "object",
-      "properties": {"v":{"const":2},"type":{"const":"hello"},"contract":{"enum":["1.0","1.1","1.2"]},"session_id":{"$ref":"#/$defs/sessionId"}},
+      "properties": {"v":{"const":2},"type":{"const":"hello"},"contract":{"enum":["1.0","1.1","1.2"]},"session_id":{"$ref":"#/$defs/sessionId"},"scoped":{"const":true}},
       "required": ["v","type","contract","session_id"],
       "additionalProperties": false
     },
@@ -1423,7 +1469,8 @@
         "type": {"const":"lease"},
         "session_id": {"$ref":"#/$defs/sessionId"},
         "controller_id": {"$ref":"#/$defs/id"},
-        "active": {"type":"boolean"}
+        "active": {"type":"boolean"},
+        "slots": {"type":"array","minItems":0,"maxItems":10,"uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":10}}
       },
       "required": ["v","type","session_id","controller_id","active"],
       "additionalProperties": false

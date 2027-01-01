@@ -14,6 +14,8 @@ use crate::{agent_link, companion_command, dist3, gesture, roster, spirit, world
 
 mod battle;
 mod casting;
+mod control;
+pub(crate) use control::controlled;
 pub(crate) use casting::covers_player;
 mod position;
 mod senses;
@@ -78,10 +80,11 @@ fn settings(text: &str) -> Result<Option<Settings>, &'static str> {
         }
         slots.push(n);
     }
-    let perception = *pairs.get("perception").unwrap_or(&"shared");
-    if !matches!(perception, "shared" | "open" | "party") {
-        return Err("invalid perception");
-    }
+    let perception = match pairs.get("perception").copied().unwrap_or("open") {
+        "shared" | "open" => "open",
+        "party" => "party",
+        _ => return Err("invalid perception"),
+    };
     let directory = pairs
         .get("directory")
         .filter(|s| !s.is_empty())
@@ -314,6 +317,7 @@ struct Actor {
 #[derive(Default)]
 struct Session {
     id: String,
+    slot_mask: Option<u16>,
     world: u64,
     control: &'static str,
     control_seq: u64,
@@ -329,6 +333,10 @@ struct Session {
     events: VecDeque<Value>,
     records: HashMap<String, Record>,
     tasks: HashMap<usize, Task>,
+    cease: HashMap<usize, (Target, &'static str)>,
+    // Standing preferences belong to this particular actor and control lease.
+    // The voice host issues a fresh, ordinary cast for each rescue.
+    watches: HashMap<usize, (Target, casting::Rule)>,
     actors: Vec<Actor>,
     low: bool,
     player_hp: Option<i32>,
@@ -419,6 +427,8 @@ impl Session {
 
     fn change_world(&mut self) {
         self.tasks.clear();
+        self.cease.clear();
+        self.watches.clear();
         self.world += 1;
         self.actors.clear();
         self.events.clear();
@@ -435,9 +445,10 @@ impl Session {
     fn observe(
         &mut self,
         world: &WorldChrMan,
-        mode: &str,
+        cfg: &Settings,
         now: u64,
     ) -> (Value, Vec<Value>, Vec<Value>) {
+        let mode = cfg.perception.as_str();
         let Some(host) = world.main_player.as_ref() else {
             return (Value::Null, vec![], vec![]);
         };
@@ -508,6 +519,18 @@ impl Session {
             row["target"] = json!(target);
             row["distance_m"] = json!(distance(at, p));
             row["task_id"] = json!(task.map(|t| t.id.as_str()));
+            let navigation = task.and_then(|t| t.focus.as_ref().map(battle::Order::navigation)
+                .or_else(|| t.position.as_ref().map(position::Order::navigation)));
+            row["navigation"] = json!(navigation.unwrap_or("none"));
+            row["occupancy"] = json!(control::occupancy(chr, task));
+            row["exclusive"] = json!(self.owns(cfg, slot) && v.0 > 0);
+            row["native_combat"] = json!(self.owns(cfg, slot) && v.0 > 0
+                && self.can_defend(slot, &target, now));
+            row["combat_order"] = json!(self.cease.get(&slot)
+                .filter(|(actor, _)| *actor == target).map_or("free", |(_, mode)| *mode));
+            if let Some((_, rule)) = self.watches.get(&slot).filter(|(actor, _)| *actor == target) {
+                row["rescue_rule"] = rule.view();
+            }
             row["spells"] = Value::Array(spells::list(chr));
             if task
                 .and_then(|t| t.cast.as_ref())
@@ -548,7 +571,7 @@ impl Session {
         }
         self.actors
             .iter()
-            .filter(|a| a.hp > 0 && cfg.slots.contains(&a.target.slot))
+            .filter(|a| a.hp > 0 && self.owns(cfg, a.target.slot))
             .map(|a| a.target.clone())
             .collect()
     }
@@ -560,7 +583,7 @@ impl Session {
             );
         }
         let (player, party, enemies) = if let Some(world) = world {
-            self.observe(world, &cfg.perception, now)
+            self.observe(world, cfg, now)
         } else {
             (Value::Null, vec![], vec![])
         };
@@ -843,17 +866,52 @@ impl Session {
             if let Some(mut old) = self.tasks.remove(&slot) {
                 old.stop(chr, frame);
                 self.report(&old, ("preempted", "cancelled"), now);
+                self.cease.insert(slot, (target.clone(), "cease"));
             }
             return ("completed", "cancelled");
         }
         if !companion_command::living(chr) {
             return ("failed", "dead");
         }
+        if a.plan.as_ref().is_some_and(position::Plan::cease)
+            && (self.tasks.contains_key(&slot) || !self.can_defend(slot, target, now))
+        {
+            return ("failed", "busy");
+        }
         if !companion_command::installed() || crate::SAFE_MODE.load(Ordering::Acquire) {
             return ("failed", "unavailable");
         }
         if !companion_command::grounded(chr) || crate::movement::menu_open() {
+            control::log_busy(slot, chr);
             return ("failed", "busy");
+        }
+        let mode = a.plan.as_ref().map(|p| p.mode.as_str());
+        if mode == Some("resume") {
+            if !self.cease.get(&slot).is_some_and(|(t, _)| t == target) {
+                return ("failed", "not_active");
+            }
+            if self.tasks.get(&slot).is_some_and(|t| t.position.is_some()
+                || (t.focus.is_none() && t.cast.is_none() && t.gesture.is_none())) {
+                if let Some(mut old) = self.tasks.remove(&slot) {
+                    old.stop(chr, frame);
+                    self.report(&old, ("preempted", "superseded"), now);
+                }
+            }
+            self.cease.remove(&slot);
+            log::info!("agent combat: slot={slot} free");
+            return ("completed", "resumed");
+        }
+        if let Some(rule) = a.rule.as_ref().filter(|r| r.standing.is_some()) {
+            if rule.standing == Some(false) {
+                self.watches.remove(&slot);
+                return ("completed", "rule_disabled");
+            }
+            if let Err(code) = casting::Order::prepare(a, slot, world, chr, &self.field, now) {
+                return ("failed", code);
+            }
+            self.watches.insert(slot, (target.clone(), rule.clone()));
+            log::info!("agent rescue: slot={slot} enabled {}", rule.view());
+            return ("completed", "rule_enabled");
         }
         let claims: Vec<_> = self
             .tasks
@@ -867,6 +925,7 @@ impl Session {
                 || crate::loot::actor_busy(handle.0)
                 || (!self.tasks.contains_key(&slot) && gesture::actor_busy(handle.0))
             {
+                control::log_busy(slot, chr);
                 return ("failed", "busy");
             }
             match battle::Order::prepare(policy, slot, chr, &self.field, &claims, now) {
@@ -885,6 +944,7 @@ impl Session {
                 || crate::loot::actor_busy(handle.0)
                 || (!self.tasks.contains_key(&slot) && gesture::actor_busy(handle.0))
             {
+                control::log_busy(slot, chr);
                 return ("failed", "busy");
             }
             match casting::Order::prepare(a, slot, world, chr, &self.field, now) {
@@ -894,7 +954,11 @@ impl Session {
         } else {
             None
         };
-        let plain = focus.is_none() && a.plan.is_none() && cast.is_none();
+        // A retreat has no offset. Use the moving host as the native
+        // navigation target, including across slopes. A projected point at
+        // the actor's elevation may be on the wrong side of the terrain.
+        let relative_plan = a.plan.as_ref().filter(|p| !p.retreat());
+        let plain = focus.is_none() && relative_plan.is_none() && cast.is_none();
         let replacing = self
             .tasks
             .get(&slot)
@@ -914,7 +978,7 @@ impl Session {
                 self.report(&old, ("preempted", "superseded"), now);
             }
         }
-        let position = if let Some(plan) = &a.plan {
+        let position = if let Some(plan) = relative_plan {
             match position::Order::start(plan, world, chr, frame, now) {
                 Ok(p) => Some(p),
                 Err(e) => return ("failed", e),
@@ -930,11 +994,23 @@ impl Session {
                 None => gesture::agent_begin(chr, a.gesture_id, frame, replacing),
             };
             if let Err(code) = result {
+                if code == "busy" {
+                    control::log_busy(slot, chr);
+                }
                 return ("failed", code);
             }
         }
         if let Some(old) = self.tasks.remove(&slot) {
             self.report(&old, ("preempted", "superseded"), now);
+        }
+        if mode == Some("retreat") || a.spell.as_ref().is_some_and(|s| s.rescue()) {
+            self.cease.insert(slot, (target.clone(), "retreat"));
+            log::info!("agent combat: slot={slot} retreat");
+        } else if mode == Some("cease") {
+            self.cease.insert(slot, (target.clone(), "cease"));
+            log::info!("agent combat: slot={slot} cease");
+        } else if a.policy.is_some() || a.spell.as_ref().is_some_and(|spell| spell.enemy_id.is_some()) {
+            self.cease.remove(&slot);
         }
         self.tasks.insert(
             slot,
@@ -1009,6 +1085,7 @@ impl Session {
                     frame,
                     now,
                     &mut self.rescue,
+                    &self.actors,
                 );
             } else if let Some(focus) = task.focus.as_mut() {
                 let others: Vec<_> = claims
@@ -1140,6 +1217,7 @@ impl Runtime {
             self.phase = Phase::Loading;
             *s = Session {
                 id: link.session_id,
+                slot_mask: Some(link.slots),
                 world: 1,
                 ..Default::default()
             };
@@ -1154,7 +1232,13 @@ impl Runtime {
             "loading"
         } else if !link.active {
             "inactive"
-        } else if player_order || dismissing() || companion_command::active() {
+        } else if player_order
+            || dismissing()
+            || companion_command::active()
+            // Rest can leave both the world and actor handles unchanged.
+            // Fence pre-rest decisions until the player stands up.
+            || spirit::is_sitting_at_grace() == Some(true)
+        {
             "player"
         } else if crate::SAFE_MODE.load(Ordering::Acquire) {
             "paused"
@@ -1163,6 +1247,10 @@ impl Runtime {
         };
         let changed = phase_changed || player_order || lease_changed || control != s.control;
         if changed {
+            if lease_changed || control != "ready" {
+                s.cease.clear();
+                s.watches.clear();
+            }
             s.control_seq += 1;
             s.control = control;
             s.order_seq = order;
@@ -1216,6 +1304,7 @@ pub(crate) fn tick(frame: u64) {
     if let Some(lock) = RUNTIME.get() {
         if let Ok(mut runtime) = lock.try_lock() {
             runtime.tick(frame);
+            control::sync(&runtime.session, &runtime.cfg, frame, runtime.start.elapsed().as_millis() as u64);
             casting::publish(&runtime.session);
             let mut busy = FOCUSING.lock().unwrap_or_else(|e| e.into_inner());
             busy.clear();
@@ -1288,6 +1377,16 @@ mod tests {
                 .unwrap();
         assert_eq!(cfg.slots, vec![2, 4]);
         assert_eq!(cfg.perception, "party");
+        for old in ["", "perception=shared", "perception=open"] {
+            let cfg = settings(&format!("[agent]\nenabled=true\nslots=1,2\n{old}")).unwrap().unwrap();
+            assert_eq!(cfg.perception, "open");
+            let mut s = Session { control: "ready", slot_mask: Some((1 << 2) | (1 << 3)), ..Default::default() };
+            assert!(!s.owns(&cfg, 1));
+            assert!(s.owns(&cfg, 2));
+            assert!(!s.owns(&cfg, 3));
+            s.control = "inactive";
+            assert!(!s.owns(&cfg, 2));
+        }
         assert!(settings("[agent]\nenabled=true\nslots=11").is_err());
     }
     #[test]

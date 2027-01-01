@@ -157,7 +157,7 @@ impl Pending {
     }
 }
 
-fn locomotion(animation: i32) -> bool {
+pub(crate) fn locomotion(animation: i32) -> bool {
     // c0000's animation bank prefixes distinguish weapons and stances.
     let clip = animation % 1_000_000;
     clip == 0 || (20_000..23_000).contains(&clip)
@@ -431,6 +431,12 @@ impl AgentAction {
         frame.saturating_sub(self.last_progress) > 1
     }
 
+    fn recall_due(&self, frame: u64) -> bool {
+        // A 30-frame repeat can coincide with every other ownership heartbeat
+        // forever. Vary its phase even when the initial pulses were coalesced.
+        self.signal == AGENT_RECALL && frame.saturating_sub(self.issued) >= 23
+    }
+
     fn owns_actor(&self, chr: &ChrIns) -> bool {
         self.owner == chr as *const ChrIns as usize
     }
@@ -491,7 +497,8 @@ impl State {
         if self.actors.contains_key(&handle)
             || old.is_some_and(|a| a.owner != action.owner)
             || old.map(|a| a.gesture) != replacing.map(|g| g.map(Gesture))
-            || !animation.is_some_and(locomotion)
+            || !animation.is_some_and(|clip| locomotion(clip)
+                || (action.gesture.is_none() && (30_000..40_000).contains(&(clip % 1_000_000))))
             || signals.active(AGENT_WATCH) != old.is_some()
         {
             return Err("busy");
@@ -607,7 +614,7 @@ pub(crate) fn agent_progress(
     } else if watching {
         companion_command::stop_attack(chr);
         // Retry a lost pulse, but Lua retains the running approach goal.
-        if frame.saturating_sub(action.issued) >= 30 {
+        if action.recall_due(frame) {
             chr.apply_speffect(AGENT_RECALL, true);
             action.issued = frame;
         }
@@ -698,7 +705,7 @@ fn request(
     for chr in world
         .summon_buddy_chr_set
         .characters()
-        .filter(|c| living(c) && grounded(c))
+        .filter(|c| living(c) && grounded(c) && !crate::agent::controlled(c.field_ins_handle))
     {
         if from_player {
             if let Some(action) = st.agents.remove(&chr.field_ins_handle) {
@@ -818,7 +825,7 @@ fn update_actors(world: &mut WorldChrMan, st: &mut State, frame: u64) {
         let Some(actor) = st.actors.get_mut(&chr.field_ins_handle) else {
             continue;
         };
-        if !living(chr) || !grounded(chr) {
+        if !living(chr) || !grounded(chr) || crate::agent::controlled(chr.field_ins_handle) {
             actor.disarm(chr);
             continue;
         }
@@ -1168,6 +1175,19 @@ mod tests {
     }
 
     #[test]
+    fn can_recall_during_an_attack_but_not_gesture_or_interrupt_damage() {
+        let actor = handle(2);
+        let mut state = State::default();
+        let mut signals = Signals::default();
+        let recall = || AgentAction::new(None, 10, 1).unwrap();
+        let pose = AgentAction::new(Some(22), 11, 1).unwrap();
+        let attack = Some(434_030_100);
+        assert_eq!(state.dispatch_agent(actor, pose, None, attack, &mut signals), Err("busy"));
+        assert_eq!(state.dispatch_agent(actor, recall(), None, Some(80_220), &mut signals), Err("busy"));
+        state.dispatch_agent(actor, recall(), None, attack, &mut signals).unwrap();
+    }
+
+    #[test]
     fn rejected_replacement_preserves_the_original_action_and_watch() {
         let mut state = State::default();
         let mut signals = Signals::default();
@@ -1256,6 +1276,19 @@ mod tests {
             assert_eq!(action.observe(21, true, Some((80220, 0.0, 5.0))), start);
             assert_eq!(action.observe(22, true, Some((80220, end, 5.0))), None);
             assert_eq!(action.observe(23, watching, exit), interrupted);
+        }
+    }
+
+    #[test]
+    fn recall_retries_cannot_stay_in_phase_with_ownership_heartbeats() {
+        for start in 0..15 {
+            let mut action = AgentAction::new(None, start, 1).unwrap();
+            let retries: Vec<_> = (start + 1..=start + 60).filter(|&frame| {
+                if !action.recall_due(frame) { return false; }
+                action.issued = frame;
+                true
+            }).collect();
+            assert!(retries.iter().any(|&frame| frame % 15 != 0));
         }
     }
 

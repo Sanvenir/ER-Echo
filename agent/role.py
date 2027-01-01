@@ -11,8 +11,11 @@ class Role:
     mode: str = "C"
     goal: str | None = None
     persona: str = "你是跟随玩家探险的队友。留意同伴，战斗中说话简短，尊重玩家指挥。"
+    tactical: bool = False
 
     def __post_init__(self):
+        if type(self.tactical) is not bool:
+            raise ValueError("expected a tactical mode switch")
         if self.mode not in ("A", "B", "C"):
             raise ValueError("invalid mode")
         if self.goal is not None and (self.mode != "B" or self.goal != "protect"):
@@ -50,14 +53,20 @@ def alive(actor):
     return actor and actor["hp"] > 0 and actor["action"] != "down"
 
 
-def focus(mode, enemy_id=None, *, protect=100, assist=0, finish=0, spread=0):
+def focus(mode, enemy_id=None, *, protect=100, assist=0, finish=0, spread=0, chase_m=15):
     return dict(action="focus", policy=dict(mode=mode, enemy_id=enemy_id, protect=protect,
-                assist=assist, finish=finish, spread=spread, hold_ms=1200, chase_m=15))
+                assist=assist, finish=finish, spread=spread, hold_ms=1200, chase_m=chase_m))
 
 
 def position(mode, forward_m=0, right_m=0):
     return dict(action="position", plan=dict(mode=mode, forward_m=forward_m, right_m=right_m,
                 near_m=2, far_m=5, chase_m=15))
+
+
+def can_cease(field, targets):
+    return (len(targets) == 1 and field["abilities"].get("position")
+            and any(a["target"] == targets[0] and a.get("native_combat") is True
+                    and not a.get("task_id") and alive(a) for a in field["party"]))
 
 
 def visible(field):
@@ -102,10 +111,66 @@ def player_threat(player, contact):
             and type(age) is int and 0 <= age <= 5000)
 
 
-def tactical_choices(field, protect_only):
+def _priorities(field):
+    """Keep the lock and current threats ahead of incidental nearby contacts."""
+    player = field["player"]
+    return sorted((e for e in visible(field).values() if (e.get("hp") or 0) > 0),
+                  key=lambda e: (e["enemy_id"] != player.get("enemy_id"),
+                                 not player_threat(player, e), e["source"] == "unconfirmed",
+                                 e["distance_m"] if e["distance_m"] is not None else math.inf))
+
+
+def focus_options(field, targets, protect_only=False):
+    """Apply the game's player-centered leash and companion-relative height check."""
+    if not targets or not field["abilities"].get("focus"):
+        return []
+    actors = [a for a in field["party"] if a["target"] in targets]
+    if len(actors) != len(targets) or any(
+            not alive(a) or not a["pos"] or a["distance_m"] is None or a["distance_m"] > 37
+            for a in actors):
+        return []
+    player = field["player"]
+    outer = max(a["distance_m"] for a in actors)
+    options = []
+    lock_radius = threat_radius = 0
+    count = 0
+    for contact in _priorities(field):
+        distance = contact["distance_m"]
+        if (distance is None or distance > 35 or not contact["pos"]
+                or any(abs(contact["pos"]["y"] - a["pos"]["y"]) > 6 for a in actors)):
+            continue
+        threat = player_threat(player, contact)
+        if protect_only and not threat:
+            continue
+        # A moving player or enemy can cross the initial distance + 3 m
+        # within one attack. Scoped controllers use the whole permitted area.
+        # Older games retain their original, shorter engagement contract.
+        radius = (35 if all(a.get("exclusive") for a in actors)
+                  else min(35, max(15, math.ceil(max(distance, outer) + 3))))
+        enemy = contact["enemy_id"]
+        options.append(focus("force", enemy, chase_m=radius))
+        if not protect_only:
+            options.append(focus("prefer", enemy, chase_m=radius))
+            if enemy == player.get("enemy_id"):
+                lock_radius = radius
+            if threat:
+                threat_radius = max(threat_radius, radius)
+        count += 1
+        if count == 6:
+            break
+    if lock_radius:
+        options.append(focus("weights", protect=0, assist=100, chase_m=lock_radius))
+    if threat_radius:
+        options.append(focus("weights", protect=100, chase_m=threat_radius))
+    return options
+
+
+def tactical_choices(field, protect_only, *, targets=None):
     options = []
     abilities = field["abilities"]
-    if abilities.get("focus") and field["perception"] != "party":
+    if targets is not None:
+        options.extend(focus_options(field, targets, protect_only))
+    elif abilities.get("focus") and field["perception"] != "party":
         for enemy_id, contact in visible(field).items():
             if protect_only:
                 # Only force fixes the target. Prefer and weights may retarget.
@@ -152,12 +217,13 @@ def valid_spell(value):
     if value["aim"] == "enemy":
         return (isinstance(value["enemy_id"], str)
                 and re.fullmatch(r"E[1-9][0-9]{0,14}", value["enemy_id"]) is not None)
-    return value["aim"] in ("self", "player") and value["enemy_id"] is None
+    return value["aim"] in ("self", "player", "rescue") and value["enemy_id"] is None
 
 
 def valid_rule(value):
     bounds = dict(spell_id=(1, 2147483647), hp_pct=(10, 90), cooldown_ms=(1000, 30000))
-    return isinstance(value, dict) and value.keys() == bounds.keys() and _integers(value, bounds)
+    return (isinstance(value, dict) and value.keys() - {"standing"} == bounds.keys()
+            and type(value.get("standing", False)) is bool and _integers(value, bounds))
 
 
 def equipped_spells(actor):
@@ -176,7 +242,7 @@ def spell_error(actor, equipped, aim, contact=None):
     kind = equipped["kind"]
     if kind == "unsupported" or equipped["reason"] == "unsupported":
         return "unsupported"
-    if ((aim == "rule" or aim == "player") and kind != "heal"
+    if ((aim in ("rule", "player", "rescue")) and kind != "heal"
             or aim == "self" and kind not in ("heal", "buff")
             or aim == "enemy" and kind not in ("sorcery", "incantation")):
         return "wrong_target"
@@ -190,8 +256,12 @@ def spell_error(actor, equipped, aim, contact=None):
         return "no_fp"
     if aim == "self":
         return None
-    if aim == "player":
+    if aim in ("player", "rescue"):
         distance = actor["distance_m"]
+        # Only a game advertising persistent combat orders also supports
+        # approaching an ally as part of the same cast.
+        if distance is not None and "combat_order" in actor:
+            return None if distance <= 35 else "out_of_range"
     elif aim == "enemy":
         if not contact or contact.get("hp") == 0:
             return "not_found"
@@ -205,36 +275,58 @@ def spell_error(actor, equipped, aim, contact=None):
     return None if distance <= equipped["range_m"] else "out_of_range"
 
 
-def magic_choices(field, targets, protect_only):
-    abilities, contacts = field["abilities"], visible(field)
+def magic_choices(field, targets, protect_only, *, tactical=False):
+    abilities = field["abilities"]
+    contacts = _priorities(field) if tactical else visible(field).values()
     options = []
     for actor in field["party"]:
         if actor["target"] not in targets:
             continue
         group = {"slots": [actor["target"]["slot"]]} if len(targets) > 1 else {}
+        standing = tactical and "combat_order" in actor
+        if standing and abilities.get("set_rule") and actor.get("rescue_rule"):
+            options.append(dict(action="set_rule", rule=dict(actor["rescue_rule"], standing=False)) | group)
         for sid, s in equipped_spells(actor).items():
             kind = s["kind"]
             if abilities.get("set_rule") and not spell_error(actor, s, "rule"):
-                options.append(rule(sid) | group)
+                if standing:
+                    for pct in (40, 70):
+                        spec = rule(sid, pct)
+                        spec["rule"]["standing"] = True
+                        options.append(spec | group)
+                else:
+                    options.append(rule(sid) | group)
             if not abilities.get("cast"):
                 continue
             if kind == "heal" and not spell_error(actor, s, "player"):
                 options.append(cast(sid, "player") | group)
+                if standing and not protect_only:
+                    options.append(cast(sid, "rescue") | group)
             if protect_only:
                 continue
             if kind in ("buff", "heal") and not spell_error(actor, s, "self"):
                 options.append(cast(sid, "self") | group)
             if kind in ("sorcery", "incantation"):
-                for enemy, contact in contacts.items():
+                count = 0
+                for contact in contacts:
                     if not spell_error(actor, s, "enemy", contact):
-                        options.append(cast(sid, "enemy", enemy) | group)
+                        options.append(cast(sid, "enemy", contact["enemy_id"]) | group)
+                        count += 1
+                        if tactical and count == 4:
+                            break
     return options
 
 
-def expression_safe(field, targets, events):
+def expression_safe(field, targets, events, *, player_priority=False):
     actors = [a for a in field["party"] if a["target"] in targets]
+    # Outside combat an explicit expression may follow a cast or another
+    # gesture. Keep the normal safety gate on automatic actions.
+    allow_finish = player_priority and not any(
+        e.get("engaged_by") or e.get("attacking") is not None for e in field["contacts"])
     return (bool(actors) and not any(e["kind"] in ("hit", "death", "player_low_hp") for e in events)
-            and all(a["action"] in ("idle", "moving") for a in [field["player"], *actors]))
+            and field["player"]["action"] in ("idle", "moving")
+            and all(a["action"] in ("idle", "moving")
+                    or allow_finish and a["action"] in ("casting", "gesture") for a in actors))
 
 
 def expression_choices(field, protect_only):
@@ -243,37 +335,62 @@ def expression_choices(field, protect_only):
             and (not protect_only or name in ("point", "beckon"))]
 
 
-def choices(role, field, pending, evidence=False, explicit=False, *, events=(), result=None):
+def choices(role, field, pending, evidence=False, explicit=False, *, events=(), result=None,
+            player_priority=False):
     options = []
     abilities = field["abilities"]
+    targets = role.bind(field)
+    # A player's voice turn can select a successor while the single writer
+    # waits for an older receipt. A proposal never grants an immediate write.
+    planning = explicit and player_priority
+    if role.tactical and (not targets or pending and not explicit):
+        return []
+    if planning and (not targets or any(
+            r.detached or not r.targets or any(t not in targets for t in r.targets)
+            for r in pending.values())):
+        return []
     if pending:
         if abilities["cancel"]:
             for request in pending.values():
                 if request.tool == "cancel" or request.cancel_sent or request.detached:
+                    continue
+                if role.tactical and not planning and (request.receipt is None or any(
+                        target not in targets for target in request.targets)):
                     continue
                 cancel = {"action": "cancel"}
                 if len(pending) > 1:
                     cancel["slots"] = [t["slot"] for t in request.targets]
                 if cancel not in options:
                     options.append(cancel)
-        # A new observation can justify retasking a confirmed tactical request.
-        # Never supersede an unknown write or issue a second ordinary recall.
-        if any(r.tool not in ("focus", "position") or r.receipt is None
-               or r.detached or r.cancel_sent for r in pending.values()):
+        # Callers without a queue may only replace acknowledged tasks with
+        # native replacement support. Keep armed rules on autonomous turns.
+        replaceable = ("focus", "position", "set_rule") if role.tactical and explicit else ("focus", "position")
+        if not planning and any(r.tool not in replaceable or r.receipt is None or r.detached or r.cancel_sent
+                                or role.tactical and any(t not in targets for t in r.targets)
+                                for r in pending.values()):
             return options
     protect_only = not explicit and role.mode == "B"
-    targets = role.bind(field)
-    can_gesture = "cast" not in abilities or expression_safe(field, targets, events)
+    can_gesture = (planning or not pending) and (
+        (not role.tactical and "cast" not in abilities)
+        or expression_safe(field, targets, events, player_priority=planning))
     if not evidence and (explicit or role.proactive):
         if abilities["recall"]:
             options.append({"action": "recall"})
-        if can_gesture and not pending and (explicit or role.mode == "C"):
+        if not role.tactical and can_gesture and (explicit or role.mode == "C"):
             options.extend({"action": "gesture", "gesture_id": g}
                            for g in abilities["gesture_ids"] if g not in (20, 23))
-        options.extend(tactical_choices(field, protect_only))
+        options.extend(tactical_choices(field, protect_only, targets=targets if role.tactical else None))
+        if explicit and role.tactical and not pending and can_cease(field, targets):
+            options.append(position("cease"))
+        if explicit and role.tactical and len(targets) == 1 and abilities.get("position"):
+            actor = next(a for a in field["party"] if a["target"] == targets[0])
+            if actor.get("combat_order") and actor.get("exclusive"):
+                options.append(position("retreat"))
+                if actor["combat_order"] != "free":
+                    options.append(position("resume"))
         if abilities.get("cast") or abilities.get("set_rule"):
-            options.extend(magic_choices(field, targets, protect_only))
-    if can_gesture and not pending and (explicit or role.proactive) and "cast" in abilities:
+            options.extend(magic_choices(field, targets, protect_only, tactical=role.tactical))
+    if can_gesture and (explicit or role.proactive) and (role.tactical or "cast" in abilities):
         # A verified result may prompt one expression. Never chain emotes.
         if not evidence or (result and result["outcomes"] and all(
                 r["state"] == "completed" and r["code"] in ("target_down", "effect_observed")
@@ -330,9 +447,11 @@ def valid_plan(plan, protect_only=False):
     bounds = dict(forward_m=(-10, 10), right_m=(-10, 10), near_m=(1, 6),
                   far_m=(2, 12), chase_m=(3, 35))
     if (not isinstance(plan, dict) or plan.keys() != bounds.keys() | {"mode"}
-            or plan["mode"] not in ("once", "hold", "follow") or not _integers(plan, bounds)):
+            or plan["mode"] not in ("once", "hold", "follow", "cease", "retreat", "resume") or not _integers(plan, bounds)):
         return False
     radius_squared = plan["forward_m"] ** 2 + plan["right_m"] ** 2
+    if plan["mode"] in ("cease", "retreat", "resume") and radius_squared:
+        return False
     if protect_only and (plan["mode"] != "follow" or radius_squared > 9 or plan["far_m"] > 6):
         return False
     return radius_squared <= 100 and plan["near_m"] < plan["far_m"] <= plan["chase_m"]
@@ -353,7 +472,7 @@ def _magic_allowed(item, slots, options, protect_only):
     for action in options:
         if action["action"] != kind or action[key]["spell_id"] != value["spell_id"]:
             continue
-        if kind == "cast" and action[key] != value:
+        if (kind == "cast" or "standing" in value or "standing" in action[key]) and action[key] != value:
             continue
         allowed.update(action.get("slots", slots))
     return all(s in allowed for s in slots)

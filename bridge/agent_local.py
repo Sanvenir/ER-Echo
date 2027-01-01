@@ -53,13 +53,14 @@ async def authenticate(reader, writer, keys):
 class Client:
     """One FIFO connection per process. A lost connection never resubmits a call."""
 
-    def __init__(self, role):
+    def __init__(self, role, *, endpoint=None):
         self.sock = self.reader = None
         self.eof = threading.Event()
         self.authorized = False
         self.polling = False
         try:
-            endpoint = decode((directory() / "endpoint.json").read_bytes())
+            if endpoint is None:
+                endpoint = decode((directory() / "endpoint.json").read_bytes())
             keys = endpoint["keys"]
             self.authorized = role != "read" and role in keys
             key = bytes.fromhex(keys.get(role, keys["read"]))

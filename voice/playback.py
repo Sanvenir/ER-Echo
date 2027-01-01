@@ -69,6 +69,14 @@ class Playback:
     def filter_frame(self, pcm, at_ms):
         return self._echo.filter_frame(pcm, at_ms)
 
+    def reset_role(self, *, voice, rate):
+        self.configure(voice=voice, rate=rate)
+        self.interrupt()
+        # A frame in flight in the capture thread can only update its old
+        # instance. No PCM or lexical evidence crosses this role boundary.
+        self._echo = EchoGuard()
+        self._status = "idle"
+
     def is_echo(self, text, started_ms):
         return self._echo.is_echo(text, started_ms)
 

@@ -40,8 +40,12 @@ for line in sys.stdin.buffer:
         if data["source"] == "review":
             chunk(json.dumps({"say":"review"}))
         else:
-            plan = next(i for i in data["view"]["actions"] if i["action"] == "position")
-            plan["plan"].update(forward_m=-2, right_m=2)
+            if data["view"].get("tactical"):
+                key = next(k for k,v in data["picks"].items() if v.startswith("持续跟随 ["))
+                plan = {"pick":key, "offset":[-2,2]}
+            else:
+                plan = next(i for i in data["view"]["actions"] if i["action"] == "position")
+                plan["plan"].update(forward_m=-2, right_m=2)
             output = json.dumps(plan)
             if "绕" in data["text"]:
                 chunk(output[:5])

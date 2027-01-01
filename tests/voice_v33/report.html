@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-Hans">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src data:; img-src data:; base-uri 'none'; form-action 'none'">
+<title>ER Echo · V3.3 语音识别对照</title>
+<style>
+:root {--ink:#172d30;--weak:#536c6b;--line:#d6dfdb;--green:#006958;--paper:#f5f6f2;--rust:#a13d1c}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);font:15px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;background:var(--paper);font-variant-numeric:tabular-nums}
+main,header>div{width:min(1180px,93%);margin:auto}
+header{background:#143938;color:#f5ffff;position:relative;overflow:hidden}
+header>div{padding:24px 0 25px;position:relative}
+.brand,.small,small{font-size:13px}
+.brand{font-weight:650;letter-spacing:.12em;color:#b4d9ca}
+header svg{width:340px;height:92px;position:absolute;right:0;top:36px;opacity:.8}
+h1,h2,p{margin:0}
+h1{font-weight:650;font-size:clamp(27px,3vw,37px);letter-spacing:.02em;margin:9px 0 3px}
+h2{font-size:21px;line-height:1.45}
+header p{color:#cee2d9}
+.board{display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:14px;margin:20px 0 10px}
+.card,.panel,details{background:white;border:1px solid var(--line);border-radius:13px}
+.card{padding:15px 19px 14px;border-top:4px solid var(--accent)}
+.card h2{font-size:18px;color:var(--accent)}
+.nums{display:flex;justify-content:space-between;gap:6px;margin:9px 0}
+.nums strong{font-size:24px;font-weight:620;line-height:1.4;display:block}
+.nums small,.muted,small,.help{color:var(--weak)}
+.nums i{font-size:14px;font-weight:420;font-style:normal}
+.bar{height:6px;background:#e8ecea;overflow:hidden;border-radius:8px;margin-bottom:9px}
+.bar b{display:block;background:var(--accent);height:6px;border-radius:8px}
+.help{font-size:14px;line-height:1.75;margin:9px 2px 18px}
+details{padding:12px 18px;margin:12px 0}
+summary{cursor:pointer;font-weight:650}
+details p{margin-top:9px;font-size:14px}
+.flex{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:space-between}
+.workspace{margin:26px 0 14px}
+button,input{font:inherit;color:inherit;border:1px solid #bfcdca;background:white;padding:6px 12px;border-radius:8px}
+button{cursor:pointer;transition:background-color .12s}
+button:hover{background:#e5f2ec}
+button[aria-pressed=true],button.action{background:var(--green);border-color:var(--green);color:white}
+button.action:hover{background:#034d42}
+button:disabled{cursor:default;opacity:.45}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid #da9216;outline-offset:2px}
+input{width:min(100%,310px);padding:7px 12px}
+#filters{display:flex;gap:7px;flex-wrap:wrap;margin:12px 0}
+#filters button{font-size:14px}
+#spot{display:grid;gap:13px;margin-bottom:13px;padding:16px 19px;background:#e8f2ec;border-color:#b6cec3}
+.primary{font-size:20px;font-weight:650;word-break:break-word}
+audio{height:39px;width:min(330px,100%);display:block}
+.controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.scroll{overflow-x:auto;max-height:660px;border-radius:12px}
+table{width:100%;border-spacing:0;table-layout:fixed}
+th,td{text-align:left;vertical-align:top;padding:13px 14px;word-wrap:break-word}
+th{background:#e9edeb;font-size:14px;position:sticky;top:0;z-index:1;box-shadow:0 1px 0 var(--line)}
+th:first-child{width:25%}
+td{border-bottom:1px solid #e1e8e5}
+tr.selected td{background:#edf7f1}
+tr.selected td:first-child{box-shadow:inset 4px 0 var(--green)}
+.rowplay{font-size:14px;display:inline-block;padding:1px 7px;margin-right:6px;border-radius:6px;color:var(--green);white-space:nowrap}
+td small{display:block;font-size:12px;margin-top:5px}
+.badge{display:inline-block;padding:1px 7px;margin-left:4px;border-radius:5px;font-size:12px;background:#e2f1ea;color:#075c49}
+.warn{background:#fff0e6;color:#9b421f}.wrong{color:var(--rust);font-weight:550}
+.soft{background:#e7ebf3;color:#46597f}
+.repeat{background:transparent;border:0;padding:0;font-size:13px;margin:5px 0;color:var(--weak)}
+.repeat summary{font-weight:450}
+.repeat p{font-size:13px;margin:4px 0}
+#blank{padding:26px;text-align:center}
+footer{font-size:13px;color:var(--weak);padding:18px 0 34px;word-break:break-all}
+[hidden]{display:none!important}
+@media(max-width:940px){header svg{display:none}.board{gap:8px;grid-template-columns:repeat(3,minmax(0,1fr))}.card{padding:13px 11px}.nums strong{font-size:20px}.nums small{font-size:12px}.nums i{font-size:12px}th,td{padding:12px 8px}}
+@media(max-width:740px){.board{grid-template-columns:1fr}.card h2{font-size:16px}.nums{justify-content:flex-start;gap:30px;margin:4px 0}.bar{margin-bottom:4px}.card{padding:9px 15px}.workspace{margin-top:18px}input{max-width:100%;width:100%}thead{display:none}tr,td,tbody,table{display:block}tr{border-bottom:2px solid var(--line)}td{padding:10px 15px;border-bottom:1px solid #eef2ef}td[data-model]::before{content:attr(data-model);color:var(--weak);font-size:13px;display:block}#spot{padding:12px}.scroll{max-height:72vh}audio{width:100%}#spot .controls{width:100%}.primary{font-size:17px}}
+</style>
+<header><div>
+  <div class="brand">ER ECHO　/　VOICE　03.3</div>
+  <h1>语音识别对照</h1>
+  <p id="meta"></p>
+  <svg viewBox="0 0 340 92" aria-hidden="true" id="wave"></svg>
+</div></header>
+<main>
+  <div class="board" id="cards"></div>
+  <p class="help">上方比较首轮有语音样本。P95 表示至少 95% 的样本在这个时间内定稿。本机从提交整句起算，百炼从实时发送结束、提交断句起算，另需建连。时间不含角色回答或游戏执行。</p>
+  <details><summary>如何读这份对照</summary>
+    <p>同一中文合成音色，16 kHz 单声道。60 句干净语音、8 句叠加风噪或另一句对白、4 段无语音。混音时主声比干扰高 6 dB。所有测试都没有打开游戏或麦克风。本页不联网，点击播放只会听到合成样本。</p>
+    <p>逐句匹配忽略标点、空白和号位或米数的数字写法。字错率按总编辑距离除以总参考字数计算。保留同音字和繁简差异。号位检查兼容「號」，比较出现次序。否定与改口按原句标记核对。「没有出字」和「没有返回最终结果」分开显示。</p>
+    <p>「奶我」和「乃我」的合成音频完全相同。两条保留原标签，另报剔除两条后的结果。无语音单列，纯标点不计出字。未过门限的样本只做模型压力测试。动作候选由项目现有语法静态解析，未执行任何动作。</p>
+    <div id="notes"></div>
+  </details>
+  <details id="local" hidden><summary>现有按键语境与松键时机</summary><div id="readings"></div></details>
+  <details id="stress" hidden><summary>本机加测 · 两路人声同时说话</summary>
+    <p>16 句 × 3 个干扰起点 × 4 种音量差。每档含 30 个否定样本及 42 个带号位样本。失败会单列，也计入内容缺失。未向云端追加音频。</p>
+    <div id="stressRows"></div>
+  </details>
+  <section class="workspace">
+    <div class="flex"><h2>逐句试听　<small id="count" aria-live="polite"></small></h2>
+    <input id="search" type="search" placeholder="搜索原文或任一轮转写" aria-label="搜索原文或任一轮转写"></div>
+    <div id="filters"></div>
+  </section>
+  <div id="spot" class="panel">
+    <div class="flex">
+      <div><small id="label"></small><p class="primary" id="ref"></p></div>
+      <audio controls preload="metadata" id="player" aria-label="合成输入音频"></audio>
+    </div>
+    <div class="flex">
+      <div class="controls"><button id="prev">上一句</button><button id="next">下一句</button><button id="pair" class="action">对照原句</button></div>
+      <small id="gate"></small>
+    </div>
+  </div>
+  <div class="panel scroll" id="scroll">
+    <table><thead><tr id="cols"><th>合成原文</th></tr></thead><tbody id="rows"></tbody></table>
+    <div id="blank" hidden>没有匹配的样本。<button id="reset">查看全部</button></div>
+  </div>
+  <footer id="hash"></footer>
+</main>
+<script type="application/json" id="data">/*DATA*/</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const D=JSON.parse($("data").textContent), keys=Object.keys(D.names), cases=D.cases;
+const colors={sensevoice:"#006958",qwen:"#3c57a0",minicpm:"#a64a27"};
+const el=(parent,tag,str,cls)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(str!==undefined)e.textContent=str;parent.append(e);return e};
+const ms=n=>n==null?"无定稿":Math.round(n)+" ms";
+const captions={silence:"静音",fan:"模拟风扇",wind:"模拟风声",taps:"模拟敲击"};
+const reference=c=>c.ref||captions[c.key]||"无语音";
+const head=c=>Object.values(c.results).map(rs=>rs[0]);
+const missed=r=>r.slot_error||r.slot_added||r.neg_lost||r.correction_lost;
+const fmt=r=>!r.good?"未收到最终结果":r.raw.trim()||"（空转写）";
+const no=idx=>String(idx+1).padStart(2,"0");
+const points=[9,13,23,10,24,37,49,18,26,39,19,7,13,50,74,42,14,31,24,40,80,63,38,27,48,17,9,14,36,26,40,56,27,12,22,14,8,9,26,31,18,8];
+for(const [i,n] of points.entries()){
+ const l=document.createElementNS("http://www.w3.org/2000/svg","rect");
+ for(const [k,v] of Object.entries({x:i*8,y:46-n/2,width:4,height:n,rx:2,fill:i>24?"#90beba":"#aee9c5"}))l.setAttribute(k,v);
+ $("wave").append(l);
+}
+$("meta").textContent=cases.length+" 段合成音频　·　"+D.duration+" 秒　·　离线试听";
+$("hash").textContent="ER Echo  /  V3.3　　样本清单 SHA-256　"+D.corpus;
+for(const key of keys){
+ const a=D.stats[key], s=a.all, card=el($("cards"),"article",undefined,"card");
+ card.style.setProperty("--accent",colors[key]);
+ const title=el(card,"div",undefined,"flex");
+ el(title,"h2",D.names[key]); el(title,"small",{sensevoice:"本机 CPU",qwen:"百炼 · 北京",minicpm:"本机 GPU"}[key]);
+ const nums=el(card,"div",undefined,"nums");
+ for(const [k,v,u] of [["逐句匹配",s.exact," / "+s.n],["字错率",s.cer," %"],["定稿 P95",s.timing?Math.round(s.timing.p95):"—"," ms"]]){
+  const box=el(nums,"div"); el(box,"small",k);el(el(box,"strong",v),"i",u);
+ }
+ el(el(card,"div",undefined,"bar"),"b").style.width=(100*s.exact/s.n)+"%";
+ el(card,"small","漏否定 "+s.neg_lost+"/"+s.negative_n+"　号位变化 "+s.slot_errors+"/"+s.slot_n+"　无语音出字 "+s.hallucinations+"/"+s.controls);
+ const desc=[D.names[key]+"　去掉同音同波形的两条后匹配 "+a.distinct.exact+"/"+a.distinct.n,
+  "干净语音 "+a.clean.exact+"/"+a.clean.n,"混合干扰 "+a.mixed.exact+"/"+a.mixed.n];
+ if(a.varying!=null)desc.push(a.repeats.length+" 轮中 "+a.varying+" 句出现不同转写");
+ if(a.setup)desc.push("连接与会话准备 P95 "+ms(a.setup.p95));
+ el($("notes"),"p",desc.join("，")+"。"); el($("cols"),"th",D.names[key]).style.color=colors[key];
+}
+if(D.context){
+ $("local").hidden=false;
+ const normal=D.context["90"], low=D.context["25"];
+ el($("readings"),"p","按同一批 SenseVoice 转写，"+D.stats.sensevoice.all.commands+" 条参考句可解析成动作。原语法匹配 "+normal.before+" 条，开启现有语境后，90% 血量匹配 "+normal.after+" 条，25% 血量匹配 "+low.after+" 条。只比较动作候选，未进入游戏。");
+ if(low.extra.includes("healing_sound"))el($("readings"),"p","持续低血且二号可以施法时，「奶我」和同样的「乃我」都有可能触发治疗。");
+}
+if(D.tail){
+ $("local").hidden=false;
+ for(const t of [80,720]){
+  const s=D.tail[t];
+  el($("readings"),"p","模拟松键等待 "+t+" ms　·　60 句匹配 "+s.totals.exact+" 句　·　最后有声帧到定稿 P95 "+ms(s.voice_to_final.p95)+"。");
+ }
+}
+for(const [k,v] of Object.entries(D.stress)){
+ $("stress").hidden=false;
+ el($("stressRows"),"p",D.names[k]+"　未完成 "+v.failed.length+" 段");
+ for(const [db,s] of Object.entries(v.by_level)){
+  el($("stressRows"),"p","主声 +"+db+" dB　匹配 "+s.exact+"/"+s.n+"　漏否定 "+s.neg_lost+"/"+s.negative_n+"　号位变化 "+s.slot_errors+"/"+s.slot_n+"　受保护句出现动作候选 "+s.risky+"/"+s.protected);
+ }
+}
+const filters=[
+ ["全部",()=>true],["有差异",c=>c.ref&&head(c).some(r=>!r.exact)],
+ ["否定与改口",c=>/不要|别|没|不对|算了/.test(c.ref.replace("区别",""))],
+ ["漏词或错号",c=>head(c).some(missed)],["同音与近音",c=>head(c).some(r=>r.term_lost)||["heal","healing_sound"].includes(c.key)],
+ ["混合干扰",c=>c.group==="mixed"],["无语音",c=>!c.ref],["超过 500 ms",c=>head(c).some(r=>r.ms>500)]];
+let active=0,list=[],selected=-1;
+function choose(idx,play=false,scroll=true){
+ selected=idx; const c=cases[idx], pos=list.indexOf(idx);
+ $("player").pause();$("player").src=c.audio;
+ $("label").textContent=no(idx)+"　"+c.label+"　·　"+(c.ms/1000).toFixed(2)+" 秒";
+ $("ref").textContent=reference(c);
+ $("gate").textContent=c.gate?"通过合成 PTT 分段门限":"分段门限已拦截，仅强制送入模型";
+ const other=cases.findIndex(x=>x.key===c.pair||x.key==="mix_"+c.key||(x.key!==c.key&&x.sha256===c.sha256));
+ $("pair").hidden=other<0;$("pair").textContent=other>=0&&cases[other].sha256===c.sha256?"听另一条同音样本":c.pair?"听干净原句":"听混合版本";
+ $("pair").onclick=()=>{if(!list.includes(other)){active=0;$("search").value="";render(other)}choose(other,true)};
+ $("prev").disabled=pos<=0;$("next").disabled=pos>=list.length-1;
+ for(const row of $("rows").children)row.classList.toggle("selected",row.id==="r"+idx);
+ const row=$("r"+idx);if(scroll&&row)$("scroll").scrollTop=Math.max(0,row.offsetTop-$("rows").offsetTop);
+ if(play)$("player").play().catch(()=>{});
+}
+function render(prefer=selected){
+ const q=$("search").value.trim().toLowerCase();
+ for(const [i,b] of [...$("filters").children].entries())b.setAttribute("aria-pressed",String(i===active));
+ list=cases.map((c,i)=>i).filter(i=>{const c=cases[i];return filters[active][1](c)&&[c.key,reference(c),c.label,...Object.values(c.results).flat().map(r=>r.raw)].join(" ").toLowerCase().includes(q)});
+ $("count").textContent=list.length+" / "+cases.length;
+ $("rows").replaceChildren(); $("blank").hidden=!!list.length;$("spot").hidden=!list.length;
+ for(const idx of list){
+  const c=cases[idx],tr=el($("rows"),"tr");tr.id="r"+idx;
+  const ref=el(tr,"td"),button=el(ref,"button","▶ "+no(idx),"rowplay");
+  button.setAttribute("aria-label","播放 "+reference(c));button.onclick=()=>choose(idx,true,false);
+  el(ref,"span",reference(c)); el(ref,"small",c.label+"　"+(c.ms/1000).toFixed(2)+" s");
+  for(const key of keys){
+   const col=el(tr,"td"); col.dataset.model=D.names[key];const [r,...others]=c.results[key];
+   const good=c.ref?r.exact:r.good&&!r.hallucination;
+   el(col,"span",fmt(r),good?"":"wrong");
+   const info=el(col,"small",ms(r.ms));
+   if(!r.good)el(info,"span","未完成","badge warn");
+   else if(!c.ref)el(info,"span",r.hallucination?"无语音出字":"无字","badge "+(r.hallucination?"warn":""));
+   else if(good)el(info,"span","匹配","badge");
+   else if(!missed(r))el(info,"span","有差异","badge warn");
+   if(r.slot_error||r.slot_added)el(info,"span","号位变化","badge warn");
+   if(r.neg_lost)el(info,"span","漏否定","badge warn");
+   if(r.correction_lost)el(info,"span","漏改口","badge warn");
+   if(others.length){
+    const more=el(col,"details",undefined,"repeat");el(more,"summary","另 "+others.length+" 轮");
+    others.forEach((x,j)=>el(more,"p","第 "+(j+2)+" 轮　"+fmt(x)+"　"+ms(x.ms)));
+   }else if(r.open_ms!=null)el(col,"small","连接准备 "+ms(r.open_ms));
+  }
+ }
+ if(list.length)choose(list.includes(prefer)?prefer:list[0]);else $("player").pause();
+}
+for(const [i,[s,f]] of filters.entries()){
+ const button=el($("filters"),"button",s+" "+cases.filter(f).length);button.onclick=()=>{active=i;render(-1)};
+}
+$("prev").onclick=()=>choose(list[list.indexOf(selected)-1],true);
+$("next").onclick=()=>choose(list[list.indexOf(selected)+1],true);
+$("search").oninput=()=>render(-1);
+$("reset").onclick=()=>{active=0;$("search").value="";render(-1)};
+$("player").volume=.6;
+render();
+</script>
+</html>

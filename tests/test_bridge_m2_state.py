@@ -53,6 +53,27 @@ def result(call, revision, *statuses):
 
 
 class TacticalState(unittest.IsolatedAsyncioTestCase):
+    async def test_cease_needs_idle_native_combat_on_original_and_latest_frame(self):
+        old = await self.observe(snapshot())
+        call = position(old)
+        call["arguments"]["plan"].update(mode="cease", forward_m=0, right_m=0)
+        call["arguments"]["targets"] = [old["grants"][1]]
+        self.assertEqual(await self.call(call), error("unsupported"))
+        native = snapshot(11)
+        native["frame"]["party"][1]["native_combat"] = True
+        live = await self.observe(native)
+        self.assertEqual(await self.call(call), error("unsupported"))
+        call["arguments"]["context"] = live["context"]
+        blocked = snapshot(12)
+        blocked["frame"]["party"][1].update(native_combat=True, task_id="newer")
+        await self.observe(blocked)
+        self.assertEqual(await self.call(call), error("unsupported"))
+        self.assertFalse(self.out)
+        latest = snapshot(13)
+        latest["frame"]["party"][1]["native_combat"] = True
+        call["arguments"]["context"] = (await self.observe(latest))["context"]
+        await self.submit(call, result(call, 1, ("running", "holding")))
+
     def setUp(self):
         self.now = 0
         self.owner = object()
