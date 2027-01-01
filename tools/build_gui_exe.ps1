@@ -213,13 +213,18 @@ $text = @"
 打开 ER-Echo-Setup.exe，选择原版 ELDEN RING\Game 或法魂 Convergence3\ConvergenceER，
 点「一键配置」和「启动游戏」。原版支持 ME2 和 me3，法魂用自带 me3。
 
+在「队友档案」选中档案，点「导入角色…」可勾选多名角色，导入后不会切换档案。
+Setup 按当前游戏版本和「高级设置 → 额外存档位置」扫描。还没有档案时先点「新建并扫描存档」。
+新角色自动勾选「游戏候选」。已登记的角色会跳过，包括未勾选「游戏候选」的队友。
+已删除的队友默认恢复原有成长、装备和候选状态。原存档仍有该角色时，可改选「从存档导入」。
+
 赐福显示「战友（0/10）」时
-  Setup 版  在「队友档案」勾选「游戏候选」。列表为空时先「新建并扫描存档」。
+  Setup 版  在「队友档案」勾选「游戏候选」。已有档案但列表为空时点「导入角色…」。
   手动版    在 Setup 选好游戏目录，直接打开「手动版导入」，无需重装或安装 Python。
             读取存档，选角色并导出，确认写入 DLL 旁的 er_echo.ini，重进游戏。
   已有游戏候选但显示 0/10 时，在赐福「战友」调高队伍人数，再点「立即重新召唤」。
 
-换武器后重召可更新武器自带的战技，另装的战灰不会复制。旧档案缺武器时请新建档案重新扫描。
+换武器后重召可更新武器自带的战技，另装的战灰不会复制。旧档案缺武器时可另建档案核对。
 合装其他 DLL 可用「高级设置 → 添加模组 DLL…」。只选可信文件，保留原文件和配套资源。
 若进入游戏后无声，请让游戏回到前台，检查 Windows 音量合成器里游戏的音量和输出设备。
 
@@ -228,8 +233,17 @@ Run ER-Echo-Setup.exe, select ELDEN RING\Game or Convergence3\ConvergenceER,
 click "Set up ER Echo", then "Launch game". Vanilla supports ME2 or me3.
 Setup can download portable me3 for vanilla. Convergence uses its bundled me3.
 
+In "Companion archives", select an archive and click "Import characters…".
+Setup scans saves for this edition, including "Advanced settings > Additional saves".
+Check one or more characters and confirm. The active archive stays the same.
+If you have no archive yet, choose "Scan into new archive".
+New characters become in-game candidates. Setup skips existing companions,
+including those with "In-game candidate" unchecked. Deleted companions keep
+their progress, gear and candidate setting by default. If the original save still
+contains the character, choose "Import from save" to use the saved level and gear.
+
 If Comrades shows 0/10, open "Companion archives" and check "In-game candidate".
-Use "Scan into new archive" for an empty list or an older import with missing gear.
+Use "Import characters…" if the archive is empty.
 For manual installs, choose "Manual import" without reinstalling. Load a save,
 export selected characters and confirm the er_echo.ini beside the DLL. Restart the game.
 For 0/10 with candidates, raise party size at a Site of Grace and choose "Resummon now".

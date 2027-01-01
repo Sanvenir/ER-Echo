@@ -5,7 +5,8 @@ from copy import deepcopy
 from PySide6.QtCore import QSize, QTimer, Qt
 from PySide6.QtGui import QFont, QPixmap
 from PySide6.QtWidgets import (
-    QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout, QLineEdit, QListWidget,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QGridLayout, QHBoxLayout,
+    QHeaderView, QLineEdit, QListWidget, QTableWidget, QTableWidgetItem,
     QListWidgetItem, QPushButton, QScrollArea, QSplitter, QStackedWidget,
     QTabBar, QVBoxLayout, QWidget,
 )
@@ -35,6 +36,119 @@ EQUIPMENT_LABELS = {
 EQUIPMENT_GROUPS = (range(12), range(12, 16), range(17, 21))
 ITEM_ROLE = Qt.ItemDataRole.UserRole
 ART_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="item-art")
+
+
+class ImportDialog(QDialog):
+    def __init__(self, parent, archive_name: str, options: list[archives.ImportOption]):
+        super().__init__(parent)
+        self.options = options
+        tr = setup.tr
+        self.setWindowTitle(tr("导入角色", "Import characters"))
+        self.resize(900, min(620, 240 + 42 * len(options)))
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 16)
+        layout.setSpacing(12)
+        title = theme.label("Heading", tr(f"导入到「{archive_name}」", f"Import into {archive_name}"))
+        title.setWordWrap(True)
+        layout.addWidget(title)
+        explanation = tr("勾选要添加的角色。已登记的队友不会重复导入。",
+                         "Check the characters to add. Existing companions are skipped.")
+        if any(option.previous for option in options):
+            explanation = tr(
+                "勾选要添加的角色。「恢复原队友」保留删除前的成长和装备。「从存档导入」使用游戏存档中的数据。",
+                "Check the characters to add. Restore keeps a companion’s previous progress and gear. "
+                "Import from save uses the character’s saved data.")
+        hint = theme.label("Muted", explanation)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        self.table = table = QTableWidget(len(options), 6)
+        parent.style_table(table)
+        table.verticalHeader().setDefaultSectionSize(42)
+        table.setSelectionBehavior(QTableWidget.SelectRows)
+        table.setSelectionMode(QTableWidget.SingleSelection)
+        table.setEditTriggers(QTableWidget.NoEditTriggers)
+        table.setHorizontalHeaderLabels([
+            tr("角色", "Character"), tr("状态", "Status"), tr("等级", "Level"),
+            tr("卢恩", "Runes"), tr("存档与槽位", "Save and slot"), tr("导入方式", "Action")])
+        header = table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setMinimumSectionSize(70)
+        table.horizontalHeaderItem(0).setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        restore = tr("恢复原队友", "Restore")
+        fresh = tr("从存档导入", "Import from save")
+        header.setSectionResizeMode(5, QHeaderView.Fixed)
+        table.setColumnWidth(5, table.fontMetrics().horizontalAdvance(fresh) + 84)
+        table.setWordWrap(False)
+        for row, option in enumerate(options):
+            for column in range(6):
+                table.setItem(row, column, QTableWidgetItem())
+            table.item(row, 0).setCheckState(Qt.Unchecked)
+            table.item(row, 1).setText(tr("已删除", "Deleted") if option.deleted_file else tr("未登记", "New"))
+            for column in (2, 3):
+                table.item(row, column).setTextAlignment(Qt.AlignCenter)
+            source = table.item(row, 4)
+            if option.save:
+                folder = option.save.parent.name
+                if len(folder) > 10:
+                    folder = "…" + folder[-8:]
+                source.setText(f"{folder} / {option.save.name} · {option.slot}")
+                source.setToolTip(str(option.save))
+            else:
+                source.setText(tr("本地档案", "Local archive"))
+            if option.previous and option.profile:
+                action = QComboBox()
+                action.addItems([restore, fresh])
+                action.setAccessibleName(tr(f"{option.character} 的导入方式", f"Action for {option.character}"))
+                action.currentIndexChanged.connect(lambda index, r=row: self._show_profile(r, index == 0))
+                table.setCellWidget(row, 5, action)
+            else:
+                table.item(row, 5).setText(restore if option.restore else fresh)
+            self._show_profile(row, option.restore)
+        layout.addWidget(table, 1)
+
+        footer = QHBoxLayout()
+        self.check_all = QCheckBox(tr("全选", "Select all"))
+        self.check_all.clicked.connect(self._toggle_all)
+        footer.addWidget(self.check_all)
+        footer.addStretch()
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.confirm = buttons.button(QDialogButtonBox.Ok)
+        self.confirm.setObjectName("Primary")
+        buttons.button(QDialogButtonBox.Cancel).setText(tr("取消", "Cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        footer.addWidget(buttons)
+        layout.addLayout(footer)
+        self._update_selection()
+        table.itemChanged.connect(self._update_selection)
+
+    def _show_profile(self, row, restore):
+        option = self.options[row]
+        option.restore = restore
+        profile = option.previous if restore else option.profile
+        self.table.item(row, 0).setText(profile["name"])
+        self.table.item(row, 0).setToolTip(option.character)
+        self.table.item(row, 2).setText(str(profile["level"]))
+        self.table.item(row, 3).setText(f"{profile.get('runes', 0):,}")
+
+    def _toggle_all(self, checked):
+        self.table.blockSignals(True)
+        for row in range(len(self.options)):
+            self.table.item(row, 0).setCheckState(Qt.Checked if checked else Qt.Unchecked)
+        self.table.blockSignals(False)
+        self._update_selection()
+
+    def _update_selection(self):
+        self.selected = [option for row, option in enumerate(self.options)
+                         if self.table.item(row, 0).checkState() == Qt.Checked]
+        count = len(self.selected)
+        self.check_all.setTristate(0 < count < len(self.options))
+        self.check_all.setCheckState(Qt.Checked if count == len(self.options) else
+                                     Qt.PartiallyChecked if count else Qt.Unchecked)
+        self.confirm.setEnabled(bool(count))
+        self.confirm.setText(setup.tr(f"导入所选（{count}）", f"Import selected ({count})"))
 
 
 class ProfileEditor(QDialog):

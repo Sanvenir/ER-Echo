@@ -57,6 +57,137 @@ class ArchiveTests(unittest.TestCase):
             path = archives.create_archive(target, label, log=lambda _: None, **kwargs)
         return path
 
+    def scan_imports(self, archive, slots=None, extra=None):
+        def scan(save):
+            rows = (slots or {}).get(save, [(0, save.parent.name)])
+            return [{"slot": slot, "ch": character(name), "payload": bytes(303)}
+                    for slot, name in rows]
+
+        with patch("profile_export_gui.scan_save", side_effect=scan):
+            return archives.scan_imports(self.vanilla, archive, extra, log=lambda _: None)
+
+    def test_import_selected_slots_skips_renamed_and_unchecked_companions(self):
+        archive = self.create(self.vanilla, "Campaign")
+        unchecked, renamed = archives.activate(self.vanilla, archive)
+        archives.update_candidates(self.vanilla, archive, [unchecked], False)
+        archives.write_json(renamed, dict(archives.read_json(renamed), name="Custom", runes=8181))
+        before = [path.read_bytes() for path in (unchecked, renamed)]
+        revision = archives.read_json(archive)["roster_revision"]
+        extra = (self.root / "extra" / "ER0000.sl2").resolve()
+        extra.parent.mkdir()
+        extra.touch()
+        slots = {self.sl2: [(0, "first"), (1, "first"), (2, "first")], extra: [(1, "first")]}
+        options = self.scan_imports(archive, slots, extra)
+        self.assertCountEqual([(o.save, o.slot) for o in options],
+                              [(self.sl2, 1), (self.sl2, 2), (extra, 1)])
+        selected = [o for o in options if o.slot == 1]
+        added = archives.import_characters(self.vanilla, archive, selected)
+        self.assertEqual(len(set(added)), 2)
+        self.assertEqual(archives.profile_candidates(self.vanilla, archive),
+                         {unchecked: False, renamed: True, added[0]: True, added[1]: True})
+        self.assertNotEqual(archives.read_json(archive)["roster_revision"], revision)
+        self.assertEqual([path.read_bytes() for path in (unchecked, renamed)], before)
+        self.assertEqual(archives.import_characters(self.vanilla, archive, selected), [])
+        remaining, = self.scan_imports(archive, slots, extra)
+        self.assertEqual((remaining.save, remaining.slot), (self.sl2, 2))
+        replacement, = self.scan_imports(archive, {self.sl2: [(0, "New hero")]})
+        self.assertEqual(replacement.character, "New hero")
+
+    def test_restore_without_source_preserves_progress_and_roster_assignments(self):
+        archive = self.create(self.vanilla, "Campaign")
+        first, second = archives.activate(self.vanilla, archive)
+        old = dict(archives.read_json(first), name="Custom", runes=8181)
+        archives.level_up(old, "vigor")
+        archives.write_json(first, old)
+        archives.update_candidates(self.vanilla, archive, [first], None)
+        Path(archives.read_json(archive)["profiles"][0]["save"]).unlink()
+        roster = archive.with_name("roster.json")
+        archives.write_json(roster, {"count": 1, "slots": [0, -1, -1],
+                                     "loadout_sources": [str(second), None, None]})
+        option, = self.scan_imports(archive)
+        self.assertIsNone(option.profile)
+        self.assertEqual(option.previous, old)
+        self.assertTrue(option.restore)
+        self.assertEqual(archives.import_characters(self.vanilla, archive, [option]), [first])
+        self.assertEqual(archives.read_json(first), old)
+        self.assertEqual(archives.read_json(roster)["slots"], [1, -1, -1])
+        self.assertEqual(archives.read_json(roster)["loadout_sources"][0], str(second))
+        self.assertIn(f"profiles={first},{second}", self.vanilla.ini_path.read_text(encoding="utf-8"))
+        self.assertEqual(self.scan_imports(archive), [])
+
+    def test_reimport_deleted_from_save_does_not_activate_inactive_archive(self):
+        active = self.create(self.vanilla, "Active")
+        archives.activate(self.vanilla, active)
+        before = self.vanilla.ini_path.read_bytes()
+        archive = self.create(self.vanilla, "Inactive")
+        first, second = archives.profile_paths(self.vanilla, archive)
+        original = archives.read_json(first)
+        archives.write_json(first, dict(original, name="Custom", runes=8181))
+        archives.update_candidates(self.vanilla, archive, [first], None)
+        option, = self.scan_imports(archive)
+        self.assertEqual(option.deleted_file, first.name)
+        self.assertEqual(option.character, original["name"])
+        self.assertTrue(option.restore)
+        option.restore = False
+        imported, = archives.import_characters(self.vanilla, archive, [option])
+        self.assertEqual(archives.read_json(imported), original)
+        self.assertCountEqual(archives.profile_paths(self.vanilla, archive), [imported, second])
+        self.assertEqual(self.scan_imports(archive), [])
+        self.assertEqual(self.vanilla.ini_path.read_bytes(), before)
+
+    def test_failed_import_rolls_back_replacement_and_new_profiles(self):
+        archive = self.create(self.vanilla, "Campaign")
+        first, _ = archives.activate(self.vanilla, archive)
+        archives.write_json(first, dict(archives.read_json(first), runes=8181))
+        archives.update_candidates(self.vanilla, archive, [first], None)
+        roster = archive.with_name("roster.json")
+        archives.write_json(roster, {"count": 1, "slots": [0, -1, -1]})
+        archives.write_json(archive.with_name("003.json"), {"name": "Unlisted profile"})
+        options = self.scan_imports(archive, {self.sl2: [(0, "first"), (1, "new")]})
+        self.assertEqual(len(options), 2)
+        for option in options:
+            option.restore = False
+
+        def snapshot():
+            paths = [self.vanilla.ini_path, *archive.parent.glob("*.json")]
+            return {path: path.read_bytes() for path in paths}
+
+        before = snapshot()
+        with patch("er_echo_setup.write_ini", side_effect=PermissionError("Access denied")):
+            with self.assertRaises(PermissionError):
+                archives.import_characters(self.vanilla, archive, options)
+        self.assertEqual(snapshot(), before)
+
+    def test_empty_archive_can_recover_without_the_deleted_file_or_extra_save(self):
+        archive = self.create(self.vanilla, "Campaign")
+        first, second = archives.activate(self.vanilla, archive)
+        archives.update_candidates(self.vanilla, archive, [second], False)
+        archives.update_candidates(self.vanilla, archive, [first, second], None)
+        first.unlink()
+        self.assertEqual(archives.profile_paths(self.vanilla, archive), [])
+        options = self.scan_imports(archive, extra=self.root / "missing")
+        self.assertEqual(len(options), 2)
+        self.assertEqual({opt.deleted_file: opt.restore for opt in options},
+                         {first.name: False, second.name: True})
+        archives.import_characters(self.vanilla, archive, options)
+        restored, fresh = archives.profile_paths(self.vanilla, archive)
+        self.assertEqual(restored, second)
+        self.assertEqual(archives.profile_candidates(self.vanilla, archive), {second: False, fresh: True})
+        self.assertEqual(archives.read_json(fresh)["owned"], {"weapon": [2000000], "spell": [4000]})
+        self.assertIn(f"profiles={fresh}", self.vanilla.ini_path.read_text(encoding="utf-8").splitlines())
+        self.assertEqual(self.scan_imports(archive), [])
+
+    def test_stale_import_cannot_write_to_a_different_archive_or_edition(self):
+        archive = self.create(self.vanilla, "First")
+        other = self.create(self.vanilla, "Second")
+        options = self.scan_imports(archive, {self.sl2: [(1, "New")]})
+        before = [archive.read_bytes(), other.read_bytes()]
+        with self.assertRaises(ValueError):
+            archives.import_characters(self.vanilla, other, options)
+        with self.assertRaises(ValueError):
+            archives.import_characters(self.conv, archive, options)
+        self.assertEqual([archive.read_bytes(), other.read_bytes()], before)
+
     def test_imports_both_accounts_and_switches_whole_archives(self):
         first = self.create(self.vanilla, "Original")
         second = self.create(self.vanilla, "New expedition")

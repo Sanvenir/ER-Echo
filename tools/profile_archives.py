@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import ctypes
+from dataclasses import dataclass
 from functools import lru_cache
 import json
 import os
@@ -272,7 +273,6 @@ def update_candidates(target: setup.Target, archive: Path, paths: list[Path],
 
 def _update_candidates(target: setup.Target, archive: Path, paths: list[Path],
                        candidate: bool | None) -> None:
-    manifest_before = archive.read_text(encoding="utf-8")
     data = _read_archive(target, archive)
     entries = {archive.parent / entry["file"]: entry for entry in _visible_entries(data)}
     if any(path not in entries for path in paths):
@@ -283,6 +283,12 @@ def _update_candidates(target: setup.Target, archive: Path, paths: list[Path],
             entries[path]["deleted"] = True
         else:
             entries[path]["candidate"] = candidate
+    _commit_candidates(target, archive, data, previous)
+
+
+def _commit_candidates(target: setup.Target, archive: Path, data: dict, previous: list[Path]) -> None:
+    """Commit the manifest and keep each squad slot attached to the same profile."""
+    manifest_before = archive.read_text(encoding="utf-8")
     current = [archive.parent / entry["file"] for entry in _visible_entries(data)
                if entry.get("candidate", True)]
     if previous != current:
@@ -292,7 +298,8 @@ def _update_candidates(target: setup.Target, archive: Path, paths: list[Path],
     roster_path = archive.with_name("roster.json")
     roster_before = None
     roster = None
-    if previous != current and roster_path.is_file():
+    # Appending candidates leaves every existing roster index intact.
+    if current[:len(previous)] != previous and roster_path.is_file():
         roster_before = roster_path.read_text(encoding="utf-8")
         roster = json.loads(roster_before)
         new_indices = {path: index for index, path in enumerate(current)}
@@ -316,7 +323,7 @@ def _update_candidates(target: setup.Target, archive: Path, paths: list[Path],
             roster_written = True
         if used_here:
             setup.write_ini(target.ini_path, current, lambda _: None, archive_roster=roster_path)
-    except (OSError, ValueError):
+    except Exception:
         atomic_write(archive, manifest_before)
         if roster_written:
             atomic_write(roster_path, roster_before)
@@ -328,14 +335,19 @@ def discover_saves(target: setup.Target, extra: Path | None = None) -> list[Path
 
 
 def add_profile(archive_dir: Path, entries: list[dict], profile: dict,
-                source: Path | None = None, slot: int | None = None) -> None:
-    name = f"{len(entries) + 1:03}.json"
+                source: Path | None = None, slot: int | None = None) -> Path:
+    number = len(entries) + 1
+    name = f"{number:03}.json"
+    while (archive_dir / name).exists() or any(entry["file"] == name for entry in entries):
+        number += 1
+        name = f"{number:03}.json"
     entry = {"file": name}
     if source is not None:
         entry.update(save=str(source), slot=slot, character=profile["name"])
     include_loadout(profile)
     write_json(archive_dir / name, profile)
     entries.append(entry)
+    return archive_dir / name
 
 
 def include_loadout(profile: dict) -> None:
@@ -408,45 +420,154 @@ def _update_profile(path: Path, before: dict, profile: dict) -> None:
         raise
 
 
-def create_archive(target: setup.Target, label: str, extra: Path | None = None,
-                   log=print, migrate: bool = False, *, on_scan=None) -> Path:
+def _scan_profiles(target: setup.Target, saves: list[Path], log, on_scan):
     import profile_export_gui as exporter
 
-    saves = discover_saves(target, extra)
     if not saves:
         log(setup.tr("未找到当前游戏版本的存档。", "No saves found for the selected edition."))
+        return
+    exporter.lookup_tables(setup.payload_dir() / "tables" / edition(target))
+    for index, path in enumerate(saves, 1):
+        if on_scan is not None:
+            on_scan(index, len(saves), path.name)
+        log(setup.tr(f"正在扫描 {path}", f"Scanning {path}"))
+        try:
+            rows = exporter.scan_save(path)
+        except (OSError, ValueError, IndexError, save_core.struct.error, SystemExit) as exc:
+            log(setup.tr(f"无法读取 {path.name}（{exc}）",
+                         f"Could not read {path.name} ({exc})"))
+            continue
+        for row in rows:
+            ch = row["ch"]
+            profile = save_core.build_profile(row["slot"], ch, row["payload"],
+                                              source=path.parent.name)
+            if not profile["face_hex"]:
+                log(setup.tr(f"跳过 {ch['name']}，无法读取外观。",
+                             f"Skipped {ch['name']}: appearance could not be read."))
+                continue
+            if not ch["complete"]:
+                log(setup.tr(f"{ch['name']} 的装备无法读取，可在 Setup 中重新配置。",
+                             f"{ch['name']}'s loadout could not be read and can be set in Setup."))
+            profile["runes"] = ch["runes"]
+            yield path, row["slot"], profile
+
+
+@dataclass
+class ImportOption:
+    archive: Path
+    save: Path | None
+    slot: int | None
+    character: str
+    profile: dict | None
+    deleted_file: str | None = None
+    previous: dict | None = None
+    restore: bool = False
+
+
+def _import_index(data: dict):
+    registered = set()
+    deleted = {}
+    for entry in data["profiles"]:
+        # Use the original name even if a companion was renamed in Setup.
+        key = ((Path(entry["save"]).resolve(), entry["slot"], entry["character"])
+               if entry.get("save") else entry["file"])
+        if entry.get("deleted"):
+            # A fresh import can leave older copies. Offer only the latest one.
+            deleted[key] = entry
+        else:
+            registered.add(key)
+    return registered, deleted
+
+
+def scan_imports(target: setup.Target, archive: Path, extra: Path | None = None,
+                 log=print, *, on_scan=None) -> list[ImportOption]:
+    registered, deleted = _import_index(_read_archive(target, archive))
+    options = {}
+    if extra is not None and not extra.exists():
+        log(setup.tr(f"找不到额外存档位置，已跳过 {extra}", f"Additional save location missing, skipped {extra}"))
+        extra = None
+    saves = discover_saves(target, extra)
+    for save, slot, profile in _scan_profiles(target, saves, log, on_scan):
+        key = save, slot, profile["name"]
+        if key not in registered:
+            options[key] = ImportOption(archive, *key, profile)
+
+    for key, entry in deleted.items():
+        if key in registered:
+            continue
+        try:
+            previous = read_json(archive.parent / entry["file"])
+            if not isinstance(previous, dict) or not {"name", "level"} <= previous.keys():
+                raise ValueError(entry["file"])
+        except (OSError, ValueError) as exc:
+            log(setup.tr(f"无法恢复已删除的队友（{exc}）。", f"Cannot restore deleted companion ({exc})."))
+            previous = None
+        if key not in options:
+            if previous is None:
+                continue
+            source = key if entry.get("save") else (None, None, previous["name"])
+            options[key] = ImportOption(archive, *source, None)
+        option = options[key]
+        option.deleted_file = entry["file"]
+        option.previous = previous
+        option.restore = previous is not None
+    return list(options.values())
+
+
+def import_characters(target: setup.Target, archive: Path, options: list[ImportOption]) -> list[Path]:
+    """Apply only checked rows. Recheck registration under the game's archive lock."""
+    with archive_lock(archive.parent):
+        data = _read_archive(target, archive)
+        previous = [archive.parent / entry["file"] for entry in _visible_entries(data)
+                    if entry.get("candidate", True)]
+        registered, deleted = _import_index(data)
+        imported = []
+        created = []
+        try:
+            for option in options:
+                if option.archive.resolve() != archive.resolve():
+                    raise ValueError(setup.tr("目标档案已更改，请重新扫描。", "Archive changed. Scan again."))
+                key = (option.save, option.slot, option.character) if option.save else option.deleted_file
+                if key in registered:
+                    continue
+                entry = deleted.get(key)
+                if (entry["file"] if entry else None) != option.deleted_file:
+                    raise ValueError(setup.tr("队友档案已更新，请重新扫描。", "The archive changed. Scan again."))
+                if option.restore and entry:
+                    path = archive.parent / entry["file"]
+                    if read_json(path) != option.previous:
+                        raise ValueError(setup.tr("角色文件已更新，请重新扫描。", "The profile changed. Scan again."))
+                    del entry["deleted"]
+                elif not option.restore and option.profile is not None:
+                    path = add_profile(archive.parent, data["profiles"], option.profile,
+                                       option.save, option.slot)
+                    created.append(path)
+                else:
+                    raise ValueError(setup.tr("找不到所选的角色数据，请重新扫描。",
+                                              "Selected character data unavailable. Scan again."))
+                registered.add(key)
+                imported.append(path)
+            if imported:
+                _commit_candidates(target, archive, data, previous)
+        except Exception:
+            for path in created:
+                path.unlink(missing_ok=True)
+            raise
+        return imported
+
+
+def create_archive(target: setup.Target, label: str, extra: Path | None = None,
+                   log=print, migrate: bool = False, *, on_scan=None) -> Path:
+    saves = discover_saves(target, extra)
     payload = setup.payload_dir()
-    tables = payload / "tables" / edition(target)
-    exporter.lookup_tables(tables)
     entries = []
     with archive_staging(target, log) as (root, staging):
         final = root / uuid4().hex
         if migrate:
             migrate_profiles(target, staging, final, entries, saves, log)
         if not entries:
-            for index, path in enumerate(saves, 1):
-                if on_scan is not None:
-                    on_scan(index, len(saves), path.name)
-                log(setup.tr(f"正在扫描 {path}", f"Scanning {path}"))
-                try:
-                    rows = exporter.scan_save(path)
-                except (OSError, ValueError, IndexError, save_core.struct.error, SystemExit) as exc:
-                    log(setup.tr(f"无法读取 {path.name}（{exc}）",
-                                 f"Could not read {path.name} ({exc})"))
-                    continue
-                for row in rows:
-                    ch = row["ch"]
-                    profile = save_core.build_profile(row["slot"], ch, row["payload"],
-                                                      source=path.parent.name)
-                    if not profile["face_hex"]:
-                        log(setup.tr(f"跳过 {ch['name']}，无法读取外观。",
-                                     f"Skipped {ch['name']}: appearance could not be read."))
-                        continue
-                    if not ch["complete"]:
-                        log(setup.tr(f"{ch['name']} 的装备无法读取，可在 Setup 中重新配置。",
-                                     f"{ch['name']}'s loadout could not be read and can be set in Setup."))
-                    profile["runes"] = ch["runes"]
-                    add_profile(staging, entries, profile, path, row["slot"])
+            for path, slot, profile in _scan_profiles(target, saves, log, on_scan):
+                add_profile(staging, entries, profile, path, slot)
         if not entries:
             for path in sorted((payload / "shared" / "profiles").glob("builtin_*.json")):
                 profile = read_json(path)

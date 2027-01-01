@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 import json
 from hashlib import sha256
 import os
@@ -722,7 +723,7 @@ def cli_paths(out_path: str) -> int:
 # ------------------------------------------------------------------ GUI
 
 def run_gui(start_lang: str | None = None) -> int:
-    from archive_gui import ProfileEditor
+    from archive_gui import ImportDialog, ProfileEditor
     from item_art import ART_ERRORS, ItemArt
     from item_names import read_text
     from setup_desktop import SetupInstance, SetupTray
@@ -1090,11 +1091,13 @@ def run_gui(start_lang: str | None = None) -> int:
             self.archive_help = theme.HelpButton(lambda: (
                 tr("队友档案", "Companion archives"),
                 tr("每个档案单独保存队友、成长与候选名单。勾选「游戏候选」即可让该队友出现在赐福菜单。"
-                   "「仅刷新外观」保留现有等级和装备。要重新读取存档数据，请新建档案。"
+                   "「导入角色」可以向所选档案添加未登记的角色或恢复已删除的队友。"
+                   "「仅刷新外观」保留现有等级和装备。要重新导入全部角色，请新建档案。"
                    "要移除整份档案，请用档案列表旁的「删除档案」。"
                    "按住 Ctrl 或 Shift 可多选队友后删除。",
                    "Each archive stores its own companions, progress and roster. Check a companion to include "
-                   "them in the Site of Grace menu. Refresh appearance preserves levels and loadouts. "
+                   "them in the Site of Grace menu. Use Import characters to add new characters or restore "
+                   "deleted companions. Refresh appearance preserves levels and loadouts. "
                    "Scan into a new archive to reimport save data. Use Delete archive next to the archive list "
                    "to remove an entire archive. Hold Ctrl or Shift to select multiple companions.")))
             self.btn_refresh_progress = QPushButton()
@@ -1145,6 +1148,8 @@ def run_gui(start_lang: str | None = None) -> int:
             self.archive_table.itemSelectionChanged.connect(self.archive_actions_changed)
             self.archive_table.itemChanged.connect(self.candidate_changed)
             archive_view.addWidget(self.archive_table, 1)
+            self.btn_import_characters = QPushButton()
+            self.btn_import_characters.clicked.connect(self.import_characters)
             self.btn_edit_companion = QPushButton()
             self.btn_edit_companion.setObjectName("Primary")
             self.btn_edit_companion.clicked.connect(self.edit_companion)
@@ -1152,6 +1157,7 @@ def run_gui(start_lang: str | None = None) -> int:
             self.btn_delete_companions.setObjectName("Danger")
             self.btn_delete_companions.clicked.connect(self.delete_companions)
             profile_actions = QHBoxLayout()
+            profile_actions.addWidget(self.btn_import_characters)
             profile_actions.addWidget(self.btn_edit_companion)
             profile_actions.addWidget(self.btn_delete_companions)
             profile_actions.addStretch(1)
@@ -1535,6 +1541,10 @@ def run_gui(start_lang: str | None = None) -> int:
                                                    "Reload levels and runes from this archive."))
             self.btn_refresh_faces.setText(tr("仅刷新外观", "Refresh appearance"))
             self.btn_delete_archive.setText(tr("删除档案…", "Delete archive…"))
+            self.btn_import_characters.setText(tr("导入角色…", "Import characters…"))
+            self.btn_import_characters.setToolTip(tr(
+                "扫描存档，向所选档案添加新角色或恢复已删除的队友。",
+                "Scan saves to add new characters or restore deleted companions in the selected archive."))
             self.btn_edit_companion.setText(tr("编辑所选队友", "Edit selected companion"))
             self.btn_delete_companions.setText(tr("删除所选队友…", "Delete selected companions…"))
             self.archive_table.setHorizontalHeaderLabels([
@@ -1569,8 +1579,8 @@ def run_gui(start_lang: str | None = None) -> int:
             self.save2_label.setText(tr("额外存档位置", "Additional saves"))
             self.btn_save2.setText(self.t("browse"))
             self.btn_save_folder.setText(tr("选文件夹…", "Folder…"))
-            self.save2_edit.setPlaceholderText(tr("新建档案时一并扫描，可填文件或目录",
-                                                  "Optional file or folder to scan for new archives"))
+            self.save2_edit.setPlaceholderText(tr("新建档案或导入角色时一并扫描，可填文件或目录",
+                                                  "Optional file or folder to scan when importing characters"))
             self.btn_launch.setText(self.t("launch"))
             self.chk_admin.setText(self.t("launch_admin"))
             self.btn_get_me2.setText(self.t("loader_get_me2"))
@@ -1844,8 +1854,8 @@ def run_gui(start_lang: str | None = None) -> int:
                         f"{edition} · {candidates} of {count} included in game")
             archive = self.selected_archive()
             if not count:
-                status = tr("档案为空。选择「新建并扫描存档」导入角色。",
-                            "Empty archive. Scan saves into a new archive.")
+                status = tr("档案为空。点「导入角色」添加新角色或恢复已删除的队友。",
+                            "Empty archive. Select Import characters to add or restore companions.")
             elif not candidates:
                 status = tr("未勾选游戏候选。勾选队友后，回到赐福点「立即重新召唤」。",
                             "No candidates. Check companions, then resummon at a Site of Grace.")
@@ -1866,6 +1876,7 @@ def run_gui(start_lang: str | None = None) -> int:
             selected = self.selected_archive()
             self.btn_rename_archive.setEnabled(valid and selected is not None)
             self.btn_new_archive.setEnabled(valid)
+            self.btn_import_characters.setEnabled(valid and selected is not None)
             self.btn_activate_archive.setEnabled(valid and selected is not None
                                                   and target.ini_path.is_file()
                                                   and selected != self.active_archive)
@@ -2018,6 +2029,57 @@ def run_gui(start_lang: str | None = None) -> int:
             self.load_archives()
             self.statusBar().showMessage(tr(f"已删除「{name}」。", f"Deleted {name}."), 8000)
 
+        def start_archive_scan(self, scan, done):
+            tr = setup_core.tr
+            extra = self.save2_edit.text().strip()
+            preparing = tr("正在查找存档并准备档案…", "Finding saves and preparing the archive…")
+            self.busy(True, preparing)
+            self.archive_status.setText(preparing)
+            self.archive_progress.setRange(0, 0)
+            self.archive_progress.show()
+            self.run_worker(lambda log: scan(
+                pathlib.Path(extra) if extra else None, log=log, on_scan=self.archive_scan_step.emit),
+                done, logger=self.setup_log)
+
+        def import_characters(self):
+            target = self.current_target
+            archive = self.selected_archive()
+            if archive is None or not self.can_edit_archive():
+                return
+            tr = setup_core.tr
+            name = self.archive_box.currentText()
+            if archive == self.active_archive:
+                name = name.removesuffix(tr(" · 使用中", " · Active"))
+
+            def done(options):
+                if not options:
+                    self.archive_status.setText(tr(
+                        "未找到可导入的角色。已登记的队友会跳过，可在「高级设置」指定额外存档位置。",
+                        "No characters to add or restore. Existing companions are skipped. "
+                        "Check Additional saves in Advanced settings."))
+                    return
+                dialog = ImportDialog(self, name, options)
+                selected = dialog.selected if dialog.exec() else []
+                dialog.deleteLater()
+                if not selected or not self.can_edit_archive():
+                    return
+                try:
+                    added = archives.import_characters(target, archive, selected)
+                except (OSError, ValueError, KeyError) as exc:
+                    self.on_failed(str(exc))
+                    return
+                self.load_archives(archive)
+                count = len(added)
+                if added:
+                    for row, (path, _, _) in enumerate(self.archive_rows):
+                        if path == added[0]:
+                            self.archive_table.selectRow(row)
+                            break
+                self.statusBar().showMessage(tr(
+                    f"已向「{name}」导入 {count} 名队友。", f"Imported {count} companions into {name}."), 8000)
+
+            self.start_archive_scan(partial(archives.scan_imports, target, archive), done)
+
         def create_archive(self):
             if not self.offline():
                 return
@@ -2028,12 +2090,6 @@ def run_gui(start_lang: str | None = None) -> int:
                 tr("档案名称（留空时自动命名）", "Archive name (leave blank to name automatically)"))
             if not accepted:
                 return
-            extra = self.save2_edit.text().strip()
-            preparing = tr("正在查找存档并准备档案…", "Finding saves and preparing the archive…")
-            self.busy(True, preparing)
-            self.archive_status.setText(preparing)
-            self.archive_progress.setRange(0, 0)
-            self.archive_progress.show()
 
             def done(path):
                 self.load_archives(path)
@@ -2043,9 +2099,7 @@ def run_gui(start_lang: str | None = None) -> int:
                     f"已新建「{name}」，共 {count} 名队友。",
                     f"Created {name} with {count} companions."), 8000)
 
-            self.run_worker(lambda log: archives.create_archive(
-                target, label, pathlib.Path(extra) if extra else None, log=log,
-                on_scan=self.archive_scan_step.emit), done, logger=self.setup_log)
+            self.start_archive_scan(partial(archives.create_archive, target, label), done)
 
         def show_archive_scan_step(self, current, total, filename):
             if not self.archive_progress.isVisibleTo(self.archive_tab):

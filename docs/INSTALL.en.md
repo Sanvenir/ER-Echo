@@ -14,6 +14,13 @@ Next time, just click **Launch game**. The microphone activates only after your 
 
 For input problems, [allow desktop microphone access and test the selected device](https://support.microsoft.com/en-us/windows/hardware/drivers/fix-microphone-problems). Spoken replies require a compatible [Simplified Chinese desktop voice](https://support.microsoft.com/en-us/accessibility/windows/narrator/appendix-a-supported-languages-and-voices). Captions work without one. See the [voice setup guide in Chinese](voice/setup.md) for details.
 
+### Add characters or restore deleted companions
+
+Open **Companion archives**, select the archive to update and click **Import characters…**. Setup scans saves for the selected game edition, including any location under **Advanced settings → Additional saves**. Check one or more characters and confirm. Importing keeps the same archive active in the game. If you have no archive yet, choose **Scan into new archive**.
+
+- Setup checks **In-game candidate** for new characters. It skips characters already in the archive, including those with the box unchecked.
+- By default, deleted companions return with their previous progress, gear and candidate setting. If the character still exists in the original save, choose **Import from save** to use the level and gear from that save instead.
+
 ### Party size and health bars
 
 Both vanilla and The Convergence support **up to 10 companions**, excluding the player. New parties default to 3, or fewer if fewer profiles are available. Upgrades keep your saved size and lineup. When updating manually, replace both `er_echo.dll` and `script\096720_logic.luabnd.dcx` from the same build so recall and follow distances stay in sync.
@@ -29,7 +36,7 @@ For 4–10 companions, a separate window displays party health on the left. **Bo
 The 10 is the party limit. Open **Comrades** and check the first entry.
 
 - **Party size: 0/10** means the profiles loaded. Set the size to 1–10 and choose **Resummon now**.
-- **Select companions in Setup archives** means the current archive has no available candidates. Open **Companion archives** and check **In-game candidate** for at least one companion. If the list is empty or an old import missed weapons, use **Scan into new archive**. Activate the desired archive and resummon at a Site of Grace.
+- **Select companions in Setup archives** means the current archive has no available candidates. Open **Companion archives** and check **In-game candidate** for at least one companion. If the archive is empty, click **Import characters…**. If you have no archive, choose **Scan into new archive**. To switch archives, select **Use this archive**. Resummon at a Site of Grace.
 - **Open Manual import in Setup** means the manual installation needs profiles. Open Setup, select your game folder and go straight to **Manual import**. Pick and scan a save, select the characters, click **Export selected** and confirm the `er_echo.ini` beside the DLL you load. Restart the game. No reinstall or Python required. This replaces the personal candidate list, keeps listed built-ins, backs up the ini and saves new files alongside older exports.
 
 ### Other DLLs and startup audio
