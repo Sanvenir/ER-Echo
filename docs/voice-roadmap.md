@@ -1,5 +1,7 @@
 # ER Echo Voice · 语音陪玩路线图
 
+**2027-01-02 · [Preview 2 / 3 开发现状与实玩记录](voice/preview-status.md)**　原版 ME3 一号自由对话，记录自主探路、阵型、转向中断与实麦误触。当前使用方法见[语音设置](voice/setup.md)。
+
 [V4 实机问题记录](voice/v4-live-issues.md)涵盖二号漏召、语音播报内部动作列表和同局连接中断。
 
 **2026-12-31 · V4 战术约定和共同经历。** [试用入口](voice/start.md) · [V4 指南](voice/v4.md) · [V3.3 结果](voice/v33.md) · [V3.2.1 语音语境](voice/v321.md) · [V3.2 验证](voice/v32.md) · [V3 验证记录](voice/v3.md) · [V2 双向语音](voice/v2.md) · [V1.5 上下文](voice/v15.md) · [V1 拾音](voice/v1.md) · [V0 持续文字指挥](voice/verification.md) · [会话分工](voice-sessions.md) · [M4 基线](agent/m4.md) · [Agent 路线图](agent-roadmap.md)
