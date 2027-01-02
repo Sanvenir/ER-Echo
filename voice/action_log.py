@@ -13,7 +13,7 @@ KEEP = 3
 MAX_AGE = 72 * 3600
 _ACTIONS = {"focus", "cast", "set_rule", "recall", "move", "gesture", "position", "cancel",
             "orders", "silent", "say", "review", "invalid", "retreat", "resume"}
-_MODES = {"once", "follow", "hold", "cease", "resume", "retreat", "force", "weights",
+_MODES = {"once", "follow", "hold", "formation", "disband", "scout", "cease", "resume", "retreat", "force", "weights",
           "self", "player", "enemy", "rescue"}
 _COMMANDS = _ACTIONS | {"lock", "heal", "protect", "interpret", "clarify", "chat",
                         "beckon", "follow", "switch", "stop_focus", "redirect"}
@@ -32,11 +32,15 @@ _REASONS = {"expired input", "provider changed", "speech_local_only", "transfer 
             "stale_control", "stale_context", "TimeoutError", "ValueError", "OSError", "warmup",
             "ambiguous", "group_blocked", "no_lock", "lock_changed", "identify_target", "ask_action",
             "unverified_task", "transfer_failed", "position_reference", "position_range", "unclear_review",
+            "formation_stopped", "formation changed", "scout changed",
             "memory changed", "speech stopped", "low hp", "target changed", "timeout", "preempted",
             "new result", "possible_slot"} | set(_OUTCOMES["failed"])
-_AUDIO = {"speech", "accepted", "echo", "inactive", "busy", "stale", "aborted", "recognizer_error",
+_AUDIO = {"speech", "accepted", "echo", "noise", "inactive", "busy", "stale", "aborted", "recognizer_error",
           "low_confidence", "unclear_name", "awake", "not_awake", "unrecognized", "unscored",
           "unavailable", "not_addressed", "load_failed", "key_unavailable"}
+_SCOUT_STAGES = {"waiting", "invited", "chosen", "declined", "invalid", "dropped", "ended"}
+_SCOUT_REASONS = {"quiet", "input", "danger", "formation", "route", "turn", "distance", "busy", "cooldown",
+                  "budget", "silent", "arrived", "deadline", "superseded", "cancelled", "unsupported"} | _REASONS
 
 
 def _label(value, allowed):
@@ -99,7 +103,22 @@ class ActionLog:
             return dict(reason=_label(data, _REASONS))
         if kind == "unchanged":
             return dict(action=_label(data, _ACTIONS))
+        if kind == "scout":
+            row = dict(stage=_label(data.get("stage"), _SCOUT_STAGES),
+                       reason=_label(data.get("reason"), _SCOUT_REASONS), **_numbers(data, "turn"))
+            if data.get("request_id") in self._orders:
+                row["order"] = self._orders[data["request_id"]]
+            for key in ("lead_m", "distance_m"):
+                value = data.get(key)
+                if type(value) in (int, float) and -1000 <= value <= 1000:
+                    row[key] = round(value, 1)
+            if (data.get("forward_m"), data.get("right_m")) in ((16, 0), (12, -3), (12, 3)):
+                row.update(forward_m=int(data["forward_m"]), right_m=int(data["right_m"]))
+            return row
         if kind == "audio":
+            if data.get("state") == "quality":
+                return dict(state="quality", **_numbers(data, "turn", "speech_ms", "active_ms", "periodic_ms",
+                            "floor_rms", "peak_rms", "threshold", "tts_ms", "echo_frames"))
             if data.get("state") in _AUDIO:
                 return dict(state=data["state"], **_numbers(data, "turn", "asr_ms", "speech_ms"))
             return None
@@ -119,6 +138,11 @@ class ActionLog:
                     item["combat_order"] = _label(actor["combat_order"], ("free", "cease", "retreat"))
                 if actor.get("rescue_rule"):
                     item["rescue_rule"] = _numbers(actor["rescue_rule"], "spell_id", "hp_pct")
+                if isinstance(actor.get("formation"), dict):
+                    plan = actor["formation"]
+                    item["formation"] = {k: plan[k] for k in ("forward_m", "right_m")
+                                         if type(plan.get(k)) is int and abs(plan[k]) <= 30}
+                    item["formation"]["state"] = _label(plan.get("state"), ("moving", "holding", "paused", "blocked"))
                 distance = actor.get("distance_m")
                 if type(distance) in (float, int) and 0 <= distance <= 10000:
                     item["distance_m"] = round(distance, 2)
@@ -133,7 +157,19 @@ class ActionLog:
                         speech="say" in intent, review="review" in intent, **_numbers(data, "turn", "epoch"))
         if kind == "provider_time":
             return dict(status=_label(data["status"], ("returned", "failed", "cancelled")),
-                        **_numbers(data, "turn", "epoch", "elapsed_ms"))
+                        **_numbers(data, "turn", "epoch", "elapsed_ms", "ready_ms", "first_text_ms",
+                                   "session_no", "context_used", "context_size"))
+        if kind == "formation":
+            return dict(state=_label(data.get("state"), ("moving", "holding", "paused", "blocked", "off")),
+                        **{k: data[k] for k in ("forward_m", "right_m")
+                           if type(data.get(k)) is int and abs(data[k]) <= 30})
+        if kind == "context":
+            return dict(state=_label(data["state"], ("waiting", "preserved", "reset")),
+                        **_numbers(data, "epoch"))
+        if kind == "speech_drop":
+            return dict(**_numbers(data, "turn", "epoch"),
+                        **{k: data[k] for k in ("interrupted", "listening", "danger", "expired")
+                           if type(data.get(k)) is bool})
         if kind in ("clarify", "voice_reset", "provider_error"):
             reason = data.get("reason", data.get("error", data.get("stage")))
             return dict(reason=_label(reason, _REASONS), **_numbers(data, "turn", "epoch", "elapsed_ms"))

@@ -78,6 +78,7 @@ fn recall() {
                         start_pos: None,
                         focus: None,
                         position: None,
+                        scout: None,
                         cast: None,
                     },
                 );

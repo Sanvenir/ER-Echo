@@ -23,6 +23,101 @@ def _rms(pcm):
     return isqrt(sum(n * n for n in _PCM.unpack(pcm)) // (FRAME_BYTES // 2))
 
 
+def _single_tone(samples):
+    """A sine satisfies x[t-k] + x[t+k] = 2 cos(w k) x[t].
+
+    A lag of 11 samples also separates bass harmonics at 16 kHz. Keep
+    degenerate fits and plausible mixtures. Only very small residuals
+    (under 0.1% of the energy) indicate a single electrical tone.
+    """
+    center = samples[11:-11]
+    sides = [a + b for a, b in zip(samples, samples[22:])]
+    power = sum(x * x for x in center)
+    cross = sum(x * y for x, y in zip(center, sides))
+    residual = power * sum(y * y for y in sides) - cross * cross
+    return abs(cross) < 2 * power and 1000 * residual < power * power
+
+
+def _periodic(pcm):
+    """Look for repeating detail in a 20 ms frame, not just a loud low hum.
+
+    Average triples, then difference adjacent groups to de-emphasize bass.
+    Search the equivalent of 76–444 Hz at this lower rate. Only the detector
+    uses the reduced signal. Never filter or resample the recognizer's input.
+    """
+    samples = _PCM.unpack(pcm)
+    groups = [a + b + c for a, b, c in zip(samples[::3], samples[1::3], samples[2::3])]
+    detail = [b - a for a, b in zip(groups, groups[1:])]
+    energy = [0]
+    for x in detail:
+        energy.append(energy[-1] + x * x)
+    for lag in range(12, 71):
+        cross = sum(a * b for a, b in zip(detail, detail[lag:]))
+        # Normalized autocorrelation > .60, using only the overlapping samples.
+        if cross > 0 and 25 * cross * cross > 9 * energy[-1 - lag] * (energy[-1] - energy[lag]):
+            return not _single_tone(samples)
+    return False
+
+
+class _FreeGate:
+    """Track local background energy separately from the current speech clip."""
+
+    def __init__(self, base):
+        self.base = base
+        self.floor = 0
+        self.recent = deque(maxlen=15)
+        self.clear()
+
+    def clear(self):
+        self.peak = self.periodic = 0
+        self.weakest = 32768
+        self.threshold = self.base
+        self.background = self.floor
+
+    def feed(self, pcm, level):
+        # A quiet but periodic syllable may be well below the normal onset
+        # level. Require additional headroom when the room is already loud.
+        soft = max(1, self.base // 4)
+        periodic = level >= soft and _periodic(pcm)
+        self.recent.append((level, periodic))
+        if len(self.recent) == self.recent.maxlen:
+            levels = sorted(n for n, _ in self.recent)
+            # Learn from the last 300 ms even *during* a false start or
+            # overrun, otherwise a continuous fan can pin the gate forever.
+            steady = levels[0] * 6 >= levels[-1] * 5
+            if steady or sum(v for _, v in self.recent) <= 1 or levels[7] < self.floor:
+                self.floor = levels[7]
+
+        threshold = max(self.base, self.floor * 3 // 2)
+        if periodic:
+            # Once a syllable rises above the floor keep a little hysteresis
+            # for its softer ending, without relaxing the onset criterion.
+            margin = 11 if self.periodic else 12
+            threshold = min(threshold, max(soft, self.floor * margin // 10))
+        self.background = max(self.background, self.floor)
+        if level < threshold:
+            return False
+        if level > self.peak:
+            self.peak = level
+            self.threshold = threshold
+        self.weakest = min(self.weakest, level)
+        self.periodic += periodic
+        return True
+
+    def result(self, active):
+        # Don't send a string of aperiodic impacts or broadband noise for
+        # transcription. A brief vowel gets the same test as a whole sentence.
+        # A fixed-pitch hum can carry several harmonics. Require an envelope
+        # change too, particularly for clips entirely below the normal gate.
+        if self.peak < self.base:
+            speech = self.periodic >= 4 and self.peak * 2 > self.weakest * 3
+        else:
+            speech = self.periodic >= 2 and self.peak * 5 > self.weakest * 6
+        kind = "quality" if speech else "noise"
+        return kind, dict(active_ms=active * FRAME_MS, periodic_ms=self.periodic * FRAME_MS,
+                          floor_rms=self.background, peak_rms=self.peak, threshold=self.threshold)
+
+
 class Segmenter:
     """Feed one 20 ms signed little-endian mono frame at a time.
 
@@ -30,9 +125,11 @@ class Segmenter:
     split into an apparently valid command and an unrelated tail.
     """
 
-    def __init__(self, mode, *, threshold=400, silence_ms=260, max_ms=8000, hands_free=False):
+    def __init__(self, mode, *, threshold=400, silence_ms=260, max_ms=8000,
+                 hands_free=False, free=False):
         if (mode not in ("ptt", "open", "wake") or type(hands_free) is not bool
-                or hands_free and mode == "ptt"):
+                or hands_free and mode == "ptt" or type(free) is not bool
+                or free and (mode != "open" or not hands_free)):
             raise ValueError("capture mode")
         if (type(threshold) is not int or not 1 <= threshold <= 32767
                 or type(silence_ms) is not int or not 60 <= silence_ms <= 2000
@@ -48,20 +145,29 @@ class Segmenter:
         self.frame_rms = 0
         self._gap = (silence_ms + FRAME_MS - 1) // FRAME_MS
         self._limit = max_ms // FRAME_MS
-        self._pre = deque(maxlen=8)
+        self._free = _FreeGate(threshold) if free else None
+        # A faint first word (in particular a negation) can fail the onset
+        # test. Retain it across a pause shorter than the endpoint interval.
+        self._pre = deque(maxlen=min(self._limit, self._gap + 8) if free else 8)
         self._audio = bytearray()
         self._blocked = False
+        self._silence = 0
         self._loud = self._quiet = 0
 
     def _clear(self):
         self._audio.clear()
         self._pre.clear()
+        self._silence = 0
         self._loud = self._quiet = 0
+        if self._free:
+            self._free.clear()
 
     def reset(self):
         """Discard even a valid prefix. Wait for release or silence to rearm."""
         events = [("abort", b"")] if self._audio else []
         self._clear()
+        if self._free:
+            self._free = _FreeGate(self.threshold)
         self._blocked = True
         return events
 
@@ -71,7 +177,10 @@ class Segmenter:
             if self._loud < self._minimum:
                 events.append(("abort", b""))
             else:
-                events.append(("end", bytes(self._audio)))
+                if self._free:
+                    events.append(self._free.result(self._loud))
+                if not events or events[-1][0] != "noise":
+                    events.append(("end", bytes(self._audio)))
         self._clear()
         return events
 
@@ -87,7 +196,8 @@ class Segmenter:
         # Integer RMS has exactly the same cutoff as comparing squared energy
         # with an integer threshold. Reuse this measurement for the PTT meter.
         self.frame_rms = _rms(pcm)
-        loud = self.frame_rms >= self.threshold
+        loud = (self._free.feed(pcm, self.frame_rms) if self._free
+                else self.frame_rms >= self.threshold)
         self._quiet = 0 if loud else self._quiet + 1
         if self._blocked:
             if not self.ptt and self._quiet >= self._gap:
@@ -98,6 +208,13 @@ class Segmenter:
         if not self._audio:
             # Keep earlier consonants, but never pre-roll before a PTT press.
             self._pre.append(pcm)
+            if self._free:
+                if not loud:
+                    self._free.clear()
+                self._silence = self._silence + 1 if self.frame_rms < max(1, self.threshold // 4) else 0
+                if self._silence >= self._gap:
+                    while len(self._pre) > 3:
+                        self._pre.popleft()
             self._loud = self._loud + 1 if loud else 0
             if self._loud < self._onset:
                 return []
@@ -397,11 +514,11 @@ class Capture:
     """
     def __init__(self, mode, callback, *, device=None, key="F3", threshold=400,
                  silence_ms=260, max_ms=8000, frame_filter=None, fresh_start=False,
-                 diagnostics=False, hands_free=False):
+                 diagnostics=False, hands_free=False, free=False):
         if type(diagnostics) is not bool:
             raise ValueError("diagnostics")
         settings = dict(threshold=threshold, silence_ms=silence_ms, max_ms=max_ms)
-        self._segmenter = Segmenter(mode, **settings, hands_free=hands_free)
+        self._segmenter = Segmenter(mode, **settings, hands_free=hands_free, free=free)
         self._manual = Segmenter("ptt", **settings) if hands_free else None
         self._diagnostics = diagnostics and (self._segmenter.ptt or hands_free)
         if fresh_start:

@@ -97,6 +97,7 @@ python -B -m echo_voice --mode C --conversation C --slots 1 --provider console -
 | `/mode A`、`/mode B protect`、`/mode C` | 只执行指令、按保护目标支援、自主支援。单独 `/mode B` 不设置保护目标。纯本地短令提供方只支持 A |
 | `/conversation A`、`/conversation B`、`/conversation C` | 保留必要反馈、允许闲聊和偶尔提醒、持续角色陪玩。是否主动开口仍由角色和现场决定 |
 | `/listen free`、`/listen ptt`、`/listen wake`、`/listen open`、`/listen text` | 自由对话、按键、唤醒、开放、转文字。未授权的收音方式不能在运行中打开。DSH 从自由对话可切到唤醒、F3 或文字，重新选回自由对话须有启动时的授权 |
+| `/audio-stats on`、`/audio-stats off` | 仅自由对话。显示分段音量、门限、播报重叠和回声匹配帧数。随游戏启动时也写入本地行动日志。默认关闭，切换收音方式自动关闭，不保存录音或转写 |
 | `/role scout`、`/role guard` | 切换小岚或岩舟，清除旧话轮、称呼和待播台词。用当前角色名字唤醒，开放模式仍需称呼、号位或全队点名 |
 | `/hold`、`/resume` | 暂停和恢复新指挥。已发出的动作可能继续执行。用 `/mute` 单独静音麦克风，`/pause` 结束控制会话 |
 | `/status`、`/reconnect` | 查看绑定、识别、播音和角色通道。只有角色程序断线而游戏仍连接时，仍可下本地短令。手动重连会清空本轮上下文 |
@@ -138,7 +139,7 @@ python -B -m echo_voice --mode A --slots 1 --provider local --listen ptt --tts s
 
 如果游戏立即给出结果，会直接播报结果。模型只给对白时不会移动或攻击。失去目标、指令过期或结果未知时，不会按成功处理。
 
-用外放时，先安静听完一条回执，再在下一条播放时说话，检查是否只在自己开口时打断。若播音自行停下，试用 `/volume 45` 降低队友音量、让麦克风远离扬声器，或改用耳机和按键说话。短促杂音打断播音后，仍可追问「执行了吗」确认结果。
+用外放时，先安静听完一条回执，再在下一条播放时说话。自由对话会等整段声音通过本地筛选后再打断回复。环境杂声、回声或未识别的片段被丢弃后，仍在时限内的上一轮会继续核验。若播音自行停下，试用 `/volume 45` 降低队友音量、让麦克风远离扬声器，或改用耳机和按键说话。
 
 | 需要 | 设置 |
 |---|---|
@@ -172,7 +173,8 @@ python -B -m echo_voice --mode A --slots 1 --provider local --listen open
 
 - `/status` 查设备和队伍，`/device 0` 切换至编号 0，`/device default` 选默认输入。设备掉线后，检查设备并输入 `/resume`。切换时丢弃未完成的输入。识别器加载失败时保留文字入口。
 - 需要自定义时复制 [input.json](input.json) 到个人目录，启动时追加 `--voice-config "D:\MyEcho\input.json"`。可以改 `name`、`device`、`key`、`mute_key`。按键也支持 `mouse4`、`xinput:lb` 等。两个键必须不同，避开模组 F6 到 F12。仅提供配置文件不能开麦，必须显式指定 `--listen`。
-- `threshold` 控制能量门限，`silence_ms` 控制自动静音断句（SenseVoice 自由对话和唤醒默认 560 毫秒），`followup_ms` 是唤醒窗口。单段最长约 8 秒。默认拒绝低于 0.75 或无置信度的结果。使用上面的 SenseVoice 测试包时无需手填模型路径。自备模型需另装 sherpa-onnx、numpy，`model` 填本机模型目录的绝对路径。配置文件中 `allow_unscored` 适用于所有拾音模式，建议保持关闭。
+- `threshold` 是基础能量门限，自由对话还根据底噪和声音的周期性调整判断。`silence_ms` 控制自动断句，SenseVoice 自由对话默认 800 毫秒，唤醒和开放拾音默认 560 毫秒。`followup_ms` 是唤醒窗口。单段最长约 8 秒，超长会整段丢弃。
+- 有置信度的结果默认要求至少 0.75。随包 SenseVoice 只返回文字，显式选择该引擎时允许无分数转写。使用完整包无需手填模型路径。自备模型需另装 sherpa-onnx、numpy，`model` 填本机模型目录的绝对路径。配置文件中 `allow_unscored` 适用于所有拾音模式，建议保持关闭。
 - 若要从文件验证，启动命令中同时加 `--listen ptt --replay-wav "D:\MyEcho\sample.wav"`，用 `/replay` 触发。支持 16 kHz、单声道、16 位 PCM WAV。此时不打开设备，**会给授权队友下真实指令**。
 
 ## 本地短令

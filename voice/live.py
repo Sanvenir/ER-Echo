@@ -69,6 +69,11 @@ def audio_notice(data):
     if state == "low_confidence" and data.get("context"):
         # The host owns the single clarification. Unaddressed speech stays quiet.
         return None
+    if state == "quality":
+        return (f'收音 #{data["turn"]} · 过门限 {data.get("active_ms", 0)} ms'
+                f' · 底噪 {data.get("floor_rms", 0)} · 门限 {data.get("threshold", 0)}'
+                f' · 峰值 {data.get("peak_rms", 0)} · 播报重叠 {data.get("tts_ms", 0)} ms'
+                f' · 回声匹配 {data.get("echo_frames", 0)} 帧')
     if state == "configured":
         if data.get("test"):
             return (f'仅测试 · {data["engine"]} · 按住 {data["key"]} 说话，松开后看识别结果。'
@@ -91,6 +96,8 @@ def audio_notice(data):
         "key_unavailable": "无法读取静音键，已静音。",
         "replay_ready": "仅播放测试输入。输入 /replay 序号发送 WAV，未开启麦克风。",
         "speech": "正在听…",
+        "stats_on": "自由对话收音统计已开启。本次只记录分段数值，不记录声音或原话。输入 /audio-stats off 关闭。",
+        "stats_off": "自由对话收音统计已关闭。",
         "awake": "在听，请继续。",
         "low_confidence": "没听清，请再说一次。",
         "unscored": "当前引擎没有置信度，未执行。请检查语音设置。",
@@ -106,6 +113,7 @@ def audio_notice(data):
 
 
 _CONTINUOUS = ("wake", "open", "free")
+_CAPTURE_EVENTS = ("start", "end", "abort", "noise", "quality", "ptt", "ptt_down", "ptt_start")
 _FILLER = re.compile(r"[啊呀呃额嗯唔哦噢哎诶哈哼哇哟嘿欸\W_]+")
 _MARK = " ，。！、,.!：:"
 _AFTER_NAME = re.compile(
@@ -221,6 +229,7 @@ class _Followup:
     start_ms: int
     end_ms: int | None = None
     pcm: bytes = b""
+    quality: dict | None = None
 
 
 class Speech:
@@ -230,6 +239,7 @@ class Speech:
         self.waves = waves
         self.explicit_sensevoice = getattr(console.args, "asr", None) == "sensevoice"
         self.diagnostics = getattr(console.args, "ptt_diagnostics", False)
+        self.audio_stats = False
         self.testing = getattr(console.args, "ptt_test", False)
         self.player = getattr(console, "player", None)
         self.gate = Gate(mode, cfg, explicit_sensevoice=self.explicit_sensevoice)
@@ -283,6 +293,10 @@ class Speech:
         # Leave room for a pause after a name or clause in hands-free speech.
         if self.cfg.silence_ms is not None:
             return self.cfg.silence_ms
+        if self.mode == "free" and self.cfg.engine == "sensevoice":
+            # Keep a natural mid-clause pause in one waveform. Never splice
+            # two final transcripts or rebind the original target at the tail.
+            return 800
         return 560 if self.mode in _CONTINUOUS and self.cfg.engine == "sensevoice" else 260
 
     def describe(self):
@@ -321,7 +335,7 @@ class Speech:
             return
         callback = partial(self._post, source=self._source)
         self.mic = Capture(self.capture_mode, callback, device=self.cfg.device, key=self.cfg.key,
-                           hands_free=self.mode in _CONTINUOUS,
+                           hands_free=self.mode in _CONTINUOUS, free=self.mode == "free",
                            diagnostics=self.diagnostics,
                            fresh_start=bool(self._source),
                            threshold=self.cfg.threshold, silence_ms=self.silence_ms,
@@ -347,6 +361,7 @@ class Speech:
         if name is not None:
             self._profile += 1
         self.reset()
+        self.audio_stats = False
         self.cfg, self.mode = cfg, mode
         self.gate = Gate(mode, cfg, explicit_sensevoice=self.explicit_sensevoice)
         self._retried = False
@@ -430,10 +445,19 @@ class Speech:
 
     def _deliver(self, revision, generation, kind, data, at_ms, source=None):
         if (source is not None and source != self._source
-                or kind in ("start", "end", "abort", "ptt", "ptt_down", "ptt_start")
-                and revision != self.revision):
+                or kind in _CAPTURE_EVENTS and revision != self.revision):
             return
         self.capture(generation, kind, data, at_ms)
+
+    def _quality(self, data, end_ms):
+        if not self.audio_stats or not self.turn or self.turn[4].mode != "free":
+            return
+        values = {k: data[k] for k in ("active_ms", "periodic_ms", "floor_rms", "peak_rms", "threshold")
+                  if wire.integer(data.get(k), 0, 65535)}
+        start_ms = self.turn[2]
+        if self.replies:
+            values.update(self.replies.echo_stats(start_ms, end_ms))
+        self.report("quality", turn=self.turn[0], speech_ms=max(0, end_ms - start_ms), **values)
 
     def capture(self, generation, kind, data, at_ms):
         if (self.closed or self.mode == "text" or self.status == "switching"
@@ -444,7 +468,7 @@ class Speech:
                     and generation == self.generation and not self.console.quit.is_set()):
                 self.console.report("ptt", data)
             return
-        if kind not in ("start", "end", "abort", "ptt_down", "ptt_start"):
+        if kind not in _CAPTURE_EVENTS:
             if generation != self.generation or kind in ("muted", "offline", "closed"):
                 self.reset(invalidate_queue=False)  # device generation already separates these events
             self.generation, self.status = generation, kind
@@ -478,14 +502,27 @@ class Speech:
                 else:
                     self.report("busy")
             elif queued and queued.end_ms is None:
-                if kind == "abort" or at_ms < queued.start_ms:
+                if kind in ("abort", "noise") or at_ms < queued.start_ms:
                     self._followup = None
+                    if kind == "noise":
+                        self.report("noise")
+                elif kind == "quality":
+                    if self.audio_stats:
+                        queued.quality = data
                 else:
                     queued.end_ms, queued.pcm = at_ms, data
             return
-        if kind == "abort":
+        if kind in ("noise", "quality"):
+            if self.turn and self.turn[4].mode == "free":
+                self._quality(data, at_ms)
+                if kind == "noise":
+                    turn = self.turn[0]
+                    self.abort()
+                    self.report("noise", turn=turn)
+        elif kind == "abort":
+            turn = self.turn
             self.abort()
-            self.report("aborted")
+            self.report("aborted", **({"turn": turn[0]} if turn else {}))
         elif kind in ("start", "ptt_start"):
             self.abort(at_ms)
             if not 0 <= wire.now_ms() - at_ms <= 250:
@@ -501,9 +538,9 @@ class Speech:
 
     def _begin(self, generation, at_ms, *, manual=False):
         c = self.console
-        if self.replies:
-            # Stop audible output at onset, before decoding or wake checks.
-            # The role still needs a valid final to issue any game command.
+        if self.replies and (manual or self.mode != "free"):
+            # An automatic free-mode onset is only a candidate. Playback and
+            # the old model turn survive until the host accepts its final.
             c.barge_in(at_ms)
         c.input_turn += 1
         gate = Gate("ptt", self.cfg, explicit_sensevoice=self.explicit_sensevoice) if manual else self.gate
@@ -608,6 +645,8 @@ class Speech:
                     self.report("stale")
                     return
                 self._begin(token[3], queued.start_ms)
+                if queued.quality is not None:
+                    self._quality(queued.quality, queued.end_ms or wire.now_ms())
                 if self.turn is None or queued.end_ms is None:
                     return
                 token, pcm, end_ms = self.turn, queued.pcm, queued.end_ms
@@ -684,7 +723,9 @@ class Speech:
                     context["uncertain_name"] = True
                     reason = "accepted"
                 context["speech_names"] = names
-        if text is None:
+        if text is None or (gate.mode == "free" and uncertain):
+            # Alternate hypotheses for a low-scoring fragment cannot interrupt
+            # the previous turn or request clarification in an open room.
             self.abort(stamp)
         else:
             message = wire.event("final", c.sid, *token[:2], text=text, at_ms=stamp)
@@ -713,6 +754,9 @@ class Speech:
             self.mute(line == "/mute")
         elif self.mode == "text" or self.status == "switching" or self.closed:
             return False
+        elif self.mode == "free" and line in ("/audio-stats on", "/audio-stats off"):
+            self.audio_stats = line.endswith(" on")
+            self.report("stats_on" if self.audio_stats else "stats_off")
         elif self.mic and line == "/resume":
             self.reset()
             self.mic.resume()
@@ -734,7 +778,8 @@ class Speech:
         try:
             pcm = await asyncio.to_thread(read_wave, path)
             detector = Segmenter(self.capture_mode, threshold=self.cfg.threshold,
-                                 silence_ms=self.silence_ms, hands_free=self.mode in _CONTINUOUS)
+                                 silence_ms=self.silence_ms, hands_free=self.mode in _CONTINUOUS,
+                                 free=self.mode == "free")
             meter = _PttMeter(detector) if self.diagnostics and self.mode == "ptt" else None
             block = bytes(FRAME_BYTES)
             pad = (self.silence_ms // FRAME_MS + 4) * FRAME_BYTES

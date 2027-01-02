@@ -12,6 +12,9 @@ PREFERENCES = {"recall": "归队", "protect": "保护玩家", "heal": "治疗玩
                "lock": "集火玩家当前锁定的目标"}
 OUTCOMES = {"arrived": "已到达", "animation_finished": "动作已结束",
             "cancelled": "任务已取消", "target_down": "目标已倒下，击倒者未知",
+            "resumed": "已恢复自主战斗", "rule_enabled": "已开启自动救援",
+            "rule_disabled": "已关闭自动救援",
+            "formation_set": "已设定阵位", "formation_cleared": "已解除阵型",
             "effect_observed": "观察到施法效果", "effect_unknown": "施法已结束，效果未知",
             "failed": "未执行成功", "preempted": "任务已中断", "expired": "指令已过期",
             "unknown": "最终效果未知"}

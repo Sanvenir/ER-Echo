@@ -329,14 +329,14 @@ class Tactics(unittest.IsolatedAsyncioTestCase):
 
     def test_strict_ranges_and_order_file(self):
         p = order("focus:weights:0:20:40:100")["policy"]
-        self.assertTrue(valid_policy(dict(p, hold_ms=5000, chase_m=35)))
+        self.assertTrue(valid_policy(dict(p, hold_ms=5000, chase_m=50)))
         for extra in (dict(enemy_id="E1"), dict(assist=0, finish=0, spread=0), dict(assist=True),
-                      dict(assist=101), dict(chase_m=36), dict(hold_ms=-1), dict(hold_ms=5001),
+                      dict(assist=101), dict(chase_m=51), dict(hold_ms=-1), dict(hold_ms=5001),
                       dict(spread=0.0), dict(debug=True)):
             self.assertFalse(valid_policy(p | extra))
-        plan = order("position:hold:-8:6")["plan"]
+        plan = order("position:hold:-24:18")["plan"]
         self.assertTrue(valid_plan(plan))
-        for change in (dict(right_m=7), dict(near_m=5), dict(far_m=1), dict(right_m=False),
+        for change in (dict(right_m=19), dict(near_m=5), dict(far_m=1), dict(right_m=False),
                        dict(chase_m=4), dict(forward_m=2.0), dict(mode="hide"), dict(extra=0)):
             self.assertFalse(valid_plan(plan | change))
         with TemporaryDirectory() as tmp:

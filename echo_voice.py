@@ -249,7 +249,7 @@ class Decisions:
                 self.emit("dialogue", dict(info, state=stats["dialogue"], elapsed_ms=wire.now_ms()-start))
             counts = {key: stats[key] for key in ("ready_ms", "first_text_ms", "intent_ms",
                       "inputTokens", "outputTokens", "totalTokens", "cachedReadTokens",
-                      "context_used", "tool_calls", "denied", "speech_filtered")
+                      "session_no", "context_used", "context_size", "tool_calls", "denied", "speech_filtered")
                       if wire.integer(stats.get(key))}
             if stats.get("model_reset") in ("binding", "offline", "retired"):
                 counts["model_reset"] = stats["model_reset"]
@@ -273,6 +273,8 @@ class Console:
         self._online_once = False
         self._prewarm = None
         self._model_binding = self._saved_context = self.recovery = None
+        self._continuity = args.provider == "dsh" and args.game_bound
+        self._dialogue_anchor = None
         self.journal = None
         if args.game_bound:
             from tools.voice_session import RecoveryLog
@@ -339,6 +341,17 @@ class Console:
               and data.get("reason") not in ("pending", "unverified_task", "transfer_failed")):
             from agent.voice_host import clarify_text
             self.err.send(clarify_text(data))
+        elif kind == "formation":
+            state = {"moving": "正在调整", "holding": "已到位", "blocked": "路线受阻",
+                     "paused": "暂时离位", "off": "已解除"}.get(data["state"], "等待确认")
+            if data["state"] == "off":
+                self.err.send("阵型已解除。")
+            else:
+                f, r = data["forward_m"], data["right_m"]
+                axes = ("前" if f > 0 else "后") + str(abs(f)) + "米" if f else ""
+                if r:
+                    axes += ("右" if r > 0 else "左") + str(abs(r)) + "米"
+                self.err.send(f"阵位 · {axes or '玩家身边'} · {state}")
         elif kind == "receipt":
             for item in data["outcomes"]:
                 self.err.send(f'[{item["target"]["slot"]}] {item["state"]} · {item["code"]}')
@@ -397,8 +410,11 @@ class Console:
             # Retries retain their originating turn even after a later utterance.
             origin = getattr(self.host, "_speaking", None) if kind in ("submit", "player_wait") else None
             self.journal(kind, data, input_turn=getattr(origin, "turn", None))
+        if kind == "scout":
+            return  # Local movement diagnostics, never dialogue or a notification.
         if self.recovery and kind == "thinking":
             self._model_binding = self._binding()
+            self._mark_dialogue()
         if kind == "voice_route":
             peer = self.options.peer
             if peer:
@@ -411,6 +427,9 @@ class Console:
         elif kind == "voice_reset":
             if self.recovery:
                 reason = data["reason"]
+                rebind = reason in ("control or binding changed", "actor lifecycle")
+                if not rebind:
+                    self._dialogue_anchor = None
                 if reason == "waiting for game frame":
                     self._remember_context()
                     self.recovery.frame_wait(getattr(self.host.call, "last_fault", None))
@@ -421,7 +440,7 @@ class Console:
                         self._remember_context()
                 else:
                     self._saved_context = None
-                    if reason in ("control or binding changed", "actor lifecycle"):
+                    if rebind and not self._continue_dialogue():
                         self._prewarm_binding(data["epoch"])
             self.report(kind, data)
             if self.args.game_bound and not self.args.json:
@@ -449,7 +468,7 @@ class Console:
             self.out.send(data)
             self.playing = wire.identity(message)
             self.receipts(self.audio.receive(message))
-        elif kind in ("voice_binding", "voice_decision", "thinking", "provider_error", "local_only", "receipt", "preview", "dialogue", "speech_context",
+        elif kind in ("voice_binding", "voice_decision", "thinking", "provider_error", "local_only", "receipt", "preview", "dialogue", "speech_context", "context", "speech_drop", "formation",
                       "submit", "unbound", "error", "discard", "provider_time", "timing", "clarify"):
             self.report(kind, data)
 
@@ -480,8 +499,18 @@ class Console:
             elif not self.speech.control(line.strip()):
                 self.report("rejected", "test_only")
             return
+        if self.args.game_bound and self.args.provider == "dsh" and line.strip() in (
+                "/continuity on", "/continuity off"):
+            self._continuity = line.strip().endswith(" on")
+            self._dialogue_anchor = None
+            self.report("status", dict(continuity=self._continuity))
+            return
         if line.strip() == "/status":
+            stats = getattr(self.host.decide.adapter, "last_stats", {})
+            window = {k: stats[k] for k in ("session_no", "context_used", "context_size")
+                      if wire.integer(stats.get(k))}
             self.report("status", dict(self.host._summary(), **self.options.describe(), context=self.args.context,
+                                       continuity=self._continuity, formation=self.host.formation(), **window,
                                        output=self.replies.describe() if self.replies else "off",
                                        audio=self.speech.describe() if self.speech else "off"))
             return
@@ -558,7 +587,57 @@ class Console:
         return (ctx["session_id"], ctx["world_id"], ctx["controller_id"], ctx["control_seq"],
                 field["perception"], tuple((g["slot"], g["actor_id"]) for g in field["grants"]),
                 tuple((t["slot"], t["actor_id"]) for t in h.targets), h.role, self.options.key,
-                h.conversation, h.allow_speech_provider)
+                h.conversation, h.allow_speech_provider, field.get("dialogue_generation"))
+
+    def _dialogue_key(self):
+        """Opaque in-process proof, never copied to prompts or diagnostics."""
+        h = self.host
+        f = h.field
+        if (not self._continuity or not f or h.paused or h.role.slots == "all"
+                or len(h.role.slots) != 1 or not wire.integer(f.get("dialogue_generation"), 1)
+                or not alive(f["player"]) or f["control"] not in ("ready", "player")):
+            return None
+        if h.ready:
+            if (len(h.targets) != 1 or h.targets != f["grants"]
+                    or h.targets[0]["slot"] != h.role.slots[0]):
+                return None
+        elif f["grants"]:
+            return None
+        ctx = f["context"]
+        return (ctx["session_id"], ctx["world_id"], ctx["controller_id"], f["perception"],
+                f["dialogue_generation"], h.role, self.options.key, h.conversation, h.allow_speech_provider)
+
+    def _mark_dialogue(self):
+        self._dialogue_anchor = None
+        key = self._dialogue_key()
+        if key and self.host.ready:
+            ctx = self.host.field["context"]
+            self._dialogue_anchor = (key, (self.sid, self.host.epoch), ctx["snapshot_seq"], ctx["sample_ms"])
+
+    def _continue_dialogue(self):
+        # VoiceHost has already retired all game work, speech and pacts. Only
+        # an idle DSH conversation may outlive the old entity, never its grant.
+        anchor, self._dialogue_anchor = self._dialogue_anchor, None
+        if not anchor:
+            return False
+        key, previous, seq, stamp = anchor
+        h = self.host
+        ctx = h.field["context"]
+        adapter = h.decide.adapter
+        state = "reset"
+        if (key == self._dialogue_key() and ctx["snapshot_seq"] > seq and ctx["sample_ms"] >= stamp
+                and h._fresh(ctx, h.observed) and getattr(adapter, "idle_scope", None)
+                and adapter.idle_scope(previous)):
+            if not h.ready:
+                # Do not prompt, move the ACP scope or refresh the grant while absent.
+                self._dialogue_anchor = anchor
+                state = "waiting"
+            elif adapter.resume_scope(previous, (self.sid, h.epoch)):
+                self._model_binding = self._binding()
+                self._mark_dialogue()
+                state = "preserved"
+        self.emit("context", dict(state=state, epoch=h.epoch))
+        return state != "reset"
 
     def _remember_context(self):
         self._saved_context = None
@@ -583,6 +662,7 @@ class Console:
             if (binding == self._binding() and ctx["snapshot_seq"] > seq
                     and ctx["sample_ms"] >= stamp
                     and adapter.resume_scope(previous, (self.sid, self.host.epoch))):
+                self._mark_dialogue()
                 return "preserved"
         return "reset"
 
@@ -626,6 +706,7 @@ class Console:
                               pacts=self.options.notebook(),
                               context_enabled=self.args.context == "on")
         self.host.game_bound = self.args.game_bound
+        self.host.companion_name = self.options.roles[self.options.key].get("name", self.options.name)
         if previous:
             self.host.paused = previous.paused
             # Never match an old ASR result, role reply or acknowledgement.

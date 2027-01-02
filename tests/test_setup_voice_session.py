@@ -65,6 +65,99 @@ Bridge.call = delayed
 
 
 class Recovery(VoiceFixture):
+    async def test_companion_continuity_requires_an_unbroken_game_generation(self):
+        import voice_contract as wire
+        from harness import create_provider
+        from test_voice_harness import decide
+        from test_voice_harness_acp import PEER
+
+        # The surrogate encodes the ACP session and turn in its answer. It also
+        # checks for the one-shot boundary reminder, without receiving a game ID.
+        peer = PEER.replace('case=data["text"]', '''case=data["text"]
+        assert "dialogue_generation" not in text
+        assert ("现场已更新" in text) == (case == "rebound")
+        emit(method="session/update",params=dict(sessionId=sid,
+             update=dict(sessionUpdate="usage_update",used=(turn+1)*100,size=2000)))''')
+        p = create_provider("dsh", argv=[sys.executable, "-B", "-c", peer, "dsh"], model="synthetic")
+        self.addAsyncCleanup(p.aclose)
+        practice = Practice()
+        generation, actor, lease = 77, "A1", 1
+
+        async def call(tool, **args):
+            reply = await practice(tool, **args)
+            if tool == "get_battlefield":
+                field = reply["data"]
+                field["context"]["control_seq"] = lease
+                if generation:
+                    field["dialogue_generation"] = generation
+                if actor:
+                    field["grants"][0]["actor_id"] = actor
+                else:
+                    field.update(party=[], grants=[])
+            return reply
+
+        argv = ["echo_voice", "--game-bound", "--json", *voice_args(None, False, "dsh", True, "free")]
+        with patch.object(sys, "argv", argv), patch.object(echo_voice, "Output"):
+            c = echo_voice.Console(echo_voice.arguments(), "role", FakeAudio("role"))
+            c.options.notebook = lambda: None
+            c._new_host(c.options.role("A", None), call, p)
+            self.addAsyncCleanup(c.host.close)
+            await c.host.start()
+            async def ask(n, text="hello"):
+                return (await c.host.decide(decide(n, text, sid="role", epoch=c.epoch)))["intent"]["say"]
+            self.assertEqual(await ask(1), "1.1")
+            self.assertEqual(p.last_stats["context_size"], 2000)
+            self.assertEqual(p.last_stats["context_used"], 100)
+            self.assertEqual(p.last_stats["session_no"], 1)
+            actor = None
+            c.input("你还记得吗")
+            await c.host.step()
+            self.assertFalse(c.host.ready)
+            self.assertIsNone(c.host._input)
+            self.assertIsNone(c._prewarm)
+            self.assertFalse(c.host.feed(wire.event("start", "role", 4, c.epoch, source="text")))
+            actor = "A3"
+            await c.host.step()
+            self.assertEqual(await ask(2, "rebound"), "1.2")
+            self.assertEqual(await ask(3), "1.3")
+            lease += 1
+            await c.host.step()
+            self.assertEqual(await ask(4, "rebound"), "1.4")
+            self.assertEqual(p.last_stats["session_no"], 1)
+            # Same slot, name, actor and lease, different profile. Old state
+            # cannot come back even if the game returns to the earlier value.
+            generation += 1
+            await c.host.step()
+            self.assertEqual(await ask(5), "1.1")
+            self.assertEqual(p.last_stats["session_no"], 2)
+            generation = None
+            await c.host.step()
+            generation = 78
+            await c.host.step()
+            self.assertEqual(await ask(6), "1.1")
+            self.assertEqual(p.last_stats["session_no"], 3)
+            c.input("/continuity off")
+            actor = "A5"
+            await c.host.step()
+            self.assertEqual(await ask(7), "1.1")
+            self.assertEqual(p.last_stats["session_no"], 4)
+            c.input("/continuity on")
+            self.assertEqual(await ask(8), "1.2")
+            # An in-flight turn cannot migrate to a new grant, even if the
+            # native generation alone would allow an idle conversation.
+            task = asyncio.create_task(ask(9, "wait"))
+            async with asyncio.timeout(2):
+                while "first_text_ms" not in p.last_stats or not p.active:
+                    await asyncio.sleep(.01)
+            actor = "A6"
+            await c.host.step()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            if c._prewarm:
+                await c._prewarm
+            self.assertEqual(await ask(10), "1.1")
+            self.assertGreater(p.last_stats["session_no"], 4)
+
     @unittest.skipUnless(os.name == "nt", "Windows ACP process creation")
     async def test_respawn_cold_start_does_not_stall_observations_or_cancel_first_reply(self):
         from harness import create_provider, _launch

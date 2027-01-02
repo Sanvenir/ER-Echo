@@ -3,6 +3,7 @@ import re
 
 from .role import choices, focus, player_threat, position, valid_plan, visible
 from .voice_context import _UNSAFE, _normalize
+from .voice_formation import parse, restrict
 from .voice_host import ADDRESS, NUMBERS
 
 
@@ -46,12 +47,14 @@ def eligible(utterance, targets):
 _LOCK_REF = re.compile(r"(?:瞄准|瞄着|瞄的|锁定|锁住|锁着|锁的|锁了|锁上)")
 
 
-def candidates(role, field, pending, events, lock_lost, *, text=""):
+def candidates(role, field, pending, events, lock_lost, *, text="", name=None):
     """Build a fresh single-companion menu within the player's chosen scope."""
     options = choices(role, field, pending, explicit=True, events=events, player_priority=True)
     if role.tactical:
-        if len(role.bind(field)) != 1:
+        targets = role.bind(field)
+        if len(targets) != 1:
             return
+        options = restrict(parse(text, field, targets, name=name), options)
         # A reference constrains an invitation, never grants one. If a distant
         # lock has no valid attack, don't offer a neighbouring target instead.
         pinned = bool(_LOCK_REF.search(text))
@@ -109,8 +112,9 @@ def select(intent, offered, live, *, bound_slot=None):
         if selected == template:
             return template
         if template["action"] == selected.get("action") == "position":
-            if template["plan"]["mode"] in ("cease", "resume", "retreat"):
-                # Cease is an in-place order, never a relative destination.
+            if template["plan"]["mode"] in ("cease", "resume", "retreat", "formation", "disband"):
+                # Standing placements already include the player's exact
+                # offset. A model cannot change it or apply a nudge twice.
                 continue
             plan = selected["plan"]
             if not valid_plan(plan):

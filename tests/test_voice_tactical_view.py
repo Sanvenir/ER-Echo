@@ -149,12 +149,34 @@ class TacticalView(unittest.TestCase):
         answer = choose(req, pick=stance, offset=[4, -3], say="我去左前方。")
         self.assertEqual(answer, position("once", 4, -3) | dict(say="我去左前方。"))
         self.assertEqual(req, original)
-        for offset in ([11, 0], [8, 8], [3], [True, 2], [1, 2.5], [1, 2, 3], None):
+        for offset in ([30, 0], [18, -24]):
+            self.assertEqual(choose(req, pick=stance, offset=offset), position("once", *offset))
+        for offset in ([31, 0], [22, 22], [3], [True, 2], [1, 2.5], [1, 2, 3], None):
             with self.assertRaises(ValueError):
                 choose(req, pick=stance, offset=offset)
         for extra in (dict(offset=[2, 1]), dict(slots=[1]), dict(enemy_id="E2"), dict(action="recall")):
             with self.assertRaises(ValueError):
                 choose(req, pick=attack, **extra)
+
+    def test_visible_lock_leash_and_slope_depend_on_live_capabilities(self):
+        field = magic()
+        role = Role((2,), "C", tactical=True)
+        field["party"][1].update(exclusive=True, pos=dict(x=0, y=0, z=0))
+        for extended, distance, horizontal, height, leash in (
+                (False, 35, 35, 0, 35), (False, 36, 36, 0, None),
+                (False, 28, 24, 12, None), (True, 28, 24, 12, 50),
+                (True, 26, 23, 12, None), (True, 32, 29, 13, None),
+                (True, 50, 50, 0, 50), (True, 51, 51, 0, None)):
+            with self.subTest(extended=extended, distance=distance, height=height):
+                if extended:
+                    field["abilities"]["formation"] = True
+                else:
+                    field["abilities"].pop("formation", None)
+                field["contacts"][0].update(distance_m=distance, pos=dict(x=horizontal, y=height, z=0))
+                actions = candidates(role, field, {}, [], False, text="打我锁定的目标")
+                attacks = [a for a in actions if a["action"] == "focus"]
+                expected = [focus("force", "E1", chase_m=leash)] if leash else []
+                self.assertEqual(attacks, expected)
 
 
 @unittest.skipUnless(os.getenv("ECHO_LIVE_ACP") == "dsh", "opt-in DSH with synthetic battlefield")
@@ -163,6 +185,7 @@ class LiveTacticalView(unittest.IsolatedAsyncioTestCase):
 
     def scenario(self, number, mode, text):
         field = magic()
+        field["abilities"]["formation"] = True
         role = Role((2,), "C", tactical=True)
         ally, me = field["party"]
         me.update(pos=dict(x=1, y=0, z=0), distance_m=1, action="idle",
@@ -170,7 +193,7 @@ class LiveTacticalView(unittest.IsolatedAsyncioTestCase):
         player = field["player"]
         player.update(pos=dict(x=0, y=0, z=0), heading_deg=0, hp=1000)
         contacts = field["contacts"]
-        meters = 43 if mode == "blocked" else 22
+        meters = 53 if mode == "blocked" else 43
         contacts[0].update(pos=dict(x=0, y=0, z=meters), height_m=0, bearing_deg=0, distance_m=meters)
         contacts[1].update(pos=dict(x=4, y=0, z=0), height_m=0, bearing_deg=90, distance_m=4)
         events = []
@@ -234,7 +257,7 @@ class LiveTacticalView(unittest.IsolatedAsyncioTestCase):
                 elif mode == "far":
                     self.assertEqual(plan["action"], "focus")
                     self.assertEqual(plan["policy"]["enemy_id"], "E1")
-                    self.assertEqual(plan["policy"]["chase_m"], 35)
+                    self.assertEqual(plan["policy"]["chase_m"], 50)
                 elif mode == "low":
                     self.assertEqual(plan, cast(101, "player"))
                 elif mode in ("threat", "healer"):

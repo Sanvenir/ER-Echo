@@ -22,7 +22,10 @@ DESCRIPTIONS = {
     "focus": ("Choose a visible enemy_id for force/prefer. For weights use null and at least "
               "one positive weight. Use the original observation and only granted targets."),
     "position": ("Move once, hold the initial point, or follow a player-relative offset. "
-                 "Radius at most 10 m. Require near_m < far_m <= chase_m."),
+                 "With formation support, use formation to maintain one slot's offset until disband. "
+                 "Radius at most 30 m. Require near_m < far_m <= chase_m. "
+                 "scout requires scout support, one free slot, no formation, 16/0 or 12/±3, "
+                 "near/far/chase 2/5/15, ttl_ms <= 8000."),
     "cast": ("Use an equipped spell. Heal player/self, buff self, or aim attacks at a visible "
              "enemy_id. A completed cast with effect_unknown is not proof of an effect."),
     "set_rule": ("Arm a local player HP rescue rule using an equipped heal. It occupies the "

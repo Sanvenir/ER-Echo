@@ -98,7 +98,7 @@ class Contract(unittest.TestCase):
             self.req["view"]["can_speak"] = speak
             for invalid in (valid | dict(say=None), valid | dict(slots=[1]), valid | dict(extra=1),
                             valid | dict(action="cancel"), dict(say="好", unknown={}),
-                            position("follow", 11, 0) | dict(say="好"),
+                            position("follow", 31, 0) | dict(say="好"),
                             position("hold") | dict(say="好"), dict(say="好", orders=[], action="recall")):
                 with self.subTest(speak=speak, invalid=invalid), self.assertRaises(ValueError):
                     c.accept(self.req, self.reply | dict(intent=invalid), at_ms=181)
@@ -165,7 +165,7 @@ class Contract(unittest.TestCase):
     def test_scope(self):
         for obj in ({"action":"recall","slots":[1]}, {"action":"recall","raw":0},
                     {"action":"cancel"}, {"action":"cast","spell":{}},
-                    position("follow",11,0), position("hold",1,0),
+                    position("follow",31,0), position("hold",1,0),
                     {"say":"bad\nline"}, {"orders":[None]}, {"orders":[{"action":"cancel"}]},
                     {"action":"position","plan":True}, {"say":"ok","action":"recall","raw":0}):
             with self.assertRaises(ValueError):

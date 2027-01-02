@@ -292,6 +292,9 @@ class EchoGuard:
         self._lock = threading.Lock()
         self._clips = deque(maxlen=3)
         self._evidence = deque(maxlen=600)
+        # Audio references expire before a long end-of-sentence pause. Keep
+        # only playback timing for the local, opt-in segment summary.
+        self._spans = deque(maxlen=16)
 
     def begin(self, pcm, text, at_ms):
         # A leading zero pad permits a reflected path to predate sample zero.
@@ -299,9 +302,13 @@ class EchoGuard:
         clip = _Clip(signal, _fold(text), at_ms - 60, at_ms + math.ceil(len(pcm) * 500 / RATE))
         with self._lock:
             self._clips.append(clip)
+            self._spans.append((at_ms, clip.end))
 
     def end(self, at_ms):
         with self._lock:
+            if self._spans:
+                start, end = self._spans[-1]
+                self._spans[-1] = (start, min(end, at_ms))
             if self._clips:
                 clip = self._clips[-1]
                 clip.end = min(clip.end, at_ms)
@@ -310,6 +317,14 @@ class EchoGuard:
         with self._lock:
             self._clips.clear()
             self._evidence.clear()
+            self._spans.clear()
+
+    def stats(self, start_ms, end_ms):
+        """Timing and acoustic matches only. Overlap is not an echo verdict."""
+        with self._lock:
+            overlap = sum(max(0, min(end_ms, b) - max(start_ms, a)) for a, b in self._spans)
+            matches = sum(f.score > .8 for f in self._evidence if start_ms <= f.at <= end_ms)
+        return dict(tts_ms=overlap, echo_frames=matches)
 
     def filter_frame(self, pcm, at_ms):
         if type(pcm) is not bytes or len(pcm) != FRAME_BYTES:

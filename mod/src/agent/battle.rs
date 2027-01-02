@@ -105,6 +105,22 @@ impl Field {
     pub(super) fn has(&self, id: &str) -> bool {
         self.visible.iter().any(|e| e.id == id)
     }
+    // Yield the formation to an actual fight. A lock or a visible neutral
+    // character alone neither suppresses movement nor starts an attack.
+    pub(super) fn defending(&self, slot: usize, now: u64) -> bool {
+        self.health.get(&slot).and_then(|h| h.damage)
+            .is_some_and(|(at, ..)| now.saturating_sub(at) < 1800)
+            || self.visible.iter().any(|e| e.engaged.contains(&slot) || e.threat == Some(slot))
+    }
+    // Use only this session's visible field. Nearby unengaged enemies
+    // can veto a walk, but can never become targets through this test.
+    pub(super) fn clear_to_scout(&self, slot: usize, actor: Pos, now: u64) -> bool {
+        !self.defending(0, now) && !self.defending(slot, now)
+            && !self.visible.iter().any(|e| {
+                e.locked || e.hit_host || e.threat.is_some() || !e.engaged.is_empty()
+                    || e.range < 10. || dist3(actor, e.at) < 10.
+            })
+    }
     pub(super) fn observed(&self, target: Spawn) -> bool {
         self.visible.iter().any(|e| e.who == target)
     }
@@ -322,7 +338,7 @@ impl Policy {
         let weights = [self.protect, self.assist, self.finish, self.spread];
         weights.iter().all(|v| *v <= 100)
             && self.hold_ms <= 5000
-            && (3..=35).contains(&self.chase_m)
+            && (3..=50).contains(&self.chase_m)
             && match self.mode.as_str() {
                 "force" | "prefer" => self.enemy_id.as_deref().is_some_and(valid_id),
                 "weights" => self.enemy_id.is_none() && weights.iter().any(|v| *v > 0),
@@ -375,7 +391,7 @@ impl Policy {
                 }
                 continue;
             }
-            if (e.at.1 - from.1).abs() > 6. {
+            if !position::plausible_slope(e.at, from, 6.) {
                 failure = "height_gap";
                 continue;
             }
@@ -439,10 +455,7 @@ fn approach_goal(
     if distance <= 2.1 || (tracking && !repath && (!pursuing || distance <= 5.)) {
         return None;
     }
-    // An actor and an enemy on opposite sides of the player can be 72m
-    // apart. Move along the segment within the 51m actor-local packet.
-    let scale = (45. / distance).min(1.);
-    Some((actor.0 + dx * scale, goal.1, actor.2 + dz * scale))
+    Some(position::segment(actor, goal))
 }
 
 fn log_rejection(slot: usize, reason: &str, policy: &Policy, field: &Field, actor: Pos) {
@@ -588,6 +601,9 @@ impl Order {
         let Some(point) = pos(enemy) else {
             return Some(("failed", "target_lost"));
         };
+        if !position::plausible_slope(point, from, 6.) {
+            return Some(("failed", "height_gap"));
+        }
         let Some(gap) = distance(Some(from), Some(point)) else {
             return Some(("failed", "target_lost"));
         };
@@ -595,6 +611,9 @@ impl Order {
             return Some(("failed", "unavailable"));
         };
         let outer = dist3(host, from);
+        if dist3(host, point) > self.policy.chase_m as f32 {
+            return Some(("failed", "target_too_far"));
+        }
         if outer > self.policy.chase_m as f32 + 2. {
             log::info!(
                 "agent pursuit: slot={} reason=pursuer_too_far actor_range={outer:.1}m leash={}m target={:.1}m",
@@ -791,6 +810,44 @@ mod tests {
     }
 
     #[test]
+    fn an_extended_order_needs_a_gentle_slope_and_a_live_in_range_target() {
+        let mut f = Field::default();
+        let mut order = Policy { mode: "force".into(), enemy_id: Some("T1".into()), chase_m: 50, ..policy() };
+        assert!(order.valid());
+        order.chase_m = 51;
+        assert!(!order.valid());
+        order.chase_m = 50;
+        let pick = |f: &Field| order.choose(f, 2, (0., 0., 0.), &[], None).map(|e| e.who.1);
+        f.visible.push(enemy(1));
+        f.visible[0].range = 50.;
+        f.visible[0].at = (0., 12., 48.);
+        assert_eq!(pick(&f), Ok(1));
+        f.visible[0].range = 50.1;
+        assert_eq!(pick(&f), Err("target_too_far"));
+        for point in [(0., 12.1, 40.), (0., -8., 15.), (0., 4., 0.)] {
+            f.visible[0].at = point;
+            f.visible[0].range = dist3(point, (0., 0., 0.));
+            assert_eq!(pick(&f), Err("height_gap"));
+        }
+    }
+
+    #[test]
+    fn only_fighting_or_damage_causes_defensive_yield() {
+        let mut f = Field::default();
+        f.visible.push(enemy(2));
+        f.visible[0].locked = true;
+        assert!(!f.defending(1, 0));
+        f.visible[0].engaged.push(2);
+        assert!(f.defending(2, 0) && !f.defending(1, 0));
+        f.visible[0].threat = Some(1);
+        assert!(f.defending(1, 0));
+        f.visible.clear();
+        f.health.entry(1).or_default().damage = Some((500, 10, None));
+        assert!(f.defending(1, 1500));
+        assert!(!f.defending(1, 2500));
+    }
+
+    #[test]
     fn pursuit_rejections_distinguish_range_height_and_missing_targets() {
         let mut f = Field::default();
         let force = Policy {
@@ -812,7 +869,7 @@ mod tests {
         assert_eq!(pick(&force, &f), Err("target_too_far"));
         assert_eq!(pick(&policy(), &f), Ok(2));
         f.visible[1].range = 15.;
-        f.visible[1].at.2 = 13.;
+        f.visible[1].at.2 = 12.;
         f.visible[1].at.1 = 6.01;
         assert_eq!(pick(&force, &f), Err("height_gap"));
         f.visible[0].range = 36.;
@@ -1010,7 +1067,24 @@ mod tests {
         input["arguments"]["plan"] =
             json!({"mode":"once","forward_m":4,"right_m":3,"near_m":1,"far_m":3,"chase_m":6});
         assert!(parse(&input).is_some());
-        input["arguments"]["plan"]["right_m"] = json!(10);
+        input["arguments"]["plan"]["right_m"] = json!(30);
+        assert!(parse(&input).is_none());
+        input["arguments"]["plan"] =
+            json!({"mode":"scout","forward_m":16,"right_m":0,"near_m":2,"far_m":5,"chase_m":15});
+        input["arguments"]["ttl_ms"] = json!(8001);
+        assert!(parse(&input).is_none());
+        input["arguments"]["ttl_ms"] = json!(8000);
+        assert!(parse(&input).is_some());
+        let mut extra = input.clone();
+        extra["arguments"]["targets"] = json!([{"slot":1,"actor_id":"A1"},{"slot":2,"actor_id":"A2"}]);
+        assert!(parse(&extra).is_none());
+        input["arguments"]["plan"] =
+            json!({"mode":"formation","forward_m":30,"right_m":0,"near_m":1,"far_m":2,"chase_m":50});
+        assert!(parse(&input).is_some());
+        input["arguments"]["targets"] = json!([{"slot":1,"actor_id":"A1"},{"slot":2,"actor_id":"A2"}]);
+        assert!(parse(&input).is_none());
+        input["arguments"]["plan"]["mode"] = json!("disband");
+        input["arguments"]["plan"]["forward_m"] = json!(0);
         assert!(parse(&input).is_none());
     }
 }

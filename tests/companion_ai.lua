@@ -408,6 +408,42 @@ assert(send(left, 15502) and left.numbers.EchoAgent == 0 and left.numbers.EchoOr
 flags[6734] = false
 print("Passed independent formation points, path refusal, combat leash, revocation and takeover checks")
 
+do
+    local walker = companion()
+    walker.SetAIFixedMoveTargetSpecifyAngle = point
+    walker.effects[14723], walker.path = true, true
+    local refresh = 131072 + 25 * 512
+    packet(walker, refresh)
+    assert(not send(walker, 13752) and not walker.sets) -- cannot initiate movement
+    packet(walker, 20 * 512)
+    assert(send(walker, 13752) and walker.sets == 1)
+    for angle = 1, 5 do
+        packet(walker, refresh + angle)
+        assert(not send(walker, 13752)) -- no ClearSubGoal, no replan
+        assert(walker.goal == GOAL_COMMON_ApproachTarget and walker.angle == angle and walker.reach == 5)
+        assert(walker.numbers.EchoPositionSteps == 0)
+    end
+    erEcho96720_Logic(walker)
+    assert(walker.sets == 6 and walker.input == POINT_AI_FIXED_POS)
+    packet(walker, refresh + 30, true)
+    assert(not send(walker, 13752) and walker.sets == 6)
+    packet(walker, 131072 + 5) -- empty step count is not a combat permission
+    assert(not send(walker, 13752) and walker.numbers.EchoAgent == 2)
+    packet(walker, 180 + 10 * 512)
+    assert(send(walker, 13752) and walker.angle == 180 and walker.sets == 7)
+    walker.path = false
+    packet(walker, refresh)
+    assert(send(walker, 13752) and walker.goal == GOAL_COMMON_Wait and walker.sets == 8)
+    walker.effects[14723] = nil
+    assert(send(walker, 13752) and walker.goal == "native" and walker.sets == 8)
+    walker.path, walker.effects[14723] = true, true
+    packet(walker, 20 * 512)
+    assert(send(walker, 13752))
+    walker.interrupt = INTERUPT_Damaged
+    assert(send(walker, 13752) and walker.numbers.EchoAgent == 0)
+    print("Passed uninterrupted formation updates, hard turns, invalid paths, damage and release")
+end
+
 local focused, other = companion(), companion()
 focused.idle, focused.path, focused.visible = false, true, false
 focused.hostDistance, focused.enemyDistance = 25, 17
@@ -442,7 +478,7 @@ healer.effects[14723], healer.slot, healer.spell = true, 0, 6422
 packet(healer, 6422 * 16 + 1, true)
 assert(not send(healer, 13712))
 packet(healer, 0)
-assert(send(healer, 13712) and healer.input == TARGET_HOSTPLAYER and healer.target == 1.8)
+assert(send(healer, 13712) and healer.input == TARGET_HOSTPLAYER and healer.target == 0.9)
 packet(healer, 6422 * 16 + 1)
 assert(send(healer, 13712) and healer.input == NPC_ATK_ArrowKeyLeft and not flags[6810])
 healer.slot = 1

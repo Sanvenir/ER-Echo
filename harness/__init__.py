@@ -32,6 +32,8 @@ class _Provider:
         self.active = None
         self.last_stats = {}
         self._binding_reset = False
+        # Console-local counter. Never expose the provider's session identifier.
+        self._session_no = 0
 
     def _detach(self, *, cancel=None):
         if self.child is None:
@@ -82,9 +84,11 @@ class _Provider:
             if self.kind != "stdio":
                 self.acp = ACP(self.child)
                 await self.acp.open(self.model)
+                self._session_no += 1
         elif self.acp and self.acp.session is None:
             self.last_stats["model_reset"] = "retired"
             await self.acp.new_session(self.model)
+            self._session_no += 1
         if scope:
             if self._binding_reset:
                 self.last_stats.setdefault("model_reset", "binding")
@@ -104,6 +108,8 @@ class _Provider:
                     stats["ready_ms"] = vc.now_ms() - start
                     if request is None:
                         return
+                    if self.acp:
+                        stats["session_no"] = self._session_no
                     if vc.now_ms() - start >= request["budget_ms"]:
                         raise TimeoutError("voice decision expired")
                     if self.acp:
@@ -159,6 +165,8 @@ class _Provider:
         if old[0] != new[0] or new[1] <= old[1] or not self.idle_scope(old):
             return False
         self.scope = new
+        if self.kind == "dsh":
+            self.acp.rebound = True
         return True
 
     async def prepare_reconnect(self, *, rebind=None):

@@ -116,6 +116,21 @@ class _Windows:
             w.HANDLE, w.DWORD, w.DWORD, ct.POINTER(ct.POINTER(_Process)), w.LPDWORD)
         wts.WTSFreeMemory.argtypes = (w.LPVOID,)
         wts.WTSFreeMemory.restype = None
+        u = self.user = ct.WinDLL("user32", use_last_error=True)
+        u.FindWindowW.argtypes = (w.LPCWSTR, w.LPCWSTR)
+        u.FindWindowW.restype = w.HWND
+        u.GetWindowThreadProcessId.argtypes = (w.HWND, w.LPDWORD)
+        u.GetWindowThreadProcessId.restype = w.DWORD
+
+    def window_pid(self):
+        """Some packaged runtimes see an incomplete WTS list. Return a hint only."""
+        window = self.user.FindWindowW("ELDEN RING™", None)
+        pid, session = w.DWORD(), w.DWORD()
+        if (window and self.user.GetWindowThreadProcessId(window, ct.byref(pid))
+                and pid.value and self.kernel.ProcessIdToSessionId(pid.value, ct.byref(session))
+                and session.value == self.session):
+            return pid.value
+        return None
 
     def game_pids(self):
         entries, count = ct.POINTER(_Process)(), w.DWORD()
@@ -167,7 +182,14 @@ async def wait_game_exit(since_ns: int, game_exe: str | None, *,
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
     while True:
-        for pid in api.game_pids():
+        candidates = api.game_pids()
+        # Only use the window hint with a known installation. The same handle,
+        # launch time, executable and full path checks apply to both sources.
+        if not candidates and expected is not None:
+            pid = api.window_pid()
+            if pid:
+                candidates.append(pid)
+        for pid in candidates:
             handle = api.kernel.OpenProcess(_QUERY_LIMITED | _SYNCHRONIZE, False, pid)
             can_wait = bool(handle)
             if not handle:

@@ -41,7 +41,7 @@ for line in sys.stdin.buffer:
             chunk(json.dumps({"say":"review"}))
         else:
             if data["view"].get("tactical"):
-                key = next(k for k,v in data["picks"].items() if v.startswith("持续跟随 ["))
+                key = next(k for k,v in data["picks"].items() if v.startswith("短时跟随 ["))
                 plan = {"pick":key, "offset":[-2,2]}
             else:
                 plan = next(i for i in data["view"]["actions"] if i["action"] == "position")

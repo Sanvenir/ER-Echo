@@ -153,11 +153,12 @@ class Input(unittest.IsolatedAsyncioTestCase):
             self.audio.switch("open")
 
     async def test_free_wav_replay_and_push_to_talk_use_distinct_sources(self):
+        from voice_free_noise_trial import pulse
         args = self.console.args
         args.provider, args.share_transcript, args.listen = "dsh", True, "free"
         self.decoder.result = "这里风景真好"
         with (patch("voice.capture.Capture", side_effect=AssertionError("no microphone")),
-              patch("voice.live.read_wave", return_value=LOUD * 10)):
+              patch("voice.live.read_wave", return_value=pulse(260))):
             for mode in ("free", "wake", "ptt"):
                 self.assertTrue(await self.audio.switch(mode))
                 self.assertTrue(self.audio.control("/replay 1"))

@@ -107,7 +107,7 @@ def project(data):
                 continue
             _, height, bearing = _relative(data["player"], actor)
             row.update(height_m=height, bearing_deg=bearing, order_enemy_id=actor.get("order_enemy_id"))
-            for key in ("navigation", "occupancy", "exclusive", "native_combat", "combat_order", "rescue_rule"):
+            for key in ("navigation", "occupancy", "exclusive", "native_combat", "combat_order", "rescue_rule", "formation"):
                 if key in actor:
                     row[key] = actor[key]
             if row["slot"] in view["slots"]:
@@ -237,7 +237,7 @@ def _view(view):
             game_validate("optionalNumber", a["distance_m"])
             if tactical:
                 keys.update(("height_m", "bearing_deg", "order_enemy_id"))
-                for key in ("navigation", "occupancy", "exclusive", "native_combat", "combat_order", "rescue_rule"):
+                for key in ("navigation", "occupancy", "exclusive", "native_combat", "combat_order", "rescue_rule", "formation"):
                     if key in a:
                         keys.add(key)
                         if key in ("exclusive", "native_combat"):

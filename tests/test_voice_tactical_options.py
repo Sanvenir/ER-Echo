@@ -201,8 +201,8 @@ class TacticalMenu(unittest.TestCase):
         self.assertEqual(sum(a.get("spell", {}).get("aim") == "enemy" for a in options), 8)
         self.assertIn(cast(103, "enemy", "E1"), options)
         self.assertIn(cast(103, "enemy", "E2"), options)
-        self.assertIsNone(select(position("hold", 9, 9), options, options))
-        self.assertEqual(select(position("hold", 6, 8), options, options), position("hold", 6, 8))
+        self.assertIsNone(select(position("hold", 19, 24), options, options))
+        self.assertEqual(select(position("hold", 18, 24), options, options), position("hold", 18, 24))
 
     def test_protect_role_never_gains_unrequested_attack_or_buff(self):
         options = choices(Role((2,), "B", "protect", tactical=True), self.field, {})

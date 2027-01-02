@@ -59,6 +59,7 @@ A 或 B 无目标不行动。C 或 B/protect 自主支援时，玩家低血优�
 TACTICAL = """距离和高差默认相对玩家，to_me_m 相对你。方位按玩家朝向，正右负左。attacking 为 0 表示正威胁玩家，其余数字指队友，未知时别猜。
 exclusive 为真时你负责这个队友的行动。待命时不会自动跟随、治疗或拾取，native_combat 为真时可以自行迎敌。occupancy 说明当前在忙什么，animation 表示动作尚未收尾。
 navigation 表示移动进展，approaching 接近中，engaged 交战中，holding 守位，repathing 尝试绕行，stalled 暂无进展。不能据此断言无路。附近目标可能被障碍物遮挡。
+formation 是相对玩家朝向的约定阵位，不是实际位置。forward_m 正前负后，right_m 正右负左。moving 正靠近，holding 正守位，paused 暂停，blocked 遇阻。不要把约定当成已经到位。
 只根据可见敌情和装备判断。用战况解释困难，如距离太远、位置太高、蓝量不足。看不到原因时就说不确定。不要编造地图、技能名称、命中或权限问题。
 回答装备和能力问题时说“我带了…”并概括实际法术类别、射程和条件，别承诺施法或念编号。heal 可治疗玩家或自己，buff 只能强化自己，sorcery 和 incantation 用于攻击。
 """
@@ -66,23 +67,30 @@ navigation 表示移动进展，approaching 接近中，engaged 交战中，hold
 TACTICAL_EVENT = """本轮由战况触发。你可以自主行动。尊重玩家最新的停手、撤退和站位要求，不沿用先前的攻击指令。
 根据当前血量判断。玩家危急优先治疗，不要治疗满血的人。若敌人正在攻击玩家，应主动迎击、用攻击法术或回护。结合距离、威胁和交战情况选目标。
 追击到时无需汇报。若你仍与敌人交战且有余力，按最新战况选择继续作战或支援，不要因为到时就自动撤退。
-若掉队且没有战斗，按距离、玩家动向与最近要求选择持续跟随、归队或待命。行进途中出现威胁时可改为迎击或施法。没有必要就安静行动。
+不要自行设置、改变或解除阵位。有阵位时由游戏负责归位，别为跟队重复下令。无阵位且掉队时，可选短时跟随、归队或待命。行进途中出现威胁时可改为迎击或施法。没有必要就安静行动。
 若没有威胁、无人需要救治、你也没有掉队，直接返回 {}，无需重新跟随。不要招惹未交战的敌人。
 已在执行或结果不明时不要重发。刚失败要看原因，距离过远可先靠近，卡住或高差过大可换目标、远程支援或归队。不要反复尝试同一失败动作。自动救援规则和表情只在玩家要求时启用。
 """
 
+TACTICAL_SCOUT = """玩家刚沿同一方向走了一段，未指定阵位。本轮由你自己决定要不要走到玩家前方探探路。
+想先看看前方时，可以选一次短暂前探。结合同行节奏、你的位置和眼前情况决定方向。也可以留在身边，直接返回 {}。
+这不是战斗、归队或保持阵位。看不到地图、路面和遮挡，不能假设有路、没有危险或已经发现了什么。不要擅自开怪。
+只选现成的一个前探选项，不改距离和方向，不说话。上次的选择不代表这次必须继续。
+"""
+
 TACTICAL_ORDER = """若玩家确实在下达可执行的指令，玩家的新命令优先，即使正在做别的事也直接选对应的新行动，不要先选撤销。游戏会处理切换时机。
 “别打了”是在要求你停手。只要求停手时撤销现有战斗或原地停手。解除停手、恢复自由战斗时选恢复。只需回来一次可归队，正交战时要求撤回、停止追击并回来或撤回后跟着玩家，选停手撤回并跟随。要求撤离战斗同时救人时选停手撤回并治疗。
+只去一次选一次站位，原地等候选驻守，普通跟随只维持一段时间。要求一直保持相对位置或调整阵位才选保持阵位，允许遇敌迎战。解除阵位只在明确要求时选，不代表撤退或停手。
 要求你放治疗、给玩家加血时直接选治疗玩家，远处会先自动靠近。除非明确要求自疗，不要改成治疗自己。只有玩家约定今后或低血时救援才开启常驻救援，按所需时机选阈值，要求停止自动治疗则关闭。明确指定目标时只打该目标，不能偷换。没有针对它的攻击可选时只说确知的困难，禁止用归队、站位代替攻击。只要求支援时可以自行选战术。
 """
 
-TACTICAL_OFFSET = """仅站位、驻守和跟随可附加 "offset":[前,右]，按玩家朝向以整数米计，后和左为负，合距最多10米。斜向距离按两轴分解。未指定可省略。
+TACTICAL_OFFSET = """仅站位、驻守、跟随和保持阵位可附加 "offset":[前,右]，按玩家朝向以整数米计，后和左为负，合距最多30米。斜向距离按两轴分解。若选项已有目标偏移就直接选它，微调的选项已算好新位置，不要再加减一次。
 """
 
-POSITION = """仅在明确要求站位或跟随时选 position。once 去一次，hold 驻守，follow 持续跟随。
+POSITION = """仅在明确要求站位或跟随时选 position。once 去一次，hold 驻守，follow 短时跟随，formation 持续保持相对阵位，disband 解除阵位且不能改偏移。
 仅可调整 plan 内的 forward_m、right_m 两个整数。只要求跟随而未指定方位和距离时，可沿用模板偏移。
 按玩家朝向：前 forward_m>0，后 forward_m<0；右 right_m>0，左 right_m<0。斜向两个值都不能为0。
-单轴距离为指令米数；斜向总距离沿两轴分解，每轴绝对值取总米数×0.7071 四舍五入，合距最多10米。
+单轴距离为指令米数；斜向总距离沿两轴分解，每轴绝对值取总米数×0.7071 四舍五入，合距最多30米。
 无法满足时澄清或沉默。保留模板所有其他字段，包括 near_m、far_m、chase_m。
 """
 
@@ -128,7 +136,14 @@ def _tactical_label(view, item):
             return "停手撤回并跟随玩家，持续停战"
         if plan["mode"] == "resume":
             return "解除停手，恢复自由战斗"
-        verb = {"once": "一次站位", "hold": "驻守", "follow": "持续跟随"}[plan["mode"]]
+        if plan["mode"] == "disband":
+            return "解除阵位"
+        if plan["mode"] == "scout":
+            right = plan["right_m"]
+            side = ("偏右" if right > 0 else "偏左") + f"{abs(right)}米" if right else ""
+            return f'前探一次，玩家前方{plan["forward_m"]}米{side}'
+        verb = {"once": "一次站位", "hold": "驻守", "follow": "短时跟随",
+                "formation": "保持阵位"}[plan["mode"]]
         return f'{verb} [{plan["forward_m"]},{plan["right_m"]}]'
     if kind in ("cast", "set_rule"):
         spec = item["spell"] if kind == "cast" else item["rule"]
@@ -195,9 +210,10 @@ def resolve(request, raw):
     if "offset" in raw:
         offset = raw["offset"]
         require(request["view"].get("tactical") and action["action"] == "position"
-                and action["plan"]["mode"] in ("once", "hold", "follow")
+                and action["plan"]["mode"] in ("once", "hold", "follow", "formation")
                 and type(offset) is list and len(offset) == 2
-                and all(vc.integer(i, -10, 10) for i in offset) and sum(i*i for i in offset) <= 100)
+                and all(vc.integer(i, -30, 30) for i in offset) and sum(i*i for i in offset) <= 900
+                and (action["plan"]["mode"] != "formation" or any(offset)))
         action = action | dict(plan=dict(action["plan"], forward_m=offset[0], right_m=offset[1]))
     return action | ({"say": raw["say"]} if "say" in raw else {})
 
@@ -224,7 +240,9 @@ def prompt(request):
                 rules += ("区分当前请求和对往事的描述。用过去的事指明目标，也可能是在请你现在行动。"
                           "若玩家明确请求行动，简短说明确知的距离、高差或装备问题，目标不明时追问一句。"
                           "如果只是动作未结束或要等候就沉默，不要改选别的目标。"
-                          "追击目标不能超出玩家周围35米，与队友本人高差不能超过6米。法术射程另算。\n")
+                          "开放搜索限玩家周围35米，锁定或已见的目标新版最远可追到50米，旧版仍限35米。"
+                          "相对你高差通常限6米，新版水平距离至少为高差两倍时可放宽到12米。"
+                          "不确定能否到达时不要断言。法术射程另算。\n")
         elif source == "player":
             rules += DIALOGUE
         elif source == "review":
@@ -236,9 +254,14 @@ def prompt(request):
         # per option instead of duplicating all policy, spell and stance parameters.
         data["view"] = {key: val for key, val in view.items() if key != "actions"}
         data["picks"] = {key: label for key, (label, _) in _picks(request).items()}
-        rules += TACTICAL_EVENT if source == "event" else ("" if ambient else PLAYER) + TACTICAL_ORDER
+        if source == "event":
+            scouting = all(a.get("plan", {}).get("mode") == "scout" for a in view["actions"])
+            rules += TACTICAL_SCOUT if scouting else TACTICAL_EVENT
+        else:
+            rules += ("" if ambient else PLAYER) + TACTICAL_ORDER
         rules += '行动只选本轮 picks 的一个键，输出 {"pick":"本轮键"}。不能复用以前的键。\n'
-        if any(a["action"] == "position" and a["plan"]["mode"] in ("once", "hold", "follow") for a in view["actions"]):
+        if any(a["action"] == "position" and a["plan"]["mode"] in ("once", "hold", "follow", "formation")
+               for a in view["actions"]):
             rules += TACTICAL_OFFSET
         if not view["can_speak"]:
             rules += "本轮禁言，不能加 say。\n"
@@ -305,6 +328,7 @@ class ACP:
         self.retired = set()
         self.ignored = set()
         self.can_close = False
+        self.rebound = False
         self.read_task = asyncio.create_task(self.read())
 
     def send(self, **body):
@@ -340,6 +364,7 @@ class ACP:
             cwd.mkdir()
         info = await self.rpc("session/new", cwd=str(cwd), mcpServers=[])
         self.session = info["sessionId"]
+        self.rebound = False
         require(isinstance(self.session, str) and self.session and self.session not in self.retired)
         permission = option(info, "permissionMode")
         if permission and permission.get("currentValue") != "default":
@@ -411,8 +436,12 @@ class ACP:
             self.stats["tool_calls"] = self.stats.get("tool_calls", 0) + 1
             raise ValueError("unexpected tool call")
         if kind == "usage_update":
-            if type(update.get("used")) is int:
+            if not self.session or params["sessionId"] != self.session:
+                return
+            if vc.integer(update.get("used")):
                 self.stats["context_used"] = update["used"]
+                if vc.integer(update.get("size"), 1):
+                    self.stats["context_size"] = update["size"]
             return
         if kind != "agent_message_chunk":
             return
@@ -436,8 +465,13 @@ class ACP:
         self.stats = stats
         self.start_ms = request["at_ms"]
         try:
+            text = prompt(request)
+            if self.rebound:
+                text = ("现场已更新。你和玩家可以继续刚才的话题。之前的敌情、锁定、指令、约定和执行状态均已失效。"
+                        "只按本轮最新战况和选项判断，不补做旧事，不猜离场原因。\n" + text)
+                self.rebound = False
             result = await self.rpc("session/prompt", sessionId=self.session,
-                                    prompt=[{"type": "text", "text": prompt(request)}])
+                                    prompt=[{"type": "text", "text": text}])
             require(result.get("stopReason") == "end_turn" and self.messages)
             raw = "".join(self.messages).strip().encode("utf-8")
         finally:

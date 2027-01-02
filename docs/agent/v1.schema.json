@@ -71,6 +71,7 @@
         "stamina": {"$ref":"#/$defs/optionalCount"},
         "max_stamina": {"$ref":"#/$defs/optionalCount"},
         "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "travel_heading_deg": {"type":"number","minimum":-180,"maximum":180},
         "enemy_id": {"$ref":"#/$defs/optionalEnemyId"},
         "attacker_id": {"$ref":"#/$defs/optionalEnemyId"},
         "damage": {"$ref":"#/$defs/count"},
@@ -91,6 +92,7 @@
         "stamina": {"$ref":"#/$defs/optionalCount"},
         "max_stamina": {"$ref":"#/$defs/optionalCount"},
         "heading_deg": {"$ref":"#/$defs/optionalNumber"},
+        "travel_heading_deg": {"type":"number","minimum":-180,"maximum":180},
         "enemy_id": {"$ref":"#/$defs/optionalRef"},
         "attacker_id": {"$ref":"#/$defs/optionalRef"},
         "damage": {"$ref":"#/$defs/count"},
@@ -101,6 +103,16 @@
     },
     "combat_order": {"enum":["free","cease","retreat"]},
     "rescue_rule": {"$ref":"#/$defs/rule"},
+    "formation": {
+      "type":"object",
+      "properties":{
+        "forward_m":{"type":"integer","minimum":-30,"maximum":30},
+        "right_m":{"type":"integer","minimum":-30,"maximum":30},
+        "state":{"enum":["moving","holding","paused","blocked"]}
+      },
+      "required":["forward_m","right_m","state"],
+      "additionalProperties":false
+    },
     "navigation": {"enum":["none","approaching","engaged","holding","repathing","stalled"]},
     "occupancy": {"enum":["dead","airborne","menu","player","healing","retaliating","loot","focus","position","spell","gesture","recall","animation","free"]},
     "actor": {"oneOf":[{"$ref":"#/$defs/actor10"},{"$ref":"#/$defs/actor11"},{"$ref":"#/$defs/actor12"}]},
@@ -207,6 +219,7 @@
         "native_combat": {"type":"boolean"},
         "combat_order": {"$ref":"#/$defs/combat_order"},
         "rescue_rule": {"$ref":"#/$defs/rescue_rule"},
+        "formation": {"$ref":"#/$defs/formation"},
         "spells": {"$ref":"#/$defs/spells"}
       },
       "required": [
@@ -303,6 +316,7 @@
         "native_combat": {"type":"boolean"},
         "combat_order": {"$ref":"#/$defs/combat_order"},
         "rescue_rule": {"$ref":"#/$defs/rescue_rule"},
+        "formation": {"$ref":"#/$defs/formation"},
         "spells": {"$ref":"#/$defs/spells"}
       },
       "required": [
@@ -423,6 +437,9 @@
         "cancel": {"type":"boolean"},
         "focus": {"type":"boolean"},
         "position": {"type":"boolean"},
+        "formation": {"type":"boolean"},
+        "scout": {"type":"boolean"},
+        "travel_heading": {"type":"boolean"},
         "cast": {"type":"boolean"},
         "set_rule": {"type":"boolean"}
       },
@@ -491,6 +508,7 @@
       "type": "object",
       "properties": {
         "context": {"$ref":"#/$defs/context"},
+        "dialogue_generation": {"type":"integer","minimum":1,"maximum":9007199254740991},
         "control": {"enum":["ready","player","paused","loading","inactive"]},
         "perception": {"$ref":"#/$defs/perception"},
         "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
@@ -542,6 +560,7 @@
       "type": "object",
       "properties": {
         "context": {"$ref":"#/$defs/context"},
+        "dialogue_generation": {"type":"integer","minimum":1,"maximum":9007199254740991},
         "control": {"enum":["ready","player","paused","loading","inactive"]},
         "perception": {"$ref":"#/$defs/perception"},
         "grants": {"type":"array","items":{"$ref":"#/$defs/target"},"minItems":0,"maxItems":10,"uniqueItems":true},
@@ -607,7 +626,7 @@
           "properties": {
             "target": {"$ref":"#/$defs/target"},
             "state": {"const":"completed"},
-            "code": {"enum":["resumed","rule_enabled","rule_disabled","arrived","animation_finished","cancelled","target_down","effect_observed","effect_unknown"]}
+            "code": {"enum":["resumed","formation_set","formation_cleared","rule_enabled","rule_disabled","arrived","animation_finished","cancelled","target_down","effect_observed","effect_unknown"]}
           },
           "required": ["target","state","code"],
           "additionalProperties": false
@@ -946,7 +965,7 @@
     },
     "weight": {"type":"integer","minimum":0,"maximum":100},
     "positiveWeight": {"type":"integer","minimum":1,"maximum":100},
-    "chase": {"type":"integer","minimum":3,"maximum":35},
+    "chase": {"type":"integer","minimum":3,"maximum":50},
     "weightPolicy": {
       "oneOf": [
         {
@@ -1057,7 +1076,7 @@
     "ceasePlan": {
       "type": "object",
       "properties": {
-        "mode": {"enum":["cease","retreat","resume"]},
+        "mode": {"enum":["cease","retreat","resume","disband"]},
         "forward_m": {"const":0},
         "right_m": {"const":0},
         "near_m": {"type":"integer","minimum":1,"maximum":6},
@@ -1070,9 +1089,9 @@
     "movePlan": {
       "type": "object",
       "properties": {
-        "mode": {"enum":["once","hold","follow"]},
-        "forward_m": {"type":"integer","minimum":-10,"maximum":10},
-        "right_m": {"type":"integer","minimum":-10,"maximum":10},
+        "mode": {"enum":["once","hold","follow","formation","scout"]},
+        "forward_m": {"type":"integer","minimum":-30,"maximum":30},
+        "right_m": {"type":"integer","minimum":-30,"maximum":30},
         "near_m": {"type":"integer","minimum":1,"maximum":6},
         "far_m": {"type":"integer","minimum":2,"maximum":12},
         "chase_m": {"$ref":"#/$defs/chase"}
@@ -1288,7 +1307,7 @@
             "cooldown",
             "healed",
             "ending",
-            "resumed","rule_enabled","rule_disabled",
+            "resumed","formation_set","formation_cleared","rule_enabled","rule_disabled",
             "arrived",
             "animation_finished",
             "cancelled",

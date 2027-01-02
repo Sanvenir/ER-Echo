@@ -36,6 +36,24 @@ class Actions(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.console("0").journal)
         self.assertEqual(list(self.folder.iterdir()), [])
 
+    def test_scout_diagnostics_keep_the_relative_result_without_raw_paths(self):
+        log = action_log.ActionLog(self.folder)
+        try:
+            log("submit", dict(request_id="private-id", tool="position", plan=dict(mode="scout"),
+                               targets=[dict(slot=1)]))
+            log("scout", dict(stage="ended", reason="arrived", lead_m=11.258, distance_m=13.9,
+                              request_id="private-id", pos="private-path", travel_heading_deg=140))
+            log("scout", dict(stage="private-text", reason="private-speech", lead_m="private"))
+        finally:
+            log.close()
+        path, = self.folder.glob("voice-actions-*.jsonl")
+        raw = path.read_text("ascii")
+        self.assertNotIn("private", raw)
+        self.assertNotIn("heading", raw)
+        start, submit, end, bad = map(json.loads, raw.splitlines())
+        self.assertEqual((end["order"], end["reason"], end["lead_m"]), (submit["order"], "arrived", 11.3))
+        self.assertEqual((bad["stage"], bad["reason"]), ("other", "other"))
+
     async def test_live_host_correlates_free_input_and_queued_move(self):
         c = self.console()
         async def choose(request):
@@ -72,7 +90,12 @@ class Actions(unittest.IsolatedAsyncioTestCase):
             c.emit("voice_input", dict(input_turn=7, epoch=0, origin="free", kind="chat"))
             c.emit("voice_route", dict(input_turn=7, turn=8, epoch=0, origin="free", kind="interpret"))
             run = echo_voice.Decisions(choose, c.emit, c.journal)
+            choose.last_stats = dict(context_used=3123, context_size=8000, session_no=2,
+                                     sessionId="private-session")
             await run(decide(8, "private-transcript", sid="private-session"))
+            c.emit("context", dict(epoch=2, state="preserved", key="private-id"))
+            c.emit("speech_drop", dict(epoch=2, turn=9, listening=True, interrupted=True,
+                                      danger=False, expired=False, text="private-dialogue"))
             actor = dict(slot=2, actor_id="private-actor", world_id="private-world")
             key = "private-request"
             c.emit("submit", dict(request_id=key, tool="cast", targets=[actor],
@@ -93,6 +116,12 @@ class Actions(unittest.IsolatedAsyncioTestCase):
         rows = [json.loads(line) for line in text.splitlines()]
         first = {row["event"]: row for row in reversed(rows)}
         self.assertEqual(first["voice_input"]["input_turn"], 7)
+        self.assertEqual(first["provider_time"]["session_no"], 2)
+        self.assertEqual(first["provider_time"]["context_used"], 3123)
+        self.assertEqual(first["provider_time"]["context_size"], 8000)
+        self.assertEqual(first["context"]["state"], "preserved")
+        self.assertTrue(first["speech_drop"]["listening"])
+        self.assertFalse(first["speech_drop"]["danger"])
         self.assertEqual(first["voice_route"]["command"], "interpret")
         self.assertEqual(first["offered"]["actions"], ["position:follow", "recall"])
         self.assertEqual(first["offered"]["actors"][0]["distance_m"], 6)

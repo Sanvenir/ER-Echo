@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import sys
 import unittest
 from unittest.mock import patch
@@ -12,6 +13,7 @@ import wave
 
 from agent.role import Role
 from agent.voice_pacts import Pacts
+from echo_session import SessionOptions
 from harness.experience import Journal, candidate, describe, valid_note
 from harness import create_provider
 from voice_store import directory, StoreError
@@ -19,6 +21,7 @@ from test_role_host import A1, A2
 from test_role_installed import runtime_only
 from test_role_tactics import receipt
 from test_voice_role import VoiceFixture
+from test_voice_tactical_host import quiet_field
 import test_voice_integration as integration
 import test_voice_integration_v3 as v3
 import test_voice_harness_console as peers
@@ -269,6 +272,162 @@ class PactsTest(VoiceFixture):
         with self.assertRaisesRegex(ValueError, "identity"):
             await self.tick()
         self.assertFalse(self.book.recent)
+
+
+class FreePacts(VoiceFixture):
+    """The room microphone can propose a temporary pact, never approve it or write directly."""
+    setUp = PactsTest.setUp
+    speak = PactsTest.speak
+    manage = PactsTest.manage
+
+    async def launch(self, *answers, role=None):
+        self.book = Pacts(self.root, lambda s, msg, **d: self.notices.append((s, msg, d)),
+                          free_available=True)
+        await self.begin(*answers, role=role or Role((1,), "C", tactical=True), field=quiet_field(),
+                         pacts=self.book, local_commands=True, semantic=True, context_enabled=True,
+                         conversation="B", allow_speech_provider=True, spoken_feedback=True)
+
+    async def agree(self):
+        self.assertEqual(self.manage("/pacts", "on"), "free")
+        await self.speak("以后我喊月光就回来。", "free")
+        self.assertEqual(self.notices[-1][0], "draft")
+        self.assertIn("口令月光", self.notices[-1][1])
+        self.assertEqual(self.manage("/agree"), "bound")
+        return self.notices[-1][2]["key"]
+
+    async def test_no_activation_by_default_and_no_background_approval(self):
+        await self.launch({}, {"action": "recall"})
+        await self.speak("以后我喊月光就回来", "free")
+        self.assertFalse(self.book.draft)
+        self.assertEqual(len(self.inputs), 1)
+        self.assertEqual(self.manage("/pacts", "on"), "free")
+        for text in ("我刚才说以后我喊月光就回来", "以后我喊月光就回来？", "以后我喊月光就治疗我",
+                     "以后我喊月光就打这个", "二号，以后我喊月光就归队", "以后我喊月光就别回来"):
+            await self.speak(text, "free")
+            self.assertFalse(self.book.draft, text)
+        await self.speak("以后我喊月光就归队", "free")
+        for text in ("月光", "口令月光", "确认", "同意", "确认约定"):
+            await self.speak(text, "free")
+        self.assertEqual(self.manage("/agree", "keep"), "unavailable")
+        self.assertFalse(self.book.active or self.tools.writes or list(self.root.iterdir()))
+        self.assertEqual(len(self.inputs), 1)
+        self.assertEqual(self.manage("/revoke"), "discarded")
+        self.assertEqual(self.manage("/agree"), "missing")
+
+    async def test_keyboard_match_is_turn_local_even_with_full_persona(self):
+        role = Role((1,), "C", persona="月" * 1024, tactical=True)
+        await self.launch({}, {}, role=role)
+        await self.agree()
+        await self.speak("口令月光", "free")
+        view = self.inputs[-1]["view"]
+        self.assertLessEqual(len(view["persona"]), 1024)
+        self.assertIn("玩家已用键盘确认", view["persona"])
+        self.assertIn("本句完整匹配", view["persona"])
+        await self.speak("这里风景怎么样", "free")
+        self.assertEqual(len(self.inputs), 2)
+        self.assertEqual(self.inputs[-1]["view"]["persona"], role.persona)
+        self.assertFalse(self.tools.writes)
+
+    async def test_exact_free_call_needs_model_and_offers_only_current_recall(self):
+        await self.launch({}, {"action": "cancel"}, OSError(), {"action": "recall"})
+        key = await self.agree()
+        for text in ("月光", "口令月光吗", "口令月光？", "别喊口令月光", "二号，口令月光",
+                     "刚才你说口令月光", "口令月亮", "口令月光跟上", "如果我说口令月光"):
+            await self.speak(text, "free")
+        await self.speak("口令月光", "free", alternatives=(("口令月光", .9), ("口令月亮", .8)))
+        self.assertFalse(self.inputs or self.tools.writes)
+        for _ in range(3):
+            await self.speak("口令月光", "free")
+            self.assertFalse(self.tools.writes)
+        await self.speak("口令，月光！", "free")
+        self.assertEqual(len(self.inputs), 4)
+        for request in self.inputs:
+            self.assertEqual(request["source"], "free")
+            self.assertEqual(request["view"]["actions"], [{"action": "recall"}])
+            self.assertIn("仅本轮", request["view"]["persona"])
+        write, = self.tools.writes
+        self.assertEqual((write["tool"], write["arguments"]["targets"]), ("move", [A1]))
+        self.assertEqual(self.out("voice_decision")[-1]["source"], "provider")
+        self.assertEqual(self.manage("/revoke", key), "revoked")
+        await self.speak("口令月光", "free")
+        self.assertEqual(len(self.inputs), 4)
+        self.assertEqual(len(self.tools.writes), 1)
+
+    async def test_revoke_off_and_late_before_model_answer(self):
+        for change in ("revoke", "off", "late", "equipment", "rebind"):
+            with self.subTest(change=change):
+                answer = asyncio.Future()
+                await self.launch(answer)
+                key = await self.agree()
+                await self.speak("口令月光", "free")
+                self.assertEqual(len(self.inputs), 1)
+                if change == "revoke":
+                    self.manage("/revoke", key)
+                elif change == "off":
+                    self.manage("/pacts", "off")
+                elif change == "equipment":
+                    self.tools.field["party"][0]["spells"] = deepcopy(self.tools.field["party"][1]["spells"])
+                elif change == "rebind":
+                    self.tools.field["grants"] = []
+                self.advance(4.2 if change == "late" else .1)
+                answer.set_result({"action": "recall", "say": "这就来。"})
+                await self.tick(5)
+                self.assertFalse(self.tools.writes or self.out("acknowledge"))
+                await self.host.close()
+
+    async def test_no_busy_retry_after_revocation_off_or_rebind(self):
+        for change in ("revoke", "off", "rebind"):
+            with self.subTest(change=change):
+                await self.launch({"action": "recall"})
+                key = await self.agree()
+                self.tools.answers.append(receipt([A1], "failed", "busy"))
+                await self.speak("口令月光", "free")
+                self.assertTrue(self.host._waiting)
+                if change == "revoke":
+                    self.manage("/revoke", key)
+                elif change == "off":
+                    self.manage("/pacts", "off")
+                else:
+                    self.tools.field["grants"] = []
+                self.advance(.5)
+                await self.tick(4)
+                self.assertFalse(self.host._waiting or self.book.active)
+                self.assertEqual(len(self.tools.writes), 1)
+                if change != "rebind":
+                    await self.speak("口令月光", "free")
+                    self.assertEqual(len(self.inputs), 1)
+                await self.host.close()
+
+    async def test_local_invocation_and_separate_bindings_survive_switch(self):
+        for source in ("ptt", "text"):
+            await self.launch()
+            await self.speak("以后我喊春风就归队", "text")
+            self.assertEqual(self.manage("/agree"), "bound")
+            await self.agree()
+            await self.speak("月光", source)
+            self.assertFalse(self.inputs)
+            self.assertEqual(len(self.tools.writes), 1)
+            self.manage("/pacts", "off")
+            self.assertEqual(list(self.book.active), ["春风"])
+            await self.host.close()
+
+    async def test_session_help_and_recent_cover_standing_receipts(self):
+        await self.launch()
+        session = SessionOptions.__new__(SessionOptions)
+        session.cli = SimpleNamespace(host=self.host, speech=SimpleNamespace(mode="free"))
+        session.peer = None
+        session._display = self.book.show
+        self.assertTrue(session._notebook_command("/v4"))
+        self.assertIn("/pacts on", self.notices[-1][1])
+        self.assertNotIn("/memory on", self.notices[-1][1])
+        session.cli.speech.mode = "wake"
+        self.assertTrue(session._notebook_command("/pacts on"))
+        self.assertFalse(self.book.free_enabled)
+        for tool, code in (("position", "resumed"), ("set_rule", "rule_enabled"), ("set_rule", "rule_disabled")):
+            self.book.record(SimpleNamespace(tool=tool), dict(state="completed", code=code, target=A1))
+        self.assertTrue(session._notebook_command("/recent"))
+        for result in ("已恢复自主战斗", "已开启自动救援", "已关闭自动救援"):
+            self.assertIn(result, self.notices[-1][1])
 
 
 class Records(unittest.TestCase):

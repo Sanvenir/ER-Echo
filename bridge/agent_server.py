@@ -197,7 +197,7 @@ class Server:
         try:
             role = await asyncio.wait_for(authenticate(reader, writer, self.keys), 3)
             if role != "read":
-                self.bridge.attach(client)
+                self.bridge.attach(client, dialogue=role == "session")
             incoming = asyncio.create_task(reader.readuntil(b"\n"))
             while True:
                 raw = await incoming

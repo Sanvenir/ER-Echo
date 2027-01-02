@@ -15,9 +15,13 @@ use crate::{agent_link, companion_command, dist3, gesture, roster, spirit, world
 mod battle;
 mod casting;
 mod control;
+mod dialogue;
+mod formation;
 pub(crate) use control::controlled;
 pub(crate) use casting::covers_player;
 mod position;
+mod scout;
+mod travel;
 mod senses;
 mod spells;
 
@@ -272,7 +276,9 @@ fn parse(call: &Value) -> Option<Args> {
         {
             ()
         }
-        "position" if a.plan.as_ref().is_some_and(|p| p.valid()) => (),
+        "position" if a.plan.as_ref().is_some_and(|p| p.valid()
+            && (p.mode != "scout" || a.ttl_ms <= 8000)
+            && (a.targets.len() == 1 || !matches!(p.mode.as_str(), "formation" | "disband" | "scout"))) => (),
         _ => return None,
     }
     Some(a)
@@ -293,6 +299,7 @@ struct Task {
     start_pos: Option<Pos>,
     focus: Option<battle::Order>,
     position: Option<position::Order>,
+    scout: Option<scout::Trip>,
     cast: Option<casting::Order>,
 }
 impl Task {
@@ -322,6 +329,7 @@ struct Session {
     control: &'static str,
     control_seq: u64,
     lease_seq: u64,
+    dialogue: dialogue::Continuity,
     order_seq: u64,
     seq: u64,
     actor_seq: u64,
@@ -333,6 +341,8 @@ struct Session {
     events: VecDeque<Value>,
     records: HashMap<String, Record>,
     tasks: HashMap<usize, Task>,
+    formations: HashMap<usize, formation::Formation>,
+    travel: travel::Course,
     cease: HashMap<usize, (Target, &'static str)>,
     // Standing preferences belong to this particular actor and control lease.
     // The voice host issues a fresh, ordinary cast for each rescue.
@@ -427,6 +437,8 @@ impl Session {
 
     fn change_world(&mut self) {
         self.tasks.clear();
+        self.formations.clear();
+        self.travel.clear();
         self.cease.clear();
         self.watches.clear();
         self.world += 1;
@@ -519,10 +531,18 @@ impl Session {
             row["target"] = json!(target);
             row["distance_m"] = json!(distance(at, p));
             row["task_id"] = json!(task.map(|t| t.id.as_str()));
+            let formation = self.formations.get(&slot)
+                .filter(|f| f.matches(&target, handle) && v.0 > 0 && self.owns(cfg, slot));
+            if let Some(f) = formation {
+                row["formation"] = f.view();
+            }
             let navigation = task.and_then(|t| t.focus.as_ref().map(battle::Order::navigation)
-                .or_else(|| t.position.as_ref().map(position::Order::navigation)));
+                .or_else(|| t.position.as_ref().map(position::Order::navigation)))
+                .or_else(|| formation.and_then(formation::Formation::navigation));
             row["navigation"] = json!(navigation.unwrap_or("none"));
-            row["occupancy"] = json!(control::occupancy(chr, task));
+            row["occupancy"] = json!(if formation.is_some_and(|f| f.moving(&target)) {
+                "position"
+            } else { control::occupancy(chr, task) });
             row["exclusive"] = json!(self.owns(cfg, slot) && v.0 > 0);
             row["native_combat"] = json!(self.owns(cfg, slot) && v.0 > 0
                 && self.can_defend(slot, &target, now));
@@ -616,6 +636,11 @@ impl Session {
             capabilities["focus"] =
                 json!(support && cfg.perception != "party" && battle::available());
             capabilities["position"] = json!(support && position::available());
+            if capabilities["position"] == true {
+                capabilities["formation"] = json!(true);
+                capabilities["scout"] = json!(true);
+                capabilities["travel_heading"] = json!(true);
+            }
             let magic = support && casting::available();
             capabilities["cast"] = json!(magic);
             capabilities["set_rule"] = json!(magic);
@@ -627,7 +652,13 @@ impl Session {
             "cursor":self.cursor
         }});
         let wire = &mut payload["frame"];
+        if let Some(generation) = self.dialogue.generation() {
+            wire["dialogue_generation"] = json!(generation);
+        }
         wire["player"] = player;
+        if capabilities["travel_heading"] == true {
+            self.travel.publish(&mut wire["player"], &self.actors, &grants);
+        }
         wire["party"] = Value::Array(party);
         wire["events"] = Value::Array(self.events.iter().cloned().collect());
         wire["candidates"] = Value::Array(enemies);
@@ -866,6 +897,7 @@ impl Session {
             if let Some(mut old) = self.tasks.remove(&slot) {
                 old.stop(chr, frame);
                 self.report(&old, ("preempted", "cancelled"), now);
+                self.formations.remove(&slot);
                 self.cease.insert(slot, (target.clone(), "cease"));
             }
             return ("completed", "cancelled");
@@ -873,9 +905,16 @@ impl Session {
         if !companion_command::living(chr) {
             return ("failed", "dead");
         }
-        if a.plan.as_ref().is_some_and(position::Plan::cease)
-            && (self.tasks.contains_key(&slot) || !self.can_defend(slot, target, now))
-        {
+        let mode = a.plan.as_ref().map(|p| p.mode.as_str());
+        if mode == Some("disband") {
+            self.release_formation(target, chr, frame);
+            return ("completed", "formation_cleared");
+        }
+        let stopped = self.cease.get(&slot).is_some_and(|(t, _)| t == target);
+        if mode == Some("formation") && stopped {
+            return ("failed", "not_active");
+        }
+        if mode == Some("cease") && (self.tasks.contains_key(&slot) || stopped) {
             return ("failed", "busy");
         }
         if !companion_command::installed() || crate::SAFE_MODE.load(Ordering::Acquire) {
@@ -885,7 +924,6 @@ impl Session {
             control::log_busy(slot, chr);
             return ("failed", "busy");
         }
-        let mode = a.plan.as_ref().map(|p| p.mode.as_str());
         if mode == Some("resume") {
             if !self.cease.get(&slot).is_some_and(|(t, _)| t == target) {
                 return ("failed", "not_active");
@@ -912,6 +950,32 @@ impl Session {
             self.watches.insert(slot, (target.clone(), rule.clone()));
             log::info!("agent rescue: slot={slot} enabled {}", rule.view());
             return ("completed", "rule_enabled");
+        }
+        if let Some(plan) = a.plan.as_ref().filter(|p| p.mode == "formation") {
+            return self.set_formation(world, target, chr, plan, frame, now);
+        }
+        // A model's optional excursion may never replace a newer player
+        // order, release a standing offset, or wake a stopped companion.
+        let scout = if mode == Some("scout") {
+            if stopped || self.tasks.contains_key(&slot) || self.formations.contains_key(&slot)
+                || control::occupancy(chr, None) != "free"
+            {
+                return ("failed", "busy");
+            }
+            match scout::Trip::start(world, chr, slot, &self.field, &self.travel, a.context.sample_ms, now) {
+                Ok(trip) => Some(trip),
+                Err(reason) => {
+                    log::info!("agent scout: slot={slot} declined reason={reason}");
+                    return ("failed", "interrupted");
+                }
+            }
+        } else {
+            None
+        };
+        // Give up just the background reservation before any foreground
+        // busy checks. A declined request leaves the preference intact.
+        if let Some(f) = self.formations.get_mut(&slot).filter(|f| f.matches(target, handle)) {
+            f.pause(chr, frame, now);
         }
         let claims: Vec<_> = self
             .tasks
@@ -979,7 +1043,7 @@ impl Session {
             }
         }
         let position = if let Some(plan) = relative_plan {
-            match position::Order::start(plan, world, chr, frame, now) {
+            match position::Order::start(plan, world, chr, &self.travel, frame, now) {
                 Ok(p) => Some(p),
                 Err(e) => return ("failed", e),
             }
@@ -1003,6 +1067,9 @@ impl Session {
         if let Some(old) = self.tasks.remove(&slot) {
             self.report(&old, ("preempted", "superseded"), now);
         }
+        if formation::superseded_by(a) {
+            self.formations.remove(&slot);
+        }
         if mode == Some("retreat") || a.spell.as_ref().is_some_and(|s| s.rescue()) {
             self.cease.insert(slot, (target.clone(), "retreat"));
             log::info!("agent combat: slot={slot} retreat");
@@ -1023,6 +1090,7 @@ impl Session {
                 start_pos: pos(chr),
                 focus,
                 position,
+                scout,
                 cast,
             },
         );
@@ -1036,6 +1104,10 @@ impl Session {
         now: u64,
         stop: Option<&'static str>,
     ) {
+        if stop.is_some() {
+            self.travel.clear();
+            self.clear_formations(world, frame);
+        }
         self.rescue.refresh(&self.tasks, now);
         if self.tasks.is_empty() {
             return;
@@ -1077,6 +1149,11 @@ impl Session {
                 state = Some(("failed", "dead"));
             } else if now >= task.deadline {
                 state = Some(("expired", "deadline"));
+            } else if let Some(reason) = task.scout.as_ref().and_then(|trip| {
+                trip.check(world.unwrap(), chr, slot, &self.field, &self.travel, now).err()
+            }) {
+                log::info!("agent scout: slot={slot} stopped reason={reason}");
+                state = Some(("failed", "interrupted"));
             } else if let Some(cast) = task.cast.as_mut() {
                 state = cast.tick(
                     world.unwrap(),
@@ -1101,7 +1178,7 @@ impl Session {
                     x.1 = focus.selected.0;
                 }
             } else if let Some(order) = task.position.as_mut() {
-                state = order.tick(world.unwrap(), chr, &self.field, frame, now);
+                state = order.tick(world.unwrap(), chr, &self.travel, frame, now);
             } else {
                 state = gesture::agent_progress(chr, task.gesture, frame);
                 if state.is_none() && task.gesture.is_none() {
@@ -1228,13 +1305,13 @@ impl Runtime {
         let order = gesture::player_order_seq();
         let player_order = order != s.order_seq;
         let lease_changed = link.lease_seq != s.lease_seq;
+        let takeover = world.is_some() && link.active
+            && (player_order || dismissing() || companion_command::active());
         let control = if world.is_none() {
             "loading"
         } else if !link.active {
             "inactive"
-        } else if player_order
-            || dismissing()
-            || companion_command::active()
+        } else if takeover
             // Rest can leave both the world and actor handles unchanged.
             // Fence pre-rest decisions until the player stands up.
             || spirit::is_sitting_at_grace() == Some(true)
@@ -1245,9 +1322,18 @@ impl Runtime {
         } else {
             "ready"
         };
-        let changed = phase_changed || player_order || lease_changed || control != s.control;
+        // Observe even between network samples. A takeover during a grace rest
+        // can leave both the actor and the public control state unchanged.
+        let continuity_changed = s.observe_dialogue(
+            &self.cfg, world, link.lease_seq,
+            link.active && !takeover && counter.is_some() && !crate::SAFE_MODE.load(Ordering::Acquire),
+        );
+        // A profile can be replaced in place without changing the spawn. Fence
+        // even a write already in transit. Ordinary resummons keep continuity.
+        let replaced = continuity_changed && s.control == "ready" && control == "ready";
+        let changed = phase_changed || player_order || lease_changed || control != s.control || replaced;
         if changed {
-            if lease_changed || control != "ready" {
+            if lease_changed || replaced || control != "ready" {
                 s.cease.clear();
                 s.watches.clear();
             }
@@ -1270,14 +1356,18 @@ impl Runtime {
             Some("actor_changed")
         } else if player_order || control == "player" {
             Some("player_override")
-        } else if lease_changed || control != "ready" {
+        } else if lease_changed || replaced || control != "ready" {
             Some("control_lost")
         } else {
             None
         };
         let old_cursor = s.cursor;
+        if let Some(w) = world.filter(|_| stop.is_none()) {
+            s.sample_travel(w, &self.cfg, now);
+        }
         s.progress(world, frame, now, stop);
         if changed
+            || continuity_changed
             || s.cursor != old_cursor
             || now.saturating_sub(self.last_sample) >= 100
             || !link.messages.is_empty()
@@ -1296,6 +1386,9 @@ impl Runtime {
                 Some(w) => session.begin(w, args, target, frame, now),
                 None => ("failed", "unavailable"),
             });
+        }
+        if let Some(w) = world.filter(|_| stop.is_none()) {
+            s.maintain_formations(w, &self.cfg, frame, now);
         }
     }
 }

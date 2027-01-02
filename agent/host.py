@@ -49,7 +49,7 @@ def scope(field):
     ctx = field["context"]
     return (ctx["session_id"], ctx["world_id"], ctx["controller_id"],
             ctx["control_seq"], field["control"], field["perception"],
-            bool(alive(field["player"])))
+            bool(alive(field["player"])), field.get("dialogue_generation"))
 
 
 def low(player):
@@ -340,6 +340,8 @@ class Host:
             args["policy"] = deepcopy(intent["policy"])
         elif tool == "position":
             args["plan"] = deepcopy(intent["plan"])
+            if args["plan"]["mode"] == "scout":
+                args["ttl_ms"] = min(args["ttl_ms"], 8000)
         elif tool == "cancel":
             args["cancel_id"], targets = self._cancel_reference(intent, targets)
             args["targets"] = targets
@@ -393,11 +395,16 @@ class Host:
             raise ValueError("receipt identity mismatch")
         # The schema validates state/code pairs. Check the action they attest to as well.
         completion = {"move": ("arrived",), "gesture": ("animation_finished",), "cancel": ("cancelled",),
-                      "focus": ("target_down",), "position": ("arrived", "resumed"),
+                      "focus": ("target_down",), "position": ("arrived", "resumed", "formation_set", "formation_cleared"),
                       "cast": ("effect_observed", "effect_unknown"), "set_rule": ("effect_unknown", "rule_enabled", "rule_disabled")}
         for row in rows:
             if row["state"] == "completed" and row["code"] not in completion[request.tool]:
                 raise ValueError("receipt action mismatch")
+            if row["state"] == "completed" and request.tool == "position":
+                mode = (request.tactic or {}).get("plan", {}).get("mode")
+                expected = {"formation": "formation_set", "disband": "formation_cleared"}
+                if (mode in expected or row["code"] in expected.values()) and expected.get(mode) != row["code"]:
+                    raise ValueError("receipt position mismatch")
             if row["state"] == "running":
                 code = row["code"]
                 if ((code in ("armed", "returning", "waiting_fp", "cooldown", "healed")

@@ -128,6 +128,7 @@ _ACTIONS = {
 }
 _CODES = {
     "resumed": "允许自主战斗", "rule_enabled": "已开启持续救援", "rule_disabled": "已关闭持续救援",
+    "formation_set": "已设置阵位", "formation_cleared": "已解除阵型",
     "queued": "已入队，结果未知", "moving": "正在移动", "arrived": "已到达",
     "animation_started": "动作已开始", "animation_finished": "动作已结束",
     "targeting": "正在选敌", "tracking": "正在追踪目标", "following": "正在跟随",
@@ -168,6 +169,7 @@ def _public_record(slot, kind, code):
     # In particular a malformed success must never become a positive report.
     return {
         "resumed": kind == "position", "rule_enabled": kind == "set_rule", "rule_disabled": kind == "set_rule",
+        "formation_set": kind == "position", "formation_cleared": kind == "position",
         "arrived": kind in ("move", "position"), "animation_finished": kind == "gesture",
         "target_down": kind == "focus", "healed": kind == "set_rule", "waiting_fp": kind == "set_rule",
         "effect_observed": kind == "cast", "effect_unknown": kind in ("cast", "set_rule"),

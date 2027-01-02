@@ -84,7 +84,13 @@ python -B -m agent run --mode C --slots 1 --model python -B -m agent.utility_rol
 | `focus` | `"policy":{"mode":"force","enemy_id":"E1","protect":0,"assist":0,"finish":0,"spread":0,"hold_ms":1200,"chase_m":20}` |
 | `position` | `"plan":{"mode":"follow","forward_m":-2,"right_m":3,"near_m":2,"far_m":4,"chase_m":12}` |
 
-`force` 只指向选定敌人，`prefer` 给它加分，`weights` 由游戏侧持续选择并要求 `enemy_id` 为 `null`。核实效果时对照 `party[].order_enemy_id` 与实际 AI 目标 `enemy_id`。跟随超过外圈后向内圈靠近，追击不能超出指定上限。站位偏移半径最多 10 米。指令到达、受阻、被玩家抢占或超时后，按原 ID 查询每位队员的结果。
+`force` 只指向选定敌人，`prefer` 给它加分，`weights` 由游戏侧持续选择并要求 `enemy_id` 为 `null`。核实效果时对照 `party[].order_enemy_id` 与实际 AI 目标 `enemy_id`。跟随超过外圈后向内圈靠近，追击不能超出指定上限。新版站位偏移半径最多 30 米，追击半径上限 50 米。指令到达、受阻、被玩家抢占或超时后，按原 ID 查询每位队员的结果。
+
+仅当 `abilities.formation` 为真，才可用 `position` 向单个已授权队友下达 `formation` 或 `disband`。前者登记相对偏移，建议 `near_m=1, far_m=2`。后者两轴均为零。`formation_set` 和 `formation_cleared` 只确认设定和解除。持续状态从 `party[].formation` 读取，含 `forward_m`、`right_m` 和 `state`。状态依次可为移动中 `moving`、已在阵位 `holding`、暂离 `paused` 或受阻 `blocked`。不要循环续单。旧版无此能力时站位半径仍为 10 米，追击上限仍为 35 米。
+
+仅当 `abilities.scout` 为真，单个已接管的空闲队友可以执行一次限时前探。语音宿主仅在主动战术的独立探路回合提供 `position` 的 `scout` 选项。选择原样提供的偏移或沉默，禁止在闲聊时自行构造。允许的前向与右向米数为 (16,0)、(12,-3)、(12,3)，near_m、far_m、chase_m 依次为 2、5、15，ttl_ms 最大 8000。已有阵位、停手、撤退、忙碌或战斗时不得发起。以 `completed/arrived` 为到达依据。
+
+支持 `abilities.travel_heading` 时，稳定行进中的玩家快照可包含 `player.travel_heading_deg`。该角度来自短时水平位移，与角色朝向 `heading_deg` 共用坐标约定。方向缺失时不能发起前探。阵位和探路按行进方向投影，玩家接近原目标时前探目标最多更新一次，限于起点水平半径 24 米内，不重置时限。接近目标时还必须在行进方向领先玩家至少 2 米，才可报告探路到达。一次性站位和战斗方位仍取角色朝向。
 
 ## 5. M3 施法、救援和表情
 

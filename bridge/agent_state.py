@@ -28,6 +28,8 @@ class Observation:
     grants: list
     refs: dict[str, str]  # Public enemy id -> internal ref, visible in this frame only.
     native_combat: list
+    formation: bool
+    scouts: list
 
 
 def _project_actor(actor, visible):
@@ -140,6 +142,8 @@ class Bridge:
         self.timing = timing
         self.received_at = None
         self.owner = self.writer = self.session = self.view = None
+        self.dialogue_owner = False
+        self.dialogue_generation = None
         self.history = {}
         self.recent = BattleHistory()
         self.enemies = {}
@@ -166,6 +170,7 @@ class Bridge:
         self.retired.update(self.used)
         self.used.clear()
         self.session, self.writer, self.contract = session, writer, contract
+        self.dialogue_generation = None
         self.received_at = self.clock()
         self.lease(scoped=scoped)
         self._notify()
@@ -180,9 +185,10 @@ class Bridge:
             record.resolve(error("unknown_result"))
         self._notify()
 
-    def attach(self, client):
+    def attach(self, client, *, dialogue=False):
         if self.owner is None and self.slots:
             self.owner = client
+            self.dialogue_owner = dialogue and len(self.slots) == 1
             self.history.clear()
             self.recent.clear()
             self.lease()
@@ -190,6 +196,7 @@ class Bridge:
     def detach(self, client):
         if self.owner is client:
             self.owner = None
+            self.dialogue_owner = False
             self.lease()
             self._forget_scope("not_granted")
             self._notify()
@@ -268,6 +275,9 @@ class Bridge:
         else:
             abilities["gesture_ids"] = [g for g in abilities["gesture_ids"] if g not in (20, 23)]
         contacts, visible = self._contacts(frame)
+        # Conversation continuity is not a grant. Keep the serial out of
+        # command contexts, the public battlefield and all review history.
+        self.dialogue_generation = frame.get("dialogue_generation")
         self.view = dict(context=ctx, control=frame["control"], perception=frame["perception"],
                          grants=grants, abilities=abilities, cursor=frame["cursor"], contacts=contacts,
                          party=[_project_actor(actor, visible) for actor in frame["party"]],
@@ -280,8 +290,14 @@ class Bridge:
             if now - self.history[first].received <= FRESH_SECONDS:
                 break
             del self.history[first]
-        native = [a["target"] for a in frame["party"] if a.get("native_combat") is True and not a["task_id"]]
-        self.history[seq] = Observation(now, ctx, grants, {eid: ref for ref, eid in visible.items()}, native)
+        native = [a["target"] for a in frame["party"] if not a["task_id"] and (
+            a.get("native_combat") is True or abilities.get("formation") and a.get("exclusive")
+            and a.get("combat_order") == "free" and a.get("formation", {}).get("state") == "moving")]
+        scouts = [a["target"] for a in frame["party"] if abilities.get("scout")
+                  and a.get("exclusive") and a.get("native_combat") and a.get("combat_order") == "free"
+                  and not a.get("formation") and not a["task_id"]]
+        self.history[seq] = Observation(now, ctx, grants, {eid: ref for ref, eid in visible.items()},
+                                        native, abilities.get("formation", False), scouts)
         self._notify()
 
     def _contacts(self, frame):
@@ -353,6 +369,9 @@ class Bridge:
                 view["party"] = [self._actor(client, actor) for actor in view["party"]]
             if client is not self.owner or ctx["snapshot_seq"] not in self.history:
                 view["grants"] = []
+            elif (tool == "get_battlefield" and self.dialogue_owner
+                  and self.dialogue_generation is not None):
+                view["dialogue_generation"] = self.dialogue_generation
             return success(view)
         return await self._action(call, ctx)
 
@@ -386,6 +405,20 @@ class Bridge:
         else:
             supported = abilities.get("recall" if tool == "move" else tool, False)
         if not supported:
+            return error("unsupported")
+        # An older game may offer timed positioning but no persistent offsets.
+        modern = original.formation and abilities.get("formation")
+        if tool == "position":
+            plan = args["plan"]
+            if plan["mode"] == "scout":
+                current = self.history[ctx["snapshot_seq"]]
+                if any(t not in original.scouts or t not in current.scouts for t in args["targets"]):
+                    return error("unsupported")
+            if plan["mode"] in ("formation", "disband") and (not modern or len(args["targets"]) != 1):
+                return error("unsupported")
+            if not modern and (plan["chase_m"] > 35 or plan["forward_m"]**2 + plan["right_m"]**2 > 100):
+                return error("unsupported")
+        if tool == "focus" and args["policy"]["chase_m"] > 35 and not modern:
             return error("unsupported")
         if tool == "position" and args["plan"]["mode"] == "cease":
             current = self.history[ctx["snapshot_seq"]]

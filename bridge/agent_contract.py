@@ -94,7 +94,8 @@ def _matches(rule, value):
 
 
 def valid(name, value):
-    return _matches(DEFS[name], value)
+    return _matches(DEFS[name], value) and (name != "formation"
+            or value["forward_m"] ** 2 + value["right_m"] ** 2 <= 900)
 
 
 def valid_call(call):
@@ -102,7 +103,12 @@ def valid_call(call):
         return False
     if call["tool"] == "position":
         plan = call["arguments"]["plan"]
-        if (plan["forward_m"] ** 2 + plan["right_m"] ** 2 > 100
+        if plan["mode"] == "scout" and (
+                len(call["arguments"]["targets"]) != 1 or call["arguments"]["ttl_ms"] > 8000
+                or (plan["forward_m"], plan["right_m"]) not in ((16, 0), (12, -3), (12, 3))
+                or (plan["near_m"], plan["far_m"], plan["chase_m"]) != (2, 5, 15)):
+            return False
+        if (plan["forward_m"] ** 2 + plan["right_m"] ** 2 > 900
                 or not plan["near_m"] < plan["far_m"] <= plan["chase_m"]):
             return False
     targets = call["arguments"].get("targets", [])
@@ -126,6 +132,13 @@ def inline_schema(rule):
 def _factor_objects(schema):
     """Keep MCP tools/list within one line by sharing identical fields across alternatives."""
     branches = schema["oneOf"]
+    # In JSON Schema the numeric and string bounds apply only to those
+    # types. A nullable scalar needs no two complete oneOf branches.
+    if len(branches) == 2 and {"type": "null"} in branches:
+        scalar = branches[1] if branches[0] == {"type": "null"} else branches[0]
+        if (scalar.get("type") in ("integer", "number", "string", "boolean")
+                and set(scalar) <= {"type", "minimum", "maximum", "minLength", "maxLength", "pattern"}):
+            return dict(scalar, type=[scalar["type"], "null"])
     first = branches[0]
     if not all(set(b) == {"type", "properties", "required", "additionalProperties"}
                and b["type"] == "object" and b["additionalProperties"] is False
@@ -135,7 +148,7 @@ def _factor_objects(schema):
               if all(b["properties"][k] == v for b in branches)}
     if not common:
         return schema
-    fields = {k: common.get(k, {}) for k in first["required"]}
+    fields = {k: common.get(k, {}) for k in first["properties"]}
     variants = [{"properties": {k: v for k, v in b["properties"].items() if k not in common}}
                 for b in branches]
     return dict(first, properties=fields, oneOf=variants)

@@ -22,7 +22,8 @@ impl Session {
     }
 
     pub(super) fn can_defend(&self, slot: usize, actor: &Target, _now: u64) -> bool {
-        if self.cease.get(&slot).is_some_and(|(target, _)| target == actor) {
+        if self.cease.get(&slot).is_some_and(|(target, _)| target == actor)
+            || self.formations.get(&slot).is_some_and(|f| f.moving(actor)) {
             return false;
         }
         // Waiting for a low-health trigger does not reserve a combat action.

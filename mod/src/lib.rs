@@ -270,6 +270,9 @@ static PREP_DEADLINE: AtomicU64 = AtomicU64::new(0);
 static FACE_DIRTY: AtomicBool = AtomicBool::new(false);
 /// 召唤后注入：按顺序给第 i 个克隆体套第 `i % len` 个档案（多存档同场）。
 static CLONE_PROFILES: std::sync::Mutex<Vec<profile::Profile>> = std::sync::Mutex::new(Vec::new());
+// A reload can replace a profile at the same index, path and display name.
+// Ordinary equipment or stat updates leave this generation alone.
+static PROFILE_INSTALLATION: AtomicU64 = AtomicU64::new(0);
 /// 每份档案的来源路径（与 `CLONE_PROFILES` 同下标）。自动升级时把改动写回磁盘。
 static CLONE_PROFILE_PATHS: std::sync::Mutex<Vec<Option<String>>> =
     std::sync::Mutex::new(Vec::new());
@@ -2312,6 +2315,7 @@ fn install_profiles(
     let n = profiles.len();
     let mut paths = paths;
     paths.resize(n, None);
+    PROFILE_INSTALLATION.fetch_add(1, Ordering::AcqRel);
     *CLONE_PROFILES.lock().map_err(|_| "profiles lock")? = profiles;
     *ORIGINAL_PROFILES.lock().map_err(|_| "profiles lock")? = snapshot;
     *CLONE_PROFILE_PATHS.lock().map_err(|_| "profiles lock")? = paths;

@@ -3,12 +3,15 @@
 use super::*;
 use eldenring::cs::{ChrInsExt, SoloParamRepository, SpEffectParam};
 
+mod stride;
+pub(super) use stride::Stride;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Plan {
     pub(super) mode: String,
-    forward_m: i32,
-    right_m: i32,
+    pub(super) forward_m: i32,
+    pub(super) right_m: i32,
     near_m: i32,
     far_m: i32,
     chase_m: i32,
@@ -24,14 +27,19 @@ impl Plan {
     }
 
     pub(super) fn valid(&self) -> bool {
-        (matches!(self.mode.as_str(), "once" | "hold" | "follow")
-            || (matches!(self.mode.as_str(), "cease" | "retreat" | "resume") && self.forward_m == 0 && self.right_m == 0))
-            && (-10..=10).contains(&self.forward_m)
-            && (-10..=10).contains(&self.right_m)
-            && self.forward_m.pow(2) + self.right_m.pow(2) <= 100
+        if self.mode == "scout" {
+            return matches!((self.forward_m, self.right_m), (16, 0) | (12, -3 | 3))
+                && (self.near_m, self.far_m, self.chase_m) == (2, 5, 15);
+        }
+        (matches!(self.mode.as_str(), "once" | "hold" | "follow" | "formation")
+            || (matches!(self.mode.as_str(), "cease" | "retreat" | "resume" | "disband")
+                && self.forward_m == 0 && self.right_m == 0))
+            && (-30..=30).contains(&self.forward_m)
+            && (-30..=30).contains(&self.right_m)
+            && self.forward_m.pow(2) + self.right_m.pow(2) <= 900
             && (1..=6).contains(&self.near_m)
             && (2..=12).contains(&self.far_m)
-            && (3..=35).contains(&self.chase_m)
+            && (3..=50).contains(&self.chase_m)
             && self.near_m < self.far_m
             && self.far_m <= self.chase_m
     }
@@ -46,25 +54,71 @@ impl Plan {
         )
     }
 
-    fn destination(&self, body: &ChrIns, origin: Pos) -> Option<Pos> {
+    pub(super) fn destination(&self, body: &ChrIns, origin: Pos, travel: &travel::Course) -> Option<Pos> {
         if self.forward_m == 0 && self.right_m == 0 {
-            Some(origin)
-        } else {
-            Some(self.anchor(origin, senses::heading(body)?))
+            return Some(origin);
         }
+        let heading = match self.mode.as_str() {
+            "scout" => travel.stable(),
+            "formation" => travel.axis().or_else(|| senses::heading(body)),
+            _ => senses::heading(body),
+        };
+        Some(self.anchor(origin, heading?))
     }
 
     // Re-entering the band after crossing its outer edge does not cancel the
     // approach. Once and hold instead have a fixed arrival tolerance.
-    fn needs_move(&self, distance: f32, returning: bool) -> bool {
+    pub(super) fn needs_move(&self, distance: f32, returning: bool) -> bool {
         let limit = match (self.mode.as_str(), returning) {
+            ("formation", true) => (self.near_m as f32).max(1.25),
             ("follow", true) => self.near_m as f32,
-            ("follow", false) => self.far_m as f32,
+            ("follow" | "formation", false) => self.far_m as f32,
             ("hold", false) => 1.8,
             _ => 1.25,
         };
         distance > limit
     }
+}
+
+fn horizontal(a: Pos, b: Pos) -> f32 {
+    (a.0 - b.0).hypot(a.2 - b.2)
+}
+
+// Only extend the old vertical envelope on a plausible incline. This
+// cannot certify connectivity: Lua still checks every native path.
+pub(super) fn plausible_slope(a: Pos, b: Pos, limit: f32) -> bool {
+    let height = (a.1 - b.1).abs();
+    height <= 12.
+        && (height <= limit || horizontal(a, b) >= 2. * height)
+        && (height <= 2. || dist3(a, b) >= height + 1.)
+}
+
+// An offset carries no terrain height. Compare actual samples at the two
+// ends of the slope, then measure arrival in the requested horizontal plane.
+pub(super) fn gap(actor: Pos, origin: Pos, anchor: Pos) -> Result<f32, &'static str> {
+    if dist3(actor, origin) > 52. {
+        return Err("position_too_far");
+    }
+    if !plausible_slope(actor, origin, 5.)
+        || ((actor.1 - origin.1).abs() > 1.5 && horizontal(actor, origin) < 1.5)
+    {
+        return Err("height_gap");
+    }
+    Ok(horizontal(actor, anchor))
+}
+
+// Opposite offsets can put the new point beyond the 51 m wire format.
+pub(super) fn segment(actor: Pos, goal: Pos) -> Pos {
+    toward(actor, goal, 45.)
+}
+
+fn toward(actor: Pos, goal: Pos, limit: f32) -> Pos {
+    let distance = horizontal(actor, goal);
+    if distance <= limit {
+        return goal;
+    }
+    let scale = limit / distance;
+    (actor.0 + (goal.0 - actor.0) * scale, goal.1, actor.2 + (goal.2 - actor.2) * scale)
 }
 
 // Neutral 0.1 s rows, byte-identical to the existing 13720 recall pulse in
@@ -91,20 +145,24 @@ pub(super) fn available() -> bool {
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
 enum State {
     Move,
+    Refresh,
     Guard,
 }
 
 fn encode(state: State, origin: Pos, heading: f32, anchor: Pos) -> Option<u32> {
     let payload = match state {
         State::Guard => 0,
-        State::Move => {
+        State::Move | State::Refresh => {
             let (dx, dz) = (anchor.0 - origin.0, anchor.2 - origin.2);
             let steps = (dx.hypot(dz) * 5.).round() as u32;
             if !(1..=255).contains(&steps) {
                 return None;
             }
             let angle = (dx.atan2(dz).to_degrees() - heading).round() as i32;
-            angle.rem_euclid(360) as u32 | steps << 9
+            // 1 << 17 alone is the old combat-leash marker. Require nonzero
+            // steps so old binders safely ignore the unsupported refresh.
+            let refresh = u32::from(state == State::Refresh) << 17;
+            refresh | angle.rem_euclid(360) as u32 | steps << 9
         }
     };
     // All-zero effects cannot be confused with a wait order. A dropped or
@@ -232,7 +290,7 @@ impl Route {
         }
         // A running target can keep the gap constant. Closing on the
         // previous goal counts if the target and the actor have both moved.
-        if d + 0.35 < previous
+        if (d + 0.35 < previous && dist3(actor, self.origin) > 0.35)
             || (dist3(self.goal, goal) > 0.5
                 && dist3(actor, self.origin) > 0.5
                 && dist3(actor, self.goal) + 0.35 < previous)
@@ -286,13 +344,68 @@ impl Route {
     }
 }
 
+// A far fixed point can fail the native path check even on a walkable
+// incline. Let native routing and both lateral probes run first. A small
+// gain resets Route's idle clock, but must not hide repeated side probes
+// on the same walk. Never treat a routing hint as the player's destination.
+#[derive(Default)]
+struct Approach {
+    probes: u8,
+    probing: bool,
+    short: bool,
+    via_origin: bool,
+}
+
+impl Approach {
+    fn next(
+        &mut self,
+        route: &mut Route,
+        actor: Pos,
+        origin: Pos,
+        goal: Pos,
+        now: u64,
+    ) -> Result<Pos, &'static str> {
+        let via = route.update(actor, goal, now)?;
+        if route.waypoint.is_some() {
+            if !self.probing {
+                self.probes = self.probes.saturating_add(1);
+            }
+            self.probing = true;
+            return Ok(via);
+        }
+        self.probing = false;
+        let gap = horizontal(actor, goal);
+        if !self.short && self.probes >= 2 && gap > 12.
+            && matches!(route.state(), "repathing" | "stalled")
+        {
+            self.short = true;
+            // When changing sides, favour the player's known ground over
+            // cutting a long diagonal across unobserved terrain.
+            self.via_origin = gap > 30.;
+            log::info!("agent position: short approach gap={gap:.1}m via_origin={}", self.via_origin);
+        }
+        if self.via_origin {
+            if horizontal(actor, origin) > 8. && horizontal(origin, goal) < gap {
+                return Ok(toward(actor, origin, 10.));
+            }
+            self.via_origin = false;
+        }
+        Ok(if self.short { toward(actor, via, 10.) } else { segment(actor, via) })
+    }
+}
+
 pub(super) struct Order {
     plan: Plan,
     anchor: Pos,
+    origin: Pos,
     host: Pos,
     actor: Pos,
     travel_origin: Pos,
     route: Route,
+    approach: Approach,
+    settle: stride::Settle,
+    lead: Option<Pos>,
+    advance: Option<scout::Advance>,
     returning: bool,
     airborne: Option<u64>,
     sent: Option<(State, Pos, u64)>,
@@ -303,6 +416,7 @@ impl Order {
         plan: &Plan,
         world: &WorldChrMan,
         chr: &mut ChrIns,
+        travel: &travel::Course,
         frame: u64,
         now: u64,
     ) -> Result<Self, &'static str> {
@@ -312,16 +426,23 @@ impl Order {
         let body = &world.main_player.as_ref().ok_or("unavailable")?.chr_ins;
         let host = pos(body).ok_or("unavailable")?;
         let actor = pos(chr).ok_or("unavailable")?;
-        let anchor = if plan.cease() { actor } else { plan.destination(body, host).ok_or("unavailable")? };
+        let anchor = if plan.cease() { actor } else { plan.destination(body, host, travel).ok_or("unavailable")? };
+        let advance = travel.stable().filter(|_| plan.mode == "scout")
+            .map(scout::Advance::new);
         gesture::reserve_position(chr, TRIGGER, frame)?;
         Ok(Self {
             plan: plan.clone(),
             anchor,
+            origin: host,
             host,
             actor,
             returning: true,
             travel_origin: actor,
             route: Route::new(actor, anchor, now),
+            approach: Approach::default(),
+            settle: stride::Settle::default(),
+            lead: None,
+            advance,
             airborne: None,
             sent: None,
         })
@@ -331,15 +452,22 @@ impl Order {
         self.route.state()
     }
 
+    pub(super) fn set_lead(&mut self, lead: Option<Pos>) {
+        // A front position has less room for a late start. Aim a little
+        // farther ahead but never move the actual arrival point.
+        let scale = 1. + self.plan.forward_m.clamp(0, 12) as f32 / 16.;
+        self.lead = lead.map(|(x, _, z)| (scale * x, 0., scale * z));
+    }
+
     pub(super) fn tick(
         &mut self,
         world: &WorldChrMan,
         chr: &mut ChrIns,
-        _field: &battle::Field,
+        travel: &travel::Course,
         frame: u64,
         now: u64,
     ) -> Option<Status> {
-        match self.update(world, chr, frame, now) {
+        match self.update(world, chr, travel, frame, now) {
             Ok(status) => status,
             Err(code) => Some(("failed", code)),
         }
@@ -349,13 +477,16 @@ impl Order {
         &mut self,
         world: &WorldChrMan,
         chr: &mut ChrIns,
+        travel: &travel::Course,
         frame: u64,
         now: u64,
     ) -> Result<Option<Status>, &'static str> {
         if crate::movement::inventory_open() {
             return Err("interrupted");
         }
-        let once = self.plan.mode == "once";
+        // Background travel ends as soon as it arrives or is hit. It must
+        // never pulse Guard or re-arm a damage watch during native combat.
+        let once = matches!(self.plan.mode.as_str(), "once" | "formation" | "scout");
         if gesture::keep_position(chr, TRIGGER, frame, !once)? {
             self.sent = None;
         }
@@ -367,13 +498,25 @@ impl Order {
         self.actor = actor;
         translate(&mut self.travel_origin, delta);
         self.route.rebase(delta);
+        if let Some((_, point, _)) = &mut self.sent {
+            translate(point, delta);
+        }
         if self.plan.cease() {
             // Do not turn a stop into a return trip after knockback.
             self.anchor = actor;
-        } else if self.plan.mode == "follow" {
-            self.anchor = self.plan.destination(body, host).ok_or("unavailable")?;
+            self.origin = actor;
+        } else if matches!(self.plan.mode.as_str(), "follow" | "formation") {
+            self.origin = host;
+            self.anchor = self.plan.destination(body, host, travel).ok_or("unavailable")?;
         } else {
+            translate(&mut self.origin, delta);
             translate(&mut self.anchor, delta);
+            if let (Some(trip), Some(axis)) = (self.advance.as_mut(), travel.stable()) {
+                if let Some(next) = trip.extend(self.origin, host, actor, self.anchor, axis) {
+                    self.anchor = next;
+                    log::info!("agent scout: extended once");
+                }
+            }
         }
         // A short hop down a slope must not abandon the order. Continue
         // checking the reservation and the world, but do not steer in air.
@@ -385,50 +528,67 @@ impl Order {
             return Ok(None);
         }
         self.airborne = None;
-        let d = dist3(actor, self.anchor);
-        // Too distant, directly above or below, or no local ground to share.
-        let height = (actor.1 - self.anchor.1).abs();
-        if d > 50. {
+        let d = gap(actor, self.origin, self.anchor).inspect_err(|reason| {
             log::info!(
-                "agent position: position_too_far mode={} gap={d:.1}m",
-                self.plan.mode
+                "agent position: {reason} mode={} gap={:.1}m height={:.1}m",
+                self.plan.mode, horizontal(actor, self.anchor), (actor.1 - self.origin.1).abs()
             );
-            return Err("position_too_far");
-        }
-        if height > 5. || (height > 2. && d < height + 1.) {
-            log::info!(
-                "agent position: height_gap mode={} gap={d:.1}m height={height:.1}m",
-                self.plan.mode
-            );
-            return Err("height_gap");
-        }
-        self.returning = self.plan.needs_move(d, self.returning) || height > 1.5;
+        })?;
+        let lead = self.lead.filter(|_| self.plan.mode == "formation");
+        let outside = lead.is_some() || self.plan.needs_move(d, self.returning);
+        let coast = self.plan.mode == "formation" && self.plan.near_m == 1
+            && self.sent.is_some() && self.settle.coast(d, now, !outside);
+        self.returning = outside || coast;
         if once && !self.returning {
+            if self.advance.is_some() && !travel.axis().is_some_and(|axis| scout::Advance::arrived(host, actor, axis)) {
+                log::info!("agent scout: stopped reason=not_ahead");
+                return Err("interrupted");
+            }
             return Ok(Some(("completed", "arrived")));
         }
         // A formation order only licenses movement. A nearby enemy must not
         // turn following or holding into an unsolicited combat order.
         let (state, goal) = if self.returning {
-            (State::Move, self.route.update(actor, self.anchor, now)?)
+            let destination = if let Some(lead) = lead {
+                let Some(point) = stride::steering(host, actor, self.anchor, lead) else {
+                    self.route.reset(actor, self.anchor, now, "approaching");
+                    return Ok(None);
+                };
+                point
+            } else {
+                self.anchor
+            };
+            let via = self.approach.next(&mut self.route, actor, self.origin, destination, now)?;
+            (State::Move, via)
         } else {
             self.travel_origin = actor;
+            self.approach = Approach::default();
             self.route.reset(actor, self.anchor, now, "holding");
             (State::Guard, self.anchor)
         };
 
+        let continuous = matches!(self.plan.mode.as_str(), "formation" | "scout")
+            && self.route.state() == "approaching"
+            && self.route.waypoint.is_none();
+        let turn = continuous && self.sent.is_some_and(|(_, old, _)| stride::hard_turn(actor, old, goal));
         let refresh = match self.sent {
             None => true,
             Some((old, point, at)) => {
                 let age = now.saturating_sub(at);
                 age >= 120
-                    && (state != old
+                    && (state != old || turn
                         || age >= 1200
                         || (state == State::Move && age >= 300 && dist3(point, goal) > 0.75))
             }
         };
         if refresh {
             let heading = senses::heading(chr).ok_or("unavailable")?;
-            let bits = encode(state, actor, heading, goal).ok_or("unreachable")?;
+            let packet = if continuous && !turn && self.sent.is_some() {
+                State::Refresh
+            } else {
+                state
+            };
+            let bits = encode(packet, actor, heading, goal).ok_or("unreachable")?;
             if !send(chr, bits, TRIGGER) {
                 return Err("unavailable");
             }
@@ -486,7 +646,7 @@ mod tests {
         }
         .valid());
         assert!(!Plan {
-            right_m: 10,
+            right_m: 30,
             ..plan("hold")
         }
         .valid());
@@ -500,6 +660,102 @@ mod tests {
             ..plan("follow")
         }
         .valid());
+    }
+
+    #[test]
+    fn scout_only_accepts_the_three_short_fixed_destinations() {
+        let mut p = Plan { chase_m: 15, ..plan("scout") };
+        for forward in [0, 12, 16, 17] {
+            for right in [-4, -3, 0, 3, 4] {
+                p.forward_m = forward;
+                p.right_m = right;
+                assert_eq!(p.valid(), [(12, -3), (12, 3), (16, 0)].contains(&(forward, right)));
+            }
+        }
+        p.forward_m = 16;
+        p.right_m = 0;
+        assert!(!Plan { near_m: 1, ..p.clone() }.valid());
+        assert!(!Plan { far_m: 6, ..p.clone() }.valid());
+        assert!(!Plan { chase_m: 16, ..p }.valid());
+    }
+
+    #[test]
+    fn expanded_radius_and_disband_validate_before_offset_math() {
+        let mut p = Plan { forward_m: -24, right_m: 18, chase_m: 50, ..plan("formation") };
+        for mode in ["hold", "once", "follow", "formation"] {
+            p.mode = mode.into();
+            assert!(p.valid());
+        }
+        p.right_m = 19;
+        assert!(!p.valid());
+        p.right_m = i32::MAX;
+        assert!(!p.valid());
+        p.right_m = 0;
+        p.forward_m = 30;
+        assert!(p.valid());
+        p.mode = "disband".into();
+        assert!(!p.valid());
+        p.forward_m = 0;
+        assert!(p.valid());
+        p.chase_m = 51;
+        assert!(!p.valid());
+    }
+
+    #[test]
+    fn slope_arrival_uses_real_horizontal_separation_and_rejects_other_floors() {
+        let host = (0., 0., 0.);
+        let goal = (0., 0., 15.);
+        assert_eq!(gap((0., 7., 15.), host, goal), Ok(0.));
+        assert_eq!(gap((0., -7., 14.), host, goal), Ok(1.));
+        assert_eq!(gap((0., 8., 15.), host, goal), Err("height_gap"));
+        assert_eq!(gap((0., 3., 0.), host, goal), Err("height_gap"));
+        assert_eq!(gap((0., 12., 25.), host, goal), Ok(10.));
+        assert_eq!(gap((0., -13., 30.), host, goal), Err("height_gap"));
+        assert_eq!(gap((0., 0., 53.), host, goal), Err("position_too_far"));
+        let from = (0., 0., -30.);
+        let to = (0., 0., 30.);
+        let via = segment(from, to);
+        assert_eq!(via, goal);
+        assert!(encode(State::Move, from, 0., via).is_some());
+    }
+
+    #[test]
+    fn only_stalled_long_walks_get_short_steps_and_keep_the_real_goal() {
+        let actor = (0., 0., 0.);
+        let goal = (0., 5., 40.);
+        let mut route = Route::new(actor, goal, 0);
+        let mut walk = Approach::default();
+        let origin = (12., 5., 16.);
+        let mut next = |now| walk.next(&mut route, actor, origin, goal, now).unwrap();
+        assert_eq!(next(1300), goal);
+        let first = next(2700);
+        assert_ne!(first.0, 0.);
+        assert_eq!(next(3900), first);
+        assert_eq!(next(4400), goal);
+        assert_ne!(next(4800).0, 0.);
+        assert_eq!(next(6500), (6., 5., 8.));
+        assert_eq!(walk.next(&mut route, actor, origin, goal, 8050), Err("no_progress"));
+        assert_eq!(route.goal, goal);
+        let mut moving = Route::new(actor, goal, 0);
+        let via = walk.next(&mut moving, origin, origin, goal, 3000).unwrap();
+        assert!((horizontal(origin, via) - 10.).abs() < 0.01);
+        assert_eq!(moving.goal, goal);
+        assert_eq!(walk.next(&mut moving, (0., 4., 34.), origin, goal, 7100), Ok(goal));
+    }
+
+    #[test]
+    fn continuation_packets_are_distinct_from_focus_and_legacy_moves() {
+        let actor = (0., 0., 0.);
+        let to = (5., 0., 0.);
+        let normal = encode(State::Move, actor, 0., to).unwrap();
+        let update = encode(State::Refresh, actor, 0., to).unwrap();
+        let mask = (1 << 18) - 1;
+        assert_eq!(normal & mask, 25 * 512 + 90);
+        assert_eq!(update & mask, (normal & mask) + 131072);
+        assert_eq!(update >> 18, 1 + (update & mask) % 7);
+        assert!((update & mask) >> 9 > 255);
+        assert_eq!(encode(State::Refresh, actor, 0., actor), None);
+        assert_eq!(encode(State::Guard, actor, 0., actor).unwrap() & mask, 0);
     }
 
     #[test]
@@ -528,6 +784,21 @@ mod tests {
         assert!(f.needs_move(4., true));
         assert!(plan("hold").needs_move(2., false));
         assert!(!plan("once").needs_move(1.2, true));
+        let tight = Plan { near_m: 1, far_m: 2, ..plan("formation") };
+        assert!(!tight.needs_move(1.25, true));
+        assert!(tight.needs_move(1.3, true));
+        assert!(!tight.needs_move(2., false));
+        assert!(tight.needs_move(2.1, false));
+    }
+
+    #[test]
+    fn turning_the_offset_toward_a_stuck_actor_is_not_movement() {
+        let actor = (0., 0., 0.);
+        let mut route = Route::new(actor, (0., 0., 25.), 0);
+        for i in 1..8 {
+            assert!(route.update(actor, (0., 0., 25. - i as f32), i * 1000).is_ok());
+        }
+        assert_eq!(route.update(actor, (0., 0., 15.), 8000), Err("no_progress"));
     }
 
     #[test]

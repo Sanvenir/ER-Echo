@@ -197,7 +197,7 @@ class Projection(unittest.TestCase):
         self.assertIn("只有明确", text)
         self.assertIn("否定、转述、提问、假设、闲聊都不行动", text)
         self.assertNotIn("必须输出 position", text)
-        self.assertIn("合距最多10米", text)
+        self.assertIn("合距最多30米", text)
         self.assertNotIn("actions 为空", text)
 
     def test_only_offer_action_with_acknowledgement_when_speech_is_enabled(self):

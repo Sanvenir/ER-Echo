@@ -10,6 +10,9 @@ from .voice_feedback import NUMBERS
 
 
 _SLOT = rf"(?:第)?(10|[1-9{NUMBERS}])号"
+_FREE_DRAFT = re.compile(r"(?:以后|今后|从现在起)，?我(?:喊|说|叫)")
+_FREE_CALL = re.compile(r"口令，? *([\u3400-\u9fff]{2,8})")
+_BLOCKED = object()
 _DRAFT = re.compile(
     rf"(?:{_SLOT}，?)?(?:以后|今后|从现在起)，?我(?:喊|说|叫)"
     rf"(?:「([^」]+)」|“([^”]+)”|([\u3400-\u9fff]{{2,8}}?))(?:的时候|时)?，?"
@@ -73,11 +76,13 @@ def _pin(row, field, targets):
     return scope(field), tools, tuple(actors)
 
 
-def _label(row):
+def _label(row, *, free=False):
     names = "、".join(f"{s}号" for s in row["slots"])
     action = PREFERENCES[row["verb"]]
     if row["verb"] == "protect":
         action += "（有威胁时护卫，否则尝试跟随）"
+    if free:
+        return f'自由说「口令{row["phrase"]}」或用 F3、文字输入「{row["phrase"]}」→ {names}一次归队'
     return f'完整说「{row["phrase"]}」→ {names}{action}'
 
 
@@ -87,11 +92,15 @@ class Binding:
     pin: tuple
     at: int
     key: str = ""
+    free: bool = False
 
 
 class Pacts:
-    def __init__(self, folder, show):
+    def __init__(self, folder, show, *, free_available=False):
         self.show = show
+        self.free_available = free_available
+        self.free_enabled = False
+        self._used_free = False
         self.counter = self.revision = self.serial = 0
         self.recent = {}
         self.active = {}
@@ -157,14 +166,48 @@ class Pacts:
             self.draft = None
         return draft or self.active.get(phrase)
 
+    def classify_free(self, text, *, alternatives):
+        """Never let an expired, ambiguous or unapproved call fall through as an ordinary order."""
+        if not self.free_available:
+            return None
+        phrase = _plain(text)
+        if self.free_enabled and _FREE_DRAFT.search(phrase):
+            self.draft = None
+            return _BLOCKED if alternatives else _DRAFT.fullmatch(phrase) or _BLOCKED
+        if "口令" in phrase:
+            call = _FREE_CALL.fullmatch(phrase)
+            # A replacement host may be using the same conversation. Reserve
+            # complete calls even before opt-in so a past pact cannot leak in.
+            if not call and not self._used_free:
+                return None
+            entry = self.active.get(call[1]) if call else None
+            if (self.free_enabled and not alternatives and entry and entry.free
+                    and entry.row["verb"] == "recall"):
+                return entry
+            return _BLOCKED
+        if self.free_enabled:
+            if self.draft and self.draft.free and phrase in (
+                    self.draft.row["phrase"], "确认", "同意", "确认约定", "撤销约定"):
+                return _BLOCKED
+            if phrase in self.active and self.active[phrase].free:
+                return _BLOCKED
+        return None
+
     def authorized(self, host, current):
         entry = current.pact
-        return (current.pact_revision == self.revision and current.start_ms >= entry.at
+        return (isinstance(entry, Binding)
+                and (current.source != "free" or self.free_enabled and entry.free
+                     and host.semantic and host.allow_speech_provider and len(host.targets) == 1
+                     and entry.row["verb"] == "recall")
+                and current.pact_revision == self.revision and current.start_ms >= entry.at
                 and self.active.get(entry.row["phrase"]) is entry and self._bound(entry, host))
 
     def resolve(self, host, current):
         """Run on the writer after event catch-up. Return a bound short order or nothing."""
         entry = current.pact
+        if entry is _BLOCKED:
+            self.show("ignored", "未触发约定。输入 /pacts 查看已确认的口令。")
+            return
         if (current.pact_revision != self.revision or not self._ready(host)
                 or host._now() - current.final["at_ms"] >= 1900):
             self.show("stale", "约定或战况已变化，这句话未执行。")
@@ -174,12 +217,18 @@ class Pacts:
                     or entry.pin != _pin(entry.row, current.field, host.targets)):
                 self.show("stale", "绑定已变化，这句话未执行。")
                 return
-            self.show("matched", f"匹配约定 {entry.key}，正在核验当前执行条件。", key=entry.key)
+            if current.source != "free":
+                self.show("matched", f"匹配约定 {entry.key}，正在核验当前执行条件。", key=entry.key)
             return entry.row
         self.draft = None
         row = _parse(entry, host.targets)
         if not row:
             self.show("invalid", "请用 2 至 8 个汉字作口令，避开指令、疑问、否定和多个点名。")
+            return
+        free = current.source == "free"
+        if free and (not self.free_enabled or len(host.targets) != 1
+                     or row["verb"] != "recall" or "口令" in row["phrase"]):
+            self.show("unavailable", "自由对话仅支持当前队友一次归队，例如「以后我喊月光就回来」。")
             return
         pin = _pin(row, host.field, host.targets)
         if not pin or pin != _pin(row, current.field, host.targets):
@@ -188,7 +237,12 @@ class Pacts:
         if row["phrase"] in self.active:
             self.show("conflict", "这个口令已有约定，请先用 /pacts 查看并撤销。")
             return
-        self.draft = Binding(row, pin, host._now())
+        self.draft = Binding(row, pin, host._now(), free=free)
+        if free:
+            self.show("draft", "归队草案 · " + _label(row, free=True) +
+                      "。60 秒内键入 /agree 仅本场生效，/revoke 放弃。自由对话由 DSH 判断是否在叫我。",
+                      slots=row["slots"], verb=row["verb"], free=True)
+            return
         self.show("draft", "约定草案 · " + _label(row) +
                   "。只认文字和按键语音，直接指令优先。60 秒内输入 /agree 仅本场生效，"
                   "/agree keep 保存供跨局重绑，/revoke 放弃草案。生效后用 /revoke 编号 撤销。",
@@ -196,17 +250,42 @@ class Pacts:
 
     def manage(self, host, action, arg):
         self.observe(host)
+        if action == "/pacts" and arg in ("on", "off"):
+            if not self.free_available:
+                self.show("unavailable", "自由对话约定需 DSH 单号位并已允许共享转写。")
+                return
+            if arg == "on":
+                if not self.free_enabled:
+                    self.revision += 1
+                self.free_enabled = self._used_free = True
+                self.show("free", "已开启自由对话归队约定。试说「以后我喊月光就回来」，核对草案后键入 /agree。",
+                          enabled=True)
+            else:
+                if self.free_enabled:
+                    self.revision += 1
+                self.free_enabled = False
+                if self.draft and self.draft.free:
+                    self.draft = None
+                self.active = {p: e for p, e in self.active.items() if not e.free}
+                self.show("free", "已关闭自由对话约定，已清除由此建立的草案和约定。已发出的任务需另行停止。",
+                          enabled=False)
+            return
         if action == "/pacts" and not arg:
             items = {e.key: e.row for e in self.active.values()}
             active = set(items)
             items.update({str(k): row for k, row in self.saved.rows().items()})
             lines = []
             if self.draft:
-                lines.append("待确认 · " + _label(self.draft.row) + " · /agree 或 /agree keep")
+                confirm = "/agree" if self.draft.free else "/agree 或 /agree keep"
+                lines.append("待确认 · " + _label(self.draft.row, free=self.draft.free) + " · " + confirm)
             for key, row in items.items():
                 state = ("本场有效" if key.startswith("t") else "已保存，本场有效") if key in active else "待重绑"
-                lines.append(f"{key} · {state} · {_label(row)} · " +
+                free = key in active and self.active[row["phrase"]].free
+                lines.append(f"{key} · {state} · {_label(row, free=free)} · " +
                              ("" if key in active else f"/bind {key} · ") + f"/revoke {key}")
+            if self.free_available:
+                lines.append("自由对话归队约定已开启，完整说「口令」加约定词，/pacts off 关闭。"
+                             if self.free_enabled else "自由对话归队约定已关闭，/pacts on 开启。")
             self.show("pacts", "\n".join(lines) or "当前没有约定。", count=len(items), active=len(active))
             return
         if action == "/revoke" and not arg:
@@ -227,11 +306,16 @@ class Pacts:
         if not self._ready(host):
             self.show("stale", "请等到当前队友已授权且战况更新，再确认或绑定。")
             return
+        free = False
         if action == "/agree" and arg in ("", "keep"):
             if not self.draft:
                 self.show("missing", "没有可确认的草案。")
                 return
             row = self.draft.row
+            free = self.draft.free
+            if free and (arg or not self.free_enabled):
+                self.show("unavailable", "自由对话约定仅限本场，请键入 /agree。")
+                return
             key = None
         elif action == "/bind" and re.fullmatch(r"[1-9]\d{0,8}", arg):
             row, key = self.saved.rows().get(int(arg)), arg
@@ -258,8 +342,8 @@ class Pacts:
                 self.counter += 1
                 key = f"t{self.counter}"
         self.draft = None
-        self.active[row["phrase"]] = Binding(row, pin, host._now(), key)
+        self.active[row["phrase"]] = Binding(row, pin, host._now(), key, free=free)
         self.revision += 1
         self.offer("preference", row["slots"], row["verb"])
         duration = "仅本场有效" if key.startswith("t") else "已保存，换场后须 /bind " + key
-        self.show("bound", f"约定 {key} · {_label(row)} · {duration} · /revoke {key}", key=key)
+        self.show("bound", f"约定 {key} · {_label(row, free=free)} · {duration} · /revoke {key}", key=key)

@@ -681,18 +681,37 @@ local function castGoal(ai, mode)
     return true
 end
 
-local function positionCommand(ai)
+local function positionCommand(ai, inFlight)
     local payload = agentPacket(ai)
     if not payload then return 0 end
     if payload == 0 then return 3 end -- stay here
     if payload == 131072 then return 4 end -- inside the combat leash
+    -- Only 13752 on the same active move can refresh a point. The reserved
+    -- combat packet above has no steps. Ordinary moves retain their old form.
+    local refresh = payload > 131072
+    if refresh then
+        if not inFlight then return 0 end
+        payload = payload - 131072
+    end
     local steps = math.floor(payload / 512)
     local angle = payload - steps * 512
     if angle >= 360 or steps < 1 or steps > 255 then return 0 end
     if angle > 180 then angle = angle - 360 end
     ai:SetStringIndexedNumber("EchoPositionAngle", angle)
     ai:SetStringIndexedNumber("EchoPositionSteps", steps)
-    return 2
+    return 2, refresh
+end
+
+local function capturePosition(ai)
+    -- The angle and distance refer to this instant's pose. Never defer a
+    -- refresh to a later Logic call or recapture it after the actor moves.
+    local steps = ai:GetStringIndexedNumber("EchoPositionSteps")
+    if steps > 0 then
+        ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF,
+            ai:GetStringIndexedNumber("EchoPositionAngle"), steps / 5, AI_SPA_DIR_TYPE_TargetF)
+        ai:SetStringIndexedNumber("EchoPositionSteps", 0)
+    end
+    return ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0)
 end
 
 -- These IDs only drive this companion's NPC animation. The player input
@@ -732,15 +751,7 @@ local function agentGoal(ai, mode)
             return true
         end
     elseif action == 2 then
-        -- Capture once per update. Replans while approaching must not
-        -- advance the target from the companion's new location.
-        local steps = ai:GetStringIndexedNumber("EchoPositionSteps")
-        if steps > 0 then
-            ai:SetAIFixedMoveTargetSpecifyAngle(TARGET_SELF,
-                ai:GetStringIndexedNumber("EchoPositionAngle"), steps / 5, AI_SPA_DIR_TYPE_TargetF)
-            ai:SetStringIndexedNumber("EchoPositionSteps", 0)
-        end
-        if ai:CheckDoesExistPath(POINT_AI_FIXED_POS, AI_DIR_TYPE_CENTER, 0) then
+        if capturePosition(ai) then
             ai:AddTopGoal(GOAL_COMMON_ApproachTarget, 1, POINT_AI_FIXED_POS, 0.35, TARGET_SELF, false, -1)
             return true
         end
@@ -778,11 +789,11 @@ local function agentInterrupt(ai, goal, mode, activation)
         if previous ~= 0 then ai:SetStringIndexedNumber("EchoAgent", 0) end
         return nil
     end
-    local action = 0
+    local action, refresh = 0, false
     if activation then
         if ai:GetSpecialEffectActivateInterruptId(13752) and ai:HasSpecialEffectId(TARGET_SELF, 13752)
             and agentAllowed(ai, mode, 2, previous >= 2 and previous <= 4) then
-            action = positionCommand(ai)
+            action, refresh = positionCommand(ai, previous == 2 and not ai:IsInterupt(INTERUPT_Damaged))
         elseif ai:GetSpecialEffectActivateInterruptId(13720) and ai:HasSpecialEffectId(TARGET_SELF, 13720) then
             action = 1
         elseif ai:GetSpecialEffectActivateInterruptId(13721) and ai:HasSpecialEffectId(TARGET_SELF, 13721) then
@@ -799,6 +810,9 @@ local function agentInterrupt(ai, goal, mode, activation)
     end
     if action ~= 0 and agentAllowed(ai, mode, action, action >= 2 and action <= 4 and previous >= 2 and previous <= 4) then
         if action == previous and (action == 1 or action == 3 or action == 4) then return false end
+        -- Let the current approach continue until its ordinary renewal.
+        -- An unreachable refresh must clear the previous movement instead.
+        if refresh and capturePosition(ai) then return false end
         ai:SetStringIndexedNumber("EchoAgent", action)
         -- A previous group order may have ended just before this pulse,
         -- without another native replan in between.

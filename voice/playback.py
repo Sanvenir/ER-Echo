@@ -80,6 +80,9 @@ class Playback:
     def is_echo(self, text, started_ms):
         return self._echo.is_echo(text, started_ms)
 
+    def echo_stats(self, start_ms, end_ms):
+        return self._echo.stats(start_ms, end_ms)
+
     def _notify(self, part, state, *, at_ms=None, **extra):
         if state not in ("stopped", "released"):
             self._status = state

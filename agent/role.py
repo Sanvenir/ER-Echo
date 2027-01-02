@@ -59,13 +59,17 @@ def focus(mode, enemy_id=None, *, protect=100, assist=0, finish=0, spread=0, cha
 
 
 def position(mode, forward_m=0, right_m=0):
+    near, far = (1, 2) if mode == "formation" else (2, 5)
     return dict(action="position", plan=dict(mode=mode, forward_m=forward_m, right_m=right_m,
-                near_m=2, far_m=5, chase_m=15))
+                near_m=near, far_m=far, chase_m=15))
 
 
 def can_cease(field, targets):
     return (len(targets) == 1 and field["abilities"].get("position")
-            and any(a["target"] == targets[0] and a.get("native_combat") is True
+            and any(a["target"] == targets[0] and (
+                        a.get("native_combat") is True or
+                        field["abilities"].get("formation") and a.get("exclusive")
+                        and a.get("combat_order") == "free" and a.get("formation", {}).get("state") == "moving")
                     and not a.get("task_id") and alive(a) for a in field["party"]))
 
 
@@ -120,13 +124,25 @@ def _priorities(field):
                                  e["distance_m"] if e["distance_m"] is not None else math.inf))
 
 
+def pursuit_height_ok(actor, target, extended):
+    """Allow a slope, never infer reachability merely from matching floors."""
+    height = abs(actor["y"] - target["y"])
+    if not extended:
+        return height <= 6
+    horizontal = math.hypot(actor["x"] - target["x"], actor["z"] - target["z"])
+    return (height <= 12 and (height <= 6 or horizontal >= height * 2)
+            and (height <= 2 or math.hypot(height, horizontal) >= height + 1))
+
+
 def focus_options(field, targets, protect_only=False):
     """Apply the game's player-centered leash and companion-relative height check."""
     if not targets or not field["abilities"].get("focus"):
         return []
+    extended = field["abilities"].get("formation", False)
+    limit = 50 if extended else 35
     actors = [a for a in field["party"] if a["target"] in targets]
     if len(actors) != len(targets) or any(
-            not alive(a) or not a["pos"] or a["distance_m"] is None or a["distance_m"] > 37
+            not alive(a) or not a["pos"] or a["distance_m"] is None or a["distance_m"] > limit + 2
             for a in actors):
         return []
     player = field["player"]
@@ -136,8 +152,8 @@ def focus_options(field, targets, protect_only=False):
     count = 0
     for contact in _priorities(field):
         distance = contact["distance_m"]
-        if (distance is None or distance > 35 or not contact["pos"]
-                or any(abs(contact["pos"]["y"] - a["pos"]["y"]) > 6 for a in actors)):
+        if (distance is None or distance > limit or not contact["pos"]
+                or any(not pursuit_height_ok(a["pos"], contact["pos"], extended) for a in actors)):
             continue
         threat = player_threat(player, contact)
         if protect_only and not threat:
@@ -145,8 +161,8 @@ def focus_options(field, targets, protect_only=False):
         # A moving player or enemy can cross the initial distance + 3 m
         # within one attack. Scoped controllers use the whole permitted area.
         # Older games retain their original, shorter engagement contract.
-        radius = (35 if all(a.get("exclusive") for a in actors)
-                  else min(35, max(15, math.ceil(max(distance, outer) + 3))))
+        radius = (limit if all(a.get("exclusive") for a in actors)
+                  else min(limit, max(15, math.ceil(max(distance, outer) + 3))))
         enemy = contact["enemy_id"]
         options.append(focus("force", enemy, chase_m=radius))
         if not protect_only:
@@ -388,6 +404,10 @@ def choices(role, field, pending, evidence=False, explicit=False, *, events=(), 
                 options.append(position("retreat"))
                 if actor["combat_order"] != "free":
                     options.append(position("resume"))
+                elif abilities.get("formation"):
+                    options.append(position("formation", -3, 0))
+                if abilities.get("formation") and actor.get("formation"):
+                    options.append(position("disband"))
         if abilities.get("cast") or abilities.get("set_rule"):
             options.extend(magic_choices(field, targets, protect_only, tactical=role.tactical))
     if can_gesture and (explicit or role.proactive) and (role.tactical or "cast" in abilities):
@@ -406,7 +426,7 @@ def observation(role, field, targets, events, pending, result):
     def member(actor):
         if actor is None:
             return None
-        public = {k: v for k, v in actor.items() if k != "task_id"}
+        public = {k: v for k, v in actor.items() if k not in ("task_id", "travel_heading_deg")}
         for key in ("enemy_id", "attacker_id", "order_enemy_id"):
             if key in public and public[key] not in contacts:
                 public[key] = None
@@ -430,7 +450,7 @@ def _integers(obj, bounds):
 
 def valid_policy(policy, protect_only=False):
     bounds = {key: (0, 100) for key in WEIGHTS}
-    bounds.update(hold_ms=(0, 5000), chase_m=(3, 35))
+    bounds.update(hold_ms=(0, 5000), chase_m=(3, 50))
     if (not isinstance(policy, dict) or policy.keys() != bounds.keys() | {"mode", "enemy_id"}
             or not _integers(policy, bounds)):
         return False
@@ -444,17 +464,21 @@ def valid_policy(policy, protect_only=False):
 
 
 def valid_plan(plan, protect_only=False):
-    bounds = dict(forward_m=(-10, 10), right_m=(-10, 10), near_m=(1, 6),
-                  far_m=(2, 12), chase_m=(3, 35))
+    bounds = dict(forward_m=(-30, 30), right_m=(-30, 30), near_m=(1, 6),
+                  far_m=(2, 12), chase_m=(3, 50))
     if (not isinstance(plan, dict) or plan.keys() != bounds.keys() | {"mode"}
-            or plan["mode"] not in ("once", "hold", "follow", "cease", "retreat", "resume") or not _integers(plan, bounds)):
+            or plan["mode"] not in ("once", "hold", "follow", "cease", "retreat", "resume",
+                                    "formation", "disband", "scout") or not _integers(plan, bounds)):
         return False
+    if plan["mode"] == "scout":
+        return (not protect_only and (plan["forward_m"], plan["right_m"]) in ((16, 0), (12, -3), (12, 3))
+                and (plan["near_m"], plan["far_m"], plan["chase_m"]) == (2, 5, 15))
     radius_squared = plan["forward_m"] ** 2 + plan["right_m"] ** 2
-    if plan["mode"] in ("cease", "retreat", "resume") and radius_squared:
+    if plan["mode"] in ("cease", "retreat", "resume", "disband") and radius_squared:
         return False
     if protect_only and (plan["mode"] != "follow" or radius_squared > 9 or plan["far_m"] > 6):
         return False
-    return radius_squared <= 100 and plan["near_m"] < plan["far_m"] <= plan["chase_m"]
+    return radius_squared <= 900 and plan["near_m"] < plan["far_m"] <= plan["chase_m"]
 
 
 def _magic_allowed(item, slots, options, protect_only):
@@ -493,6 +517,9 @@ def _tactic_allowed(item, options, protect_only, slots):
                         and a["policy"]["enemy_id"] == p["enemy_id"] for a in options))
     if kind == "position":
         p = item.get("plan")
+        if isinstance(p, dict) and p.get("mode") == "scout":
+            return (item.keys() - {"slots"} == {"action", "plan"} and valid_plan(p, protect_only)
+                    and any(a.get("action") == kind and a.get("plan") == p for a in options))
         return (item.keys() - {"slots"} == {"action", "plan"} and valid_plan(p, protect_only)
                 and any(a["action"] == kind and a["plan"]["mode"] == p["mode"] for a in options))
     return False

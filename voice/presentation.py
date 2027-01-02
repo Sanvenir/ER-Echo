@@ -122,6 +122,9 @@ class Replies:
     def is_echo(self, text, started_ms):
         return bool(self.player and self.player.is_echo(text, started_ms))
 
+    def echo_stats(self, start_ms, end_ms):
+        return self.player.echo_stats(start_ms, end_ms) if self.player else {}
+
     def interrupt(self, at_ms=None):
         if self.parts:
             if at_ms is not None:

@@ -3,6 +3,7 @@ import re
 
 from .host import low
 from .role import cast, equipped_spells, player_threat, spell_error, visible
+from .voice_scout import Scout, unsafe_reason
 
 
 def offensive(item):
@@ -28,7 +29,7 @@ def threats(field):
 def separated(field, targets):
     # Only the new, exclusively controlled companion needs travel decisions.
     # Permission to deliberate never implies an order to follow.
-    return any(a["target"] in targets and a.get("exclusive")
+    return any(a["target"] in targets and a.get("exclusive") and not a.get("formation")
                and (a.get("distance_m") or 0) >= 8 and not a.get("task_id")
                for a in field["party"])
 
@@ -56,6 +57,7 @@ class Tactics:
         self.next_heal = 0
         self.uncertain_heal = False
         self.next_return = 0
+        self.scout = Scout()
 
     @staticmethod
     def member(field, targets):
@@ -80,7 +82,8 @@ class Tactics:
             task = pending.get(task_id)
             if (len(pending) != 1 or not task or task.detached or task.cancel_sent
                     or not task.receipt or task.targets != targets or not low_now
-                    or not (task.number in self.automatic and task.tool == "focus"
+                    or not (task.number in self.automatic and (
+                                task.tool == "focus" or (task.tactic or {}).get("plan", {}).get("mode") == "scout")
                             or (task.tactic or {}).get("plan", {}).get("mode") == "retreat"
                             and all(r["code"] == "following" for r in task.receipt["outcomes"]))):
                 return
@@ -116,6 +119,13 @@ class Tactics:
         self.quiet_until = now + 30000
 
     def submitted(self, intent, now, automatic):
+        if intent.get("plan", {}).get("mode") == "scout":
+            # A discretionary walk must not delay a fresh emergency decision.
+            self.scout.dispatched()
+            return
+        self.scout.reset_walk()
+        if not automatic:
+            self.scout.clear_lead()
         if automatic:
             self.next_check = now + 6000
         elif intent.get("action") in ("cancel", "recall"):
@@ -126,6 +136,13 @@ class Tactics:
     def completed(self, request, rows, now, field):
         # Never repeat an unknown write. Only a terminal, observed failure can
         # invite an alternative, and an alternative cannot itself start a chain.
+        if ((request.tactic or {}).get("plan", {}).get("mode") == "scout"
+                and request.number in self.automatic):
+            if len(rows) == 1 and (rows[0]["state"], rows[0]["code"]) == ("completed", "arrived"):
+                self.scout.arrived(now)
+            elif any(r["state"] in ("failed", "expired") for r in rows):
+                self.scout.failed(now)
+            return
         if not any(r["state"] in ("failed", "expired") for r in rows):
             return
         if request.tool not in ("focus", "position", "cast", "move"):
@@ -149,16 +166,38 @@ class Tactics:
             return False
         if self.fallback:
             return True
-        return now >= self.next_check and (self.danger(field, targets) or separated(field, targets))
+        return now >= self.next_check and (self.danger(field, targets) or self.travel(field, targets, now))
+
+    def travel(self, field, targets, now):
+        leading = self.scout.leading(field, self.member(field, targets), now)
+        return not leading and separated(field, targets)
+
+    def _scout_blocker(self, field, targets, now):
+        # next_check paces repeated combat or regroup decisions. A completed
+        # automatic recall need not cost the next opportunity to walk ahead.
+        if not field["abilities"].get("scout") or not field["abilities"].get("position"):
+            return "unsupported"
+        if now < self.quiet_until or self.fallback:
+            return "quiet"
+        if self.danger(field, targets):
+            return "danger"
+        return unsafe_reason(field, self.member(field, targets))
+
+    def scout_safe(self, field, targets, now):
+        return self._scout_blocker(field, targets, now) is None
+
+    def scout_reason(self, field, targets, now, *, returning=False):
+        return (self._scout_blocker(field, targets, now)
+                or self.scout.reason(self.member(field, targets), now, returning=returning))
 
     def interruptible_follow(self, pending, field, targets):
-        # A confirmed self-chosen follow may give way to a combat decision.
+        # A confirmed self-chosen walk may give way to a combat decision.
         # Never replace a player's formation, an unobserved write, or a new actor.
         if len(pending) != 1 or not self.danger(field, targets):
             return False
         key, task = next(iter(pending.items()))
         return bool(task.tool == "position" and task.number in self.automatic
-                    and (task.tactic or {}).get("plan", {}).get("mode") == "follow"
+                    and (task.tactic or {}).get("plan", {}).get("mode") in ("follow", "scout")
                     and not task.cancel_sent and not task.detached and task.receipt
                     and all(row["state"] in ("accepted", "running") for row in task.receipt["outcomes"])
                     and task.targets == targets
@@ -174,7 +213,7 @@ class Tactics:
         if now < self.quiet_until:
             return []
         active = threats(field)
-        travel = separated(field, targets)
+        travel = self.travel(field, targets, now)
         urgent = self.danger(field, targets)
         if not (self.fallback or reconsider or urgent or travel):
             return []
@@ -184,6 +223,10 @@ class Tactics:
         result = []
         for item in items:
             action = item["action"]
+            # Distance to the player alone is not evidence of falling behind:
+            # a forward scout can be exactly where the player wants them.
+            if actor.get("formation") and action == "recall":
+                continue
             # On games that support native combat, autonomous travel uses
             # one-shot recall. A standing formation would suppress battle
             # on arrival. Explicit player formations remain unchanged.

@@ -26,7 +26,9 @@ description: 使用 ER Echo 1.0～1.2 宿主的一次公开观察扮演绑定队
 - gesture.expression 可选 point、beckon、point_down、cheer、happy、rest、calm。前两种只表演，不代表玩家命令。rest 和 calm 均为坐下（92），hold_ms 取 0（默认 3 秒）或 500～10000，其他取 0。动作受时效约束。战斗、受击、菜单优先，延误的庆祝直接放弃，holding 和 ending 尚未播完。
 - B/protect 自主施法只治疗玩家，规则只用于救援玩家，表情只开放 point 和 beckon。
 
-- focus.policy 的 force 限时强制集火，prefer 优先攻击，只能选当前公开的具体 E 编号。weights 让游戏连续评分，enemy_id 必须为 null。protect、assist、finish、spread 各 0～100，分别衡量保护玩家、配合集火、收割、分散。weights 至少一项非零。hold_ms 为 0～5000，chase_m 为 3～35。
-- position.plan 的 once 前往一次性相对地点，hold 驻守初始点，follow 持续跟随玩家。forward_m 与 right_m 各为 -10～10 米，前与右为正，合偏移不超过 10 米。near_m 为 1～6，far_m 为 2～12，chase_m 为 3～35，满足 near_m < far_m ≤ chase_m。
+- focus.policy 的 force 限时强制集火，prefer 优先攻击，只能选当前公开的具体 E 编号。weights 让游戏连续评分，enemy_id 必须为 null。protect、assist、finish、spread 各 0～100，分别衡量保护玩家、配合集火、收割、分散。weights 至少一项非零。hold_ms 为 0～5000，chase_m 为 3～50，按当前候选给出的范围执行。
+- position.plan 的 once 前往一次性相对地点，hold 驻守初始点，follow 在任务有效期内跟随。forward_m 与 right_m 各为 -30～30 米，前与右为正，合偏移不超过 30 米。near_m 为 1～6，far_m 为 2～12，chase_m 为 3～50，满足 near_m < far_m ≤ chase_m。
+- 仅在玩家明确要求且当前 actions 提供时使用 formation 维持相对站位、disband 解除阵型。formation_set 表示设定生效，成员的 formation.state 为 holding 才表示当前已到位。moving 正在调整，paused 暂离，blocked 受阻。无需周期性重发。
+- 仅在独立探路事件里从当前提供的 scout 选项择一或沉默。不能修改偏移、在闲聊时自行下令，也不能声称已确认前方安全。
 - B/protect 自主选敌仅可使用 actions 中的 force，固定到公开且正在攻击玩家或最近 5 秒明确伤害过玩家的目标。没有证据就不发起选敌。只有 protect 权重可非零，禁止自行改为 prefer 或 weights。站位只允许 follow，偏移至多 3 米且 far_m 至多 6 米。
 - 单个战术默认作用于整个绑定组。可加 `"slots":[2]` 限定其子集。若需不同分工，返回 `{"orders":[...]}`，数组中每项是完整的 focus、position、cast、set_rule 或命名表情对象并带非空 slots。各组不得重叠或越权。未列出的队员保持原状。

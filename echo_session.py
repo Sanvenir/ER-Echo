@@ -143,7 +143,8 @@ class SessionOptions:
         folder = directory(provider, identity, self.args.role_test)
         if self.peer:
             self.peer.journal = Journal(folder, self.args.role_test)
-        return Pacts(folder, self._display)
+        free = self.args.provider == "dsh" and self.args.share_transcript and len(slot_key) == 1
+        return Pacts(folder, self._display, free_available=free)
 
     def _display(self, state, message, **details):
         # Free text belongs solely on the local interactive console. Never
@@ -223,12 +224,24 @@ class SessionOptions:
         action, arg = parts[0], parts[1] if len(parts) == 2 else ""
         try:
             if action == "/v4" and not arg:
-                self._display("help", "说「以后我喊救命就回来」起草。/agree 仅本场，/agree keep 跨局保存。\n"
-                              "/pacts 查看，/bind 编号 重绑，/revoke 编号 撤销。\n"
-                              "/recent 查看本场候选，/memory on 允许角色在相关对话中读取选中摘要和补充。\n"
-                              "/remember 候选编号 [补充] 保存，/memories 查看，/correct 编号 [补充] 更正，"
-                              "/forget 编号 删除，/memory off 停用。")
+                help_text = ("键入或按 F3 说「以后我喊救命就回来」起草。/agree 仅本场，/agree keep 保存模板。\n"
+                             "/pacts 查看，/bind 编号 重绑，/revoke 放弃草案，/revoke 编号 撤销。\n"
+                             "/recent 查看本次接管的近期记录。")
+                if self.cli.host.pacts.free_available:
+                    help_text += ("\n自由对话输入 /pacts on，试说「以后我喊月光就回来」。核对草案后 60 秒内键入 "
+                                  "/agree，再说「口令月光」，由 DSH 判断是否归队。仅限本场，/pacts off 关闭。")
+                if self.peer and self.peer.journal:
+                    help_text += ("\n/memory on 允许角色在相关对话中读取选中摘要和补充。"
+                                  "/remember 候选编号 [补充] 保存，/memories 查看，/correct 编号 [补充] 更正，"
+                                  "/forget 编号 删除，/memory off 停用。")
+                else:
+                    help_text += "\n当前入口未接入跨局共同经历。"
+                self._display("help", help_text)
             elif action in ("/pacts", "/agree", "/bind", "/revoke"):
+                if action == "/pacts" and arg == "on" and (
+                        not self.cli.speech or self.cli.speech.mode != "free"):
+                    self._display("unavailable", "请先选择 DSH 自由对话并允许共享转写。")
+                    return True
                 self.cli.host.pacts.manage(self.cli.host, action, arg)
             elif action in ("/recent", "/memory", "/memories", "/remember", "/correct", "/forget"):
                 self._memory(action, arg)
@@ -347,6 +360,7 @@ class SessionOptions:
         elif action == "/role" and len(fields) == 2 and fields[1] in self.roles:
             self.key = fields[1]
             h.reconfigure(role=self.role(h.role.mode, h.role.goal), reset=True)
+            h.companion_name = self.roles[self.key].get("name", self.name)
             h.pacts = self.notebook()
             self.voice()
             if c.speech:

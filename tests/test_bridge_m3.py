@@ -37,6 +37,54 @@ def gesture(name, hold=0):
 
 
 class Contract12(unittest.TestCase):
+    def test_travel_direction_is_optional_and_only_on_the_player(self):
+        frame = deepcopy(EXAMPLE["frame"])
+        frame["abilities"].update(travel_heading=True, scout=True)
+        check("frame", frame)
+        for heading in (-180, -2.5, 0, 180):
+            frame["player"]["travel_heading_deg"] = heading
+            check("frame", frame)
+            self.assertTrue(valid("frame", frame))
+        for heading in (181, -181, "90", True, None):
+            frame["player"]["travel_heading_deg"] = heading
+            self.assertFalse(valid("frame", frame))
+        del frame["player"]["travel_heading_deg"]
+        frame["party"][0]["travel_heading_deg"] = 0
+        self.assertFalse(valid("frame", frame))
+
+    def test_scout_requires_one_short_fixed_choice(self):
+        for f, r in ((16, 0), (12, -3), (12, 3)):
+            p = dict(mode="scout", forward_m=f, right_m=r, near_m=2, far_m=5, chase_m=15)
+            self.assertTrue(valid_call(action("position", "short", ttl=8000, plan=p)))
+        for changes in (dict(right_m=0), dict(forward_m=16), dict(right_m=True),
+                        dict(far_m=7), dict(chase_m=25), dict(near_m=1)):
+            self.assertFalse(valid_call(action("position", "bad", plan=p | changes)))
+        self.assertFalse(valid_call(action("position", "long", ttl=8001, plan=p)))
+        call = deepcopy(action("position", "multi", plan=p))
+        call["arguments"]["targets"].append({"slot": 1, "actor_id": "A1"})
+        self.assertFalse(valid_call(call))
+
+    def test_only_bounded_observed_formation_is_projected(self):
+        message = deepcopy(EXAMPLE)
+        f = message["frame"]
+        f["abilities"]["formation"] = True
+        row = f["party"][0]["formation"] = dict(state="moving", forward_m=18, right_m=-24)
+        for status in ("moving", "holding", "paused", "blocked"):
+            row["state"] = status
+            self.assertTrue(valid("frame", f))
+            check("frame", f)
+        for changes in (dict(forward_m=19), dict(right_m=1.0), dict(state="unknown"), dict(order="private")):
+            f["party"][0]["formation"] = row | changes
+            self.assertFalse(valid("frame", f))
+
+    def test_dialogue_generation_is_optional_and_not_command_authority(self):
+        frame = EXAMPLE["frame"]
+        self.assertTrue(valid("frame", frame))
+        self.assertTrue(valid("frame", dict(frame, dialogue_generation=1)))
+        for value in (0, -1, True, 1.0, "A2", None, {}, 2**53):
+            self.assertFalse(valid("frame", dict(frame, dialogue_generation=value)))
+        self.assertFalse(valid("context", dict(frame["context"], dialogue_generation=1)))
+
     def test_shared_handshakes_and_version_bound_proofs(self):
         self.assertEqual(VERSION, "1.2")
         self.assertEqual(len(TOOLS), 12)
@@ -112,6 +160,97 @@ class Contract12(unittest.TestCase):
 
 
 class M3Processes(unittest.IsolatedAsyncioTestCase):
+    async def test_scout_needs_uncommitted_actor_on_both_snapshots(self):
+        async with running("session", slots=(2,)) as (server, folder), host(folder, "session") as client:
+            self.bridge, self.client, self.dll = server.bridge, client, DLL()
+            self.addAsyncCleanup(self.dll.close)
+            await until(lambda: self.bridge.owner is not None)
+            await self.dll.connect(server.game_port, contract="1.2", scoped=True)
+            message = deepcopy(EXAMPLE)
+            frame = message["frame"]
+            frame["abilities"]["formation"] = True
+            actor = frame["party"][0]
+            actor.update(exclusive=True, combat_order="free", native_combat=True)
+            plan = dict(mode="scout", forward_m=16, right_m=0, near_m=2, far_m=5, chase_m=15)
+            await self.bridge.send(self.dll, message)
+            old = (await client.call(FIELD))["data"]
+            frame["context"].update(snapshot_seq=11, sample_ms=10100)
+            frame["abilities"]["scout"] = True
+            await self.bridge.send(self.dll, message)
+            view = (await client.call(FIELD))["data"]
+            self.assertEqual(await client.call(action("position", "late", old, plan=plan)), error("unsupported"))
+            await self.submit(action("position", "step", view, plan=plan), "completed", "arrived")
+            frame["context"].update(snapshot_seq=12, sample_ms=10200)
+            actor["formation"] = dict(state="holding", forward_m=3, right_m=0)
+            await self.bridge.send(self.dll, message)
+            self.assertEqual(await client.call(action("position", "changed", view, plan=plan)), error("unsupported"))
+
+    async def test_persistent_position_over_real_bridge(self):
+        async with running("session", slots=(2,)) as (server, folder), host(folder, "session") as client:
+            self.bridge, self.client, self.dll = server.bridge, client, DLL()
+            self.addAsyncCleanup(self.dll.close)
+            await until(lambda: self.bridge.owner is not None)
+            await self.dll.connect(server.game_port, contract="1.2", scoped=True)
+            original = deepcopy(EXAMPLE)
+            await self.bridge.send(self.dll, original)
+            plan = dict(mode="formation", forward_m=15, right_m=0, near_m=1, far_m=2, chase_m=15)
+            view = (await client.call(FIELD))["data"]
+            self.assertEqual(await client.call(action("position", "unsupported", view, plan=plan)),
+                             error("unsupported"))
+            frame = original["frame"]
+            frame["context"].update(snapshot_seq=11, sample_ms=10100)
+            frame["abilities"]["formation"] = True
+            await self.bridge.send(self.dll, original)
+            view = (await client.call(FIELD))["data"]
+            await self.submit(action("position", "front", view, plan=plan), "completed", "formation_set")
+            frame["context"].update(snapshot_seq=12, sample_ms=10200)
+            frame["party"][0].update(exclusive=True, combat_order="free", native_combat=False,
+                                    formation=dict(forward_m=15, right_m=0, state="moving"))
+            await self.bridge.send(self.dll, original)
+            view = (await client.call(FIELD))["data"]
+            self.assertEqual(view["party"][0]["formation"]["state"], "moving")
+            await self.submit(action("position", "stop", view, plan=dict(plan, mode="cease", forward_m=0)),
+                              "running", "holding")
+            await self.submit(action("position", "clear", view, plan=dict(plan, mode="disband", forward_m=0)),
+                              "completed", "formation_cleared")
+
+    async def test_dialogue_generation_only_reaches_single_slot_session_owner(self):
+        for mode, slots in (("session", (2,)), ("session", (1, 2)), ("mcp", (2,))):
+            with self.subTest(mode=mode, slots=slots):
+                async with running(mode, slots=slots) as (server, folder), host(folder, mode) as client:
+                    await until(lambda: server.bridge.owner is not None)
+                    dll = DLL()
+                    self.addAsyncCleanup(dll.close)
+                    await dll.connect(server.game_port, contract="1.2", scoped=True)
+                    message = deepcopy(EXAMPLE)
+                    frame = message["frame"]
+                    frame["dialogue_generation"] = 7
+                    await server.bridge.send(dll, message)
+                    view = (await client.call(FIELD))["data"]
+                    check("battlefield", view)
+                    self.assertNotIn("dialogue_generation", view["context"])
+                    if mode != "session" or len(slots) != 1:
+                        self.assertNotIn("dialogue_generation", view)
+                        await dll.close()
+                        continue
+                    self.assertEqual(view["dialogue_generation"], 7)
+                    async with host(folder, "get_battlefield") as observer:
+                        self.assertNotIn("dialogue_generation", (await observer.call(FIELD))["data"])
+                    frame["context"].update(snapshot_seq=11, sample_ms=10100)
+                    frame["grants"] = []
+                    frame["party"] = []
+                    await server.bridge.send(dll, message)
+                    absent = (await client.call(FIELD))["data"]
+                    self.assertEqual(absent["dialogue_generation"], 7)
+                    self.assertEqual(absent["grants"], [])
+                    self.assertEqual(await client.call(cast()), error("not_granted"))
+                    frame["context"].update(snapshot_seq=12, sample_ms=10200)
+                    del frame["dialogue_generation"]
+                    await server.bridge.send(dll, message)
+                    self.assertNotIn("dialogue_generation", (await client.call(FIELD))["data"])
+                    self.assertTrue(dll.business.empty())
+                    await dll.close()
+
     async def submit(self, call, state, code, ref=None):
         expected = deepcopy(call)
         if ref:

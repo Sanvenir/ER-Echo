@@ -21,6 +21,8 @@ class Monitor(unittest.IsolatedAsyncioTestCase):
         api.session = 4
         api.kernel = self.kernel = Mock()
         api.wts = Mock()
+        api.user = Mock()
+        api.user.FindWindowW.return_value = None
         self.enterContext(patch.object(game, "_Windows", return_value=api))
         self.images = {}
         self.created = {}
@@ -73,6 +75,37 @@ class Monitor(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(started.is_set())
         self.kernel.WaitForSingleObject.assert_not_called()
         self.kernel.CloseHandle.assert_called_once_with(1)
+
+    async def test_window_hint_only_with_expected_game_and_same_session(self):
+        def write(value):
+            def store(_arg, ptr):
+                ct.cast(ptr, w.LPDWORD)[0] = value
+                return 1
+            return store
+
+        user = self.api.user
+        user.FindWindowW.return_value = 2026
+        user.GetWindowThreadProcessId.side_effect = write(31)
+        self.kernel.ProcessIdToSessionId.side_effect = write(3)
+        with self.assertRaises(TimeoutError):
+            await game.wait_game_exit(START, None, timeout=0)
+        user.FindWindowW.assert_not_called()
+        with self.assertRaises(TimeoutError):
+            await game.wait_game_exit(START, EXE, timeout=0)
+        user.FindWindowW.assert_called_once_with("ELDEN RING™", None)
+        self.kernel.OpenProcess.assert_not_called()
+        self.kernel.ProcessIdToSessionId.side_effect = write(4)
+        for when, path in ((START - 100, EXE), (START, r"C:\Other\eldenring.exe")):
+            self.created[31], self.images[31] = when, path
+            with self.assertRaises(TimeoutError):
+                await game.wait_game_exit(START, EXE, timeout=0)
+        self.kernel.WaitForSingleObject.assert_not_called()
+        self.images[31] = EXE
+        self.kernel.WaitForSingleObject.side_effect = [258, 0]
+        started = asyncio.Event()
+        await game.wait_game_exit(START, EXE, timeout=0, poll=.001, started=started)
+        self.assertTrue(started.is_set())
+        self.assertEqual(self.kernel.CloseHandle.call_args_list, [call(31)] * 3)
 
     async def test_late_game_without_known_path_and_uac_limited_access(self):
         asyncio.get_running_loop().call_soon(self.snapshot, (4, 7, "eldenring.exe"))

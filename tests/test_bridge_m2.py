@@ -55,10 +55,10 @@ class Schema11(unittest.TestCase):
             call["arguments"]["policy"].update(values)
             return call
         for mode in ("force", "prefer"):
-            self.assertTrue(valid_call(policy(mode=mode, hold_ms=5000, chase_m=35)))
+            self.assertTrue(valid_call(policy(mode=mode, hold_ms=5000, chase_m=50)))
             self.assertFalse(valid_call(policy(mode=mode, enemy_id=None)))
         for bad in (dict(protect=101), dict(assist=-1), dict(finish=True), dict(spread=0.0),
-                    dict(mode="weights"), dict(hold_ms=5001), dict(chase_m=2), dict(chase_m=36),
+                    dict(mode="weights"), dict(hold_ms=5001), dict(chase_m=2), dict(chase_m=51),
                     dict(enemy_id="T7"), dict(enemy_id="E0"), dict(enemy_id="E01"),
                     dict(enemy_id="E1\n"), dict(hold_ms=-1), dict(mode="nearest")):
             self.assertFalse(valid_call(policy(**bad)), bad)
@@ -79,22 +79,23 @@ class Schema11(unittest.TestCase):
         for x, y in ((1, 0), (0, -1), (False, 0)):
             plan.update(forward_m=x, right_m=y)
             self.assertFalse(valid_call(call))
-        for mode in ("once", "hold", "follow"):
+        for mode in ("once", "hold", "follow", "formation"):
             call = position(snapshot()["frame"])
             plan = call["arguments"]["plan"]
-            plan.update(mode=mode, forward_m=-6, right_m=8, near_m=6, far_m=12, chase_m=12)
+            plan.update(mode=mode, forward_m=-18, right_m=24, near_m=6, far_m=12, chase_m=12)
             self.assertTrue(valid_call(call))
             check("positionCall", call)
-            for bad in (dict(right_m=9), dict(forward_m=-11), dict(right_m=1.0),
+            for bad in (dict(right_m=25), dict(forward_m=-31), dict(right_m=1.0),
                         dict(near_m=0), dict(far_m=6), dict(chase_m=11), dict(mode="walk"),
-                        dict(near_m=7), dict(far_m=13), dict(chase_m=36), dict(debug=True)):
+                        dict(near_m=7), dict(far_m=13), dict(chase_m=51), dict(debug=True)):
                 broken = deepcopy(call)
                 broken["arguments"]["plan"].update(bad)
                 self.assertFalse(valid_call(broken), bad)
 
     def test_revision_codes(self):
         for state, codes in (("running", ("targeting", "tracking", "holding", "following", "moving")),
-                             ("completed", ("arrived", "target_down")), ("expired", ("deadline",)),
+                             ("completed", ("arrived", "target_down", "formation_set", "formation_cleared")),
+                             ("expired", ("deadline",)),
                              ("failed", ("target_lost", "unreachable", "no_contact",
                                          "target_too_far", "pursuer_too_far", "position_too_far",
                                          "position_changed", "height_gap", "no_progress"))):
@@ -151,7 +152,7 @@ class TacticalProcesses(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await client.call(focus(view, "E1")), error("not_found"))
             self.assertEqual(await client.call(focus(view, "T71")), error("invalid"))
             invalid = position(view)
-            invalid["arguments"]["plan"].update(forward_m=8, right_m=8)
+            invalid["arguments"]["plan"].update(forward_m=24, right_m=24)
             self.assertEqual(await client.call(invalid), error("invalid"))
             self.assertTrue(dll.business.empty())
 

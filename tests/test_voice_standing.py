@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import unittest
 
-from agent.role import Role, cast, choices, focus, position, rule
+from agent.role import Role, can_cease, cast, choices, focus, position, rule
 from agent.voice_tactics import Tactics, offensive
 from test_role_host import A2
 from test_role_tactics import receipt
@@ -19,6 +19,25 @@ def field(mode="free", distance=3.4):
 
 
 class Standing(unittest.TestCase):
+    def test_formation_does_not_trigger_self_recall_or_disable_stand_down(self):
+        role = Role((2,), "C", tactical=True)
+        f = field(distance=21)
+        f["abilities"]["formation"] = True
+        actor = f["party"][1]
+        actor.update(native_combat=False, occupancy="position",
+                     formation=dict(forward_m=15, right_m=-5, state="moving"))
+        self.assertFalse(self.t.ready(f, [A2], 60000))
+        self.assertTrue(can_cease(f, [A2]))
+        explicit = choices(role, f, {}, explicit=True)
+        self.assertIn(position("disband"), explicit)
+        self.assertIn(position("cease"), explicit)
+        self.assertIn({"action": "recall"}, explicit)
+        self.t.fallback = True
+        self.assertNotIn({"action": "recall"}, self.t.options(choices(role, f, {}), f, [A2], 60000))
+        actor.update(combat_order="cease")
+        self.assertFalse(can_cease(f, [A2]))
+        self.assertNotIn(position("formation", -3, 0), choices(role, f, {}, explicit=True))
+
     def setUp(self):
         self.t = Tactics()
         self.f = field("retreat", 9)

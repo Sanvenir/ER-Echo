@@ -10,9 +10,10 @@ import voice_contract as wire
 
 from .host import Host, ObservationUnavailable, Stopped, low, scope
 from .role import (Role, alive, can_cease, cast, choices, equipped_spells, expression_safe, focus, intent_kind,
-                   observation, player_threat, position, spell_error, visible)
+                   observation, player_threat, position, pursuit_height_ok, spell_error, visible)
 from .stdio import project_history
 from .voice_feedback import Feedback, FRESH_MS, NUMBERS, follow_up
+from .voice_scout import choices as scout_choices
 from .voice_social import Social
 from .voice_tactics import STOP, Tactics, fighting_at_expiry, offensive, stand_down
 
@@ -79,6 +80,7 @@ class Utterance:
     playback: int = 0
     provider_revision: int = 0
     position_base: int | None = None
+    placement: object | None = None
     reading: str | None = None
     spoken_alias: str | None = None
     pact_revision: int = 0
@@ -196,7 +198,7 @@ _HINTS = {
     "group_blocked": "本次未下达治疗指令，请点名能施法的队友。",
     "no_lock": "请先锁定要攻击的敌人，再说「打这个」。",
     "height_gap": "我和目标高差太大，先找个同层的位置吧。",
-    "target_too_far": "目标离你超过三十五米了，得再靠近一些。",
+    "target_too_far": "目标离你太远了，得再靠近一些。",
     "pursuer_too_far": "我离你太远，得先归队。",
     "lock_changed": "锁定目标已经变化，请重新指定。",
     "stale": "战况已经过期，请重说。",
@@ -217,6 +219,7 @@ _HINTS = {
     "possible_heal": "你是要治疗吗？请明确说「奶我」或点名治疗。",
     "position_reference": "无法确认之前的站位。请重新说方向，例如「去我右边两米」。",
     "position_range": "这次调整会超出站位范围，请换个位置。",
+    "formation_stopped": "我还在停战，先让我恢复自由战斗吧。",
     "unclear_direction": "没有听清方向，请重说左右和距离，例如「去我右侧两米」。",
     "unclear_review": "是问之前的治疗吗？可以说「刚才治疗结果怎么样」。",
 }
@@ -389,11 +392,14 @@ class VoiceHost(Host):
         self.pacts = pacts if self.local_commands else None
         self.allow_speech_provider = allow_speech_provider
         self.semantic = semantic
+        self.companion_name = None
+        self._last_formation = None
         self._scope_slots = role.slots
         self.paused = False
         self._waiting_for_frame = False
         self._social = Social(conversation, self._now())
         self._tactics = Tactics()
+        self._scout_wait = (None, 0)
         self._spoken_feedback = spoken_feedback
         self._coalesce = coalesce_feedback
         self._feedback = (Feedback(coalesce=coalesce_feedback, companion=role.tactical)
@@ -488,6 +494,7 @@ class VoiceHost(Host):
             return
         self._provider_revision += 1
         self._waiting.clear()
+        self._tactics.scout.reset_walk()
         self._drop("provider changed")
         if self._model_writing:
             self._sending = None
@@ -540,6 +547,10 @@ class VoiceHost(Host):
 
     def _drop(self, reason=None):
         if self.turn:
+            if self.turn.command == "scout":
+                self._tactics.scout.aborted(self._now())
+                if reason:
+                    self._scout_log("dropped", reason, turn=self.turn.request["turn"])
             task, self.turn = self.turn.task, None
             self._cancelled.add(task)
             task.add_done_callback(self._retire)
@@ -610,6 +621,7 @@ class VoiceHost(Host):
         self._receipts.clear()
         self._social.reset(self._now())
         self._tactics = Tactics()
+        self._scout_wait = (None, 0)
         self.low_seen = False
         self.history_floor = self.field["context"]["sample_ms"]
         self.retired.update(self.issued)
@@ -704,7 +716,8 @@ class VoiceHost(Host):
             if (turn <= self._last_start or self.clock() - self.observed >= 1.9
                     or at < self._binding_ms):
                 return False
-            self._drop_advice()
+            if message["source"] != "free":
+                self._drop_advice()
             self._last_start = turn
             self._passive = None
             current = Utterance(turn, at, deepcopy(self.field), self.observed, message["source"])
@@ -713,7 +726,10 @@ class VoiceHost(Host):
                 current.pact_revision = self.pacts.revision
             passive = current.source in ("wake", "open", "free")
             if self._feedback:
-                self.interrupt_playback("new input", tentative=passive)
+                # Automatic free capture can still turn out to be noise or
+                # echo. Don't invalidate the last reply until a real final.
+                if current.source != "free":
+                    self.interrupt_playback("new input", tentative=passive)
                 current.playback = self._feedback.version
             # A capture callback can reach the loop after a newer observation.
             # Its lock cannot establish which enemy the player meant at onset.
@@ -738,7 +754,8 @@ class VoiceHost(Host):
                 if speech_names is not None and current.source != "ptt":
                     return False
                 current.final = dict(message)
-                if self.role.tactical and stand_down(message["text"]):
+                if (self.role.tactical and not (self.semantic and current.source == "free")
+                        and stand_down(message["text"])):
                     self._tactics.stop(self._now())
                 # A voice captured in the room is not necessarily speaking to
                 # this character. Do not turn a matching substring or short
@@ -754,12 +771,22 @@ class VoiceHost(Host):
                         and can_cease(current.field, self.targets)):
                     # Only the dedicated PTT control can stop native combat locally.
                     current.instruction = CHAT
+                if self.semantic and self.role.tactical and len(self.targets) == 1:
+                    from .voice_formation import parse
+                    current.placement = parse(message["text"], current.field, self.targets, name=self.companion_name)
+                    if (not ambient and current.placement and current.placement.error == "position_reference"
+                            and current.instruction.kind == "position" and self._standing_order(current)):
+                        current.placement = None  # Prefer the existing timed order's incremental adjustment.
+                    if current.placement:
+                        # A parsed offset only constrains the invitation. The
+                        # provider can still decline or choose to stay silent.
+                        current.instruction = CHAT
                 if (self._feedback and current.instruction == CHAT
                         and follow_up(message["text"].translate(WIDE_DIGITS))):
                     current.instruction = Instruction("review")
                 self.emit("voice_input", dict(input_turn=current.turn, epoch=self.epoch,
                           origin=current.source, kind=current.instruction.kind))
-                if speech_names is not None:
+                if speech_names is not None and not current.placement:
                     from .voice_transcript import interpret
                     reading = interpret(message["text"], speech_names, uncertain_name=uncertain_name,
                                         field=current.field, targets=self.targets)
@@ -772,6 +799,7 @@ class VoiceHost(Host):
                 if self.dialogue and not ambient:
                     self.dialogue.reserve_address(current, uncertain=uncertain)
                 if uncertain:
+                    self._drop_advice()
                     if self._passive:
                         self._passive = None
                     else:
@@ -785,23 +813,38 @@ class VoiceHost(Host):
                     return True
                 if self._passive:
                     self._passive = None
-                    if self._feedback and not ambient and current.playback == self._feedback.version:
-                        # A verified final, unlike background speech or an echo,
-                        # takes precedence over the previous task's narration.
-                        self._feedback.interrupt()
+                    if self._feedback and current.playback == self._feedback.version:
+                        if current.source == "free":
+                            # Stop playback now. A model may still choose silence,
+                            # so retain independent evidence from earlier writes.
+                            self.interrupt_playback("new input", tentative=ambient)
+                        elif not ambient:
+                            self._feedback.interrupt()
                         current.playback = self._feedback.version
                     self._interrupt(current)
                 if (self.pacts and current.source in ("text", "ptt") and current.instruction == CHAT
                         and not alternatives and not uncertain_name and current.reading is None):
                     current.pact = self.pacts.classify(message["text"])
-                if (not ambient and not current.pact and self.dialogue and current.reading is None
+                elif self.pacts and current.source == "free" and self.semantic and self.allow_speech_provider:
+                    current.pact = self.pacts.classify_free(message["text"], alternatives=alternatives)
+                if (not ambient and not current.pact and not current.placement
+                        and self.dialogue and current.reading is None
                         and self.dialogue.needs_context(current)):
                     self._resolving = asyncio.create_task(
                         self.dialogue.resolve(current, self.targets, self._now()))
         self._last_ms = at
         return True
 
+    @property
+    def _free_pending(self):
+        return self._passive is not None and self._passive.source == "free"
+
     def _wait_timeout(self):
+        if self._free_pending:
+            # A completed decision or queued final can't be consumed yet.
+            # Don't spin on Host's zero timeout, but still poll due receipts.
+            due = min((r.poll_at for r in self.pending.values()), default=None)
+            return 30 if due is None else min(30, max(0, int((due - self.clock()) * 1000)))
         if self._input and self._input.final:
             if self._resolving and not self._resolving.done():
                 return min(15, super()._wait_timeout())
@@ -893,6 +936,10 @@ class VoiceHost(Host):
 
     async def _snapshot(self, *, initial=False):
         field = await super()._snapshot(initial=initial)
+        formation = self.formation()
+        if formation != self._last_formation:
+            self._last_formation = formation
+            self.emit("formation", formation or {"state": "off"})
         if self.pacts:
             self.pacts.observe(self)
         if self.dialogue and self.ready and not self.paused:
@@ -906,6 +953,13 @@ class VoiceHost(Host):
                          or visible(field).get(lock, {}).get("hp", 0) == 0):
                 utterance.lock_lost = True
         return field
+
+    def formation(self):
+        """Only report a position actually observed on the current authorized actor."""
+        if self.ready and self.role.tactical and self.field and len(self.targets) == 1:
+            actor = Tactics.member(self.field, self.targets)
+            if actor and actor.get("exclusive") and actor.get("formation"):
+                return dict(actor["formation"])
 
     def _merge(self, events):
         if (self.conversation or self.pacts or self._waiting) and any(
@@ -1015,7 +1069,15 @@ class VoiceHost(Host):
             self.result = None
             await super()._advance(finished, True)  # Original-ID queries only.
             return
-        if (self._advice and self._advice.done() and not draining
+        # Free capture is tentative. Track travel through it, including real
+        # turns and threats. The read-only gate below still blocks dispatch.
+        if (self._scout_gate(observing=True) is None
+                and self._tactics.scout_safe(self.field, self.targets, self._now())):
+            self._tactics.scout.observe(self.field, self._now())
+        else:
+            self._tactics.scout.reset_walk()
+        holding = self._free_pending
+        if (self._advice and self._advice.done() and not draining and not holding
                 and self.cursor == self.field["cursor"]):
             job, self._advice = self._advice, None
             try:
@@ -1033,18 +1095,20 @@ class VoiceHost(Host):
                 self._drop_context()
                 self.emit("discard", "expired input")
                 return
-            if (current.final and self.cursor == self.field["cursor"]
+            if (current.final and not holding and self.cursor == self.field["cursor"]
                     and (not draining or (self.conversation and self.local_commands
-                                            and (current.pact or current.instruction.kind in LOCAL)))):
+                                            and (current.pact and current.source != "free"
+                                                 or current.instruction.kind in LOCAL)))):
                 self._cue = current.playback
                 if current.pact:
                     rule = self.pacts.resolve(self, current)
                     if not rule:
                         self._input = None
                         return
-                    # From here this is exactly the current player's short
-                    # command. No stored target, lock, spell, task or authority.
-                    current.instruction = Instruction(rule["verb"], tuple(rule["slots"]))
+                    # Room audio must still go through the model. Only typed
+                    # and push-to-talk invocations become local short orders.
+                    current.instruction = (CHAT if current.source == "free"
+                                           else Instruction(rule["verb"], tuple(rule["slots"])))
                 if self._resolving:
                     if not self._resolving.done():
                         await super()._advance(finished, draining)
@@ -1072,7 +1136,8 @@ class VoiceHost(Host):
                     self.emit("speech_context", dict(turn=current.turn, kind=current.reading))
                 if self.conversation:
                     self._social.engaged(self._now())
-                    if command == "chat" and not (self.semantic and current.source in ("free", "wake")):
+                    if (command == "chat" and not current.placement
+                            and not (self.semantic and current.source in ("free", "wake"))):
                         if (current.source != "text" and not current.reading
                                 and (hint := _speech_hint(current.final["text"]))):
                             self._input = None
@@ -1128,7 +1193,49 @@ class VoiceHost(Host):
                 and not self.turn.low_alert
                 and any(e["kind"] == "player_low_hp" for e in self.events)):
             self._drop("low hp")
-        await super()._advance(finished, draining)
+        # Use the existing read-only path during free capture. Expiry and
+        # original-ID polling continue. Abort leaves the same decision to be
+        # checked against the next live frame, final preempts it in feed().
+        await super()._advance(finished, draining or holding)
+
+    def _scout_gate(self, *, observing=False):
+        if not (self.semantic and self.role.tactical and self.role.mode == "C"
+                and self.role.slots != "all" and len(self.targets) == 1 and self.ready and not self.paused):
+            return "unsupported"
+        if self._input or (self._passive and not (observing and self._free_pending)):
+            return "input"
+        if self._waiting or self.pending or self.events or self.result or (self.turn and self.turn.command != "scout"):
+            return "busy"
+        if self.cursor != self.field["cursor"] or not self._fresh(self.field["context"], self.observed):
+            return "stale"
+        return None
+
+    def _scout_log(self, stage, reason, **extra):
+        # Relative distances only. Don't persist movement samples, headings or text.
+        if self.field and self.field.get("player"):
+            actor = Tactics.member(self.field, self.targets)
+            if actor and actor.get("distance_m") is not None:
+                extra["distance_m"] = round(actor["distance_m"], 1)
+                lead = self._tactics.scout.lead_m(self.field, actor)
+                if lead is not None:
+                    extra["lead_m"] = round(lead, 1)
+        self.emit("scout", dict(stage=stage, reason=reason, **extra))
+
+    def _scout_ready(self, *, returning=False, observing=False):
+        now = self._now()
+        reason = self._scout_gate(observing=observing) or self._tactics.scout_reason(
+            self.field, self.targets, now, returning=returning)
+        if reason is None:
+            return True
+        if returning and self.turn:
+            self._scout_log("invalid", reason, turn=self.turn.request["turn"])
+        elif (not returning and reason != "unsupported" and not self.pending
+              and self.field["player"].get("action") == "moving"):
+            previous, after = self._scout_wait
+            if reason != previous and now >= after:
+                self._scout_wait = (reason, now + 3000)
+                self._scout_log("waiting", reason)
+        return False
 
     async def _autonomous(self):
         if self._waiting:
@@ -1167,6 +1274,8 @@ class VoiceHost(Host):
                  and self._tactics.ready(self.field, self.targets, now))
         if self.events or self.result or alert or idle or check or (fresh and self.role.proactive):
             await self._begin(initial_low=alert, idle=idle)
+        elif self._scout_ready():
+            await self._begin(scout=True)
 
     def _decision(self, action, utterance, request=None):
         if (self._feedback and action not in ("say", "silent")
@@ -1536,12 +1645,12 @@ class VoiceHost(Host):
         reason = "unavailable"
         if not target or not target["hp"]:
             reason = "lock_changed"
-        elif (target.get("distance_m") or 0) > 35:
+        elif (target.get("distance_m") or 0) > (50 if field["abilities"].get("formation") else 35):
             reason = "target_too_far"
-        elif actor and (actor.get("distance_m") or 0) > 37:
+        elif actor and (actor.get("distance_m") or 0) > (52 if field["abilities"].get("formation") else 37):
             reason = "pursuer_too_far"
         elif (actor and actor.get("pos") and target.get("pos")
-              and abs(actor["pos"]["y"] - target["pos"]["y"]) > 6):
+              and not pursuit_height_ok(actor["pos"], target["pos"], field["abilities"].get("formation"))):
             reason = "height_gap"
         self._hint(reason, slots)
 
@@ -1591,7 +1700,7 @@ class VoiceHost(Host):
                 return False
             else:
                 mode = "once"
-        if f*f + r*r > 100:
+        if f*f + r*r > 900:
             self._hint("position_range", inst.slots)
             return False
         utterance.instruction = replace(inst, placement=(mode, f, r))
@@ -1629,7 +1738,7 @@ class VoiceHost(Host):
                 item["policy"].update(assist=100, protect=0)
             yield item
 
-    async def _begin(self, retry=False, initial_low=False, *, utterance=None, idle=False):
+    async def _begin(self, retry=False, initial_low=False, *, utterance=None, idle=False, scout=False):
         if self._input is not utterance or self._closed or self.paused:
             return
         if self._waiting and not utterance:
@@ -1670,7 +1779,15 @@ class VoiceHost(Host):
         data["tactical"] = self.role.tactical
         tactical_event = self.role.tactical and not utterance
         fallback = tactical_event and self._tactics.fallback
-        if tactical_event:
+        if scout:
+            if not tactical_event or idle or initial_low or not self._scout_ready():
+                return
+            # No position template is added to ordinary conversation, idle
+            # chatter or combat. Only this movement event offers these picks.
+            command = "scout"
+            data["actions"] = scout_choices()
+            data["can_speak"] = False
+        elif tactical_event:
             data["actions"] = []
             if (self.role.proactive and (not self.pending or redirect) and not idle and not self._passive
                     and (self._tactics.ready(field, self.targets, self._now()) or initial_low)):
@@ -1699,10 +1816,29 @@ class VoiceHost(Host):
             data["actions"] = list(self._player_choices(utterance))
             if self.semantic and utterance.source in ("free", "wake"):
                 source = utterance.source
-            if self.semantic and command == "chat":
+            if utterance.pact and source == "free":
+                # A confirmed phrase narrows this invitation to a single
+                # live recall. Never offer the usual unrestricted menu here.
+                if not self.pacts.authorized(self, utterance):
+                    self.emit("discard", "pact changed")
+                    return
+                data["actions"] = [a for a in choices(self.role, field, self.pending, explicit=True,
+                                                      events=self.events, player_priority=True)
+                                   if a == {"action": "recall"}]
+                if not data["actions"]:
+                    self._hint("unsupported")
+                    return
+                # The draft and keyboard confirmation stay local. Explain the
+                # match on this turn only, within the existing persona budget.
+                match = (" 仅本轮：玩家已用键盘确认归队约定，本句完整匹配该口令。"
+                         "玩家单独说出这句口令就是在叫你现在归队一次，无需再点名或补说动作。"
+                         "若是背景音、转述、否定或听不清则沉默。下轮不沿用。")
+                data["persona"] = data["persona"][:1024 - len(match)] + match
+                command = "interpret"
+            elif self.semantic and command == "chat":
                 from .voice_semantics import candidates, eligible
-                stopping = self.role.tactical and (stand_down(utterance.final["text"])
-                                                   or _short(utterance.final["text"]).kind == "cancel")
+                stopping = self.role.tactical and not utterance.placement and (
+                    stand_down(utterance.final["text"]) or _short(utterance.final["text"]).kind == "cancel")
                 check = utterance
                 if stopping:
                     # Reuse the ordinary quote, address, hypothesis and negation
@@ -1710,9 +1846,13 @@ class VoiceHost(Host):
                     message = STOP.sub("停止", utterance.final["text"])
                     check = replace(utterance, final=dict(utterance.final, text=message))
                 if eligible(check, self.targets):
+                    if utterance.placement and utterance.placement.error not in (None, "readonly"):
+                        self._hint(utterance.placement.error)
+                        return
                     data["actions"] = list(candidates(self.role, field, self.pending, self.events,
-                                                      utterance.lock_lost, text="" if stopping else utterance.final["text"]))
-                    if (self._waiting and position("cease") not in data["actions"]
+                                                      utterance.lock_lost, text="" if stopping else utterance.final["text"],
+                                                      name=self.companion_name))
+                    if (self._waiting and not utterance.placement and position("cease") not in data["actions"]
                             and not any(a["action"] == "cancel" for a in data["actions"])):
                         data["actions"].append({"action": "cancel"})
                     if stopping:
@@ -1756,15 +1896,23 @@ class VoiceHost(Host):
             request = wire.event("decide", self.sid, self._decision_id, self.epoch,
                                  at_ms=utterance.final["at_ms"] if utterance else self._now(),
                                  source=source, text=utterance.final["text"] if utterance else "",
-                                 budget_ms=BUDGET_MS, view=wire.project(data))
+                                 budget_ms=4000 if scout else BUDGET_MS, view=wire.project(data))
         except ValueError:
             self.emit("discard", "invalid voice observation")
             self.events.clear()
             self.result = None
             return
         if (self.conversation or tactical_event) and not utterance:
+            idle_at = self._social.idle_at
             self._social.invited(self._now(), self.events, urgent=alert)
-            if tactical_event and data["actions"]:
+            if scout:
+                # Count against the normal model budget without suppressing
+                # existing social or emergency wakeups.
+                self._social.idle_at = idle_at
+                self._tactics.scout.invited(self._now())
+                self._scout_wait = (None, 0)
+                self._scout_log("invited", "ready", turn=request["turn"])
+            elif tactical_event and data["actions"]:
                 self._tactics.invited(self._now())
         if utterance:
             # No original text or audio in diagnostics or the panel. Only
@@ -1789,6 +1937,8 @@ class VoiceHost(Host):
             turn.interrupted = True
         if turn.low_alert and not low(self.field["player"]):
             self._drop("recovered")
+        elif turn.command == "scout" and not self._scout_ready(returning=True, observing=True):
+            self._drop("scout changed")
         elif turn.command == "lock" and turn.utterance.lock_lost:
             self._drop("target changed")
         elif self._now() - turn.request["at_ms"] >= turn.request["budget_ms"]:
@@ -1838,12 +1988,41 @@ class VoiceHost(Host):
         req = turn.request
         if (turn.task.cancelled() or req["epoch"] != self.epoch or self._closed or self.paused
                 or self._bound_role is not self.role or not self.ready):
+            if turn.command == "scout":
+                self._tactics.scout.aborted(self._now())
             self.emit("discard", "invalidated")
             return
         try:
-            intent = wire.accept(req, turn.task.result(), at_ms=self._now())
+            reply = turn.task.result()
+            intent = wire.accept(req, reply, at_ms=self._now())
         except (OSError, ValueError, TimeoutError, RecursionError, TypeError):
+            if turn.command == "scout":
+                self._tactics.scout.aborted(self._now())
             self.emit("discard", "model_error")
+            return
+        if turn.command == "scout":
+            # Do not use the ordinary speech selector: it permits offset
+            # adjustments. A scout is one exact, still-safe choice or silence.
+            if not intent:
+                self._tactics.scout.declined(self._now())
+                self._scout_log("declined", "silent", turn=req["turn"])
+                self._decision("silent", None, req)
+            elif (intent != reply["intent"] or intent not in req["view"]["actions"] or intent not in scout_choices()
+                  or self._now() - req["at_ms"] >= 4000 or not self._scout_ready(returning=True)):
+                self._tactics.scout.aborted(self._now())
+                self.emit("discard", "unavailable")
+            else:
+                before = self.submissions
+                self._scout_log("chosen", "ready", turn=req["turn"], forward_m=intent["plan"]["forward_m"],
+                                right_m=intent["plan"]["right_m"])
+                await self._apply(intent, None, req, self.field["context"], self.observed)
+                if self.submissions == before and req["epoch"] == self.epoch:
+                    self._tactics.scout.aborted(self._now())
+            return
+        if turn.utterance and turn.utterance.pact and req["source"] == "free" and (
+                not self.pacts.authorized(self, turn.utterance) or self._passive
+                or turn.utterance.turn != self._last_input or self._now() - req["at_ms"] >= 4000):
+            self.emit("discard", "pact changed")
             return
         review = (req["source"] == "review"
                   or getattr(self.decide, "verified_recall", None) == wire.identity(req))
@@ -1891,13 +2070,17 @@ class VoiceHost(Host):
         if kind in ("silent", "say"):
             danger = any(e["kind"] in DANGER for e in self.events)
             stale_event = (danger if self.conversation else turn.interrupted)
-            if (kind == "say" and self._feedback
-                    and (turn.playback != self._feedback.version or self._passive
-                         or (explicit and danger)
-                         or (not explicit and not turn.low_alert
-                             and (stale_event or self._now() - req["at_ms"] >= FRESH_MS)))):
-                self.emit("discard", "stale speech")
-                return
+            if kind == "say" and self._feedback:
+                # Multiple guards can fire together (e.g. another voice onset
+                # during a hit). Keep that distinction without logging a line.
+                guards = dict(interrupted=turn.playback != self._feedback.version,
+                              listening=bool(self._passive),
+                              danger=bool(danger if explicit else not turn.low_alert and stale_event),
+                              expired=not explicit and not turn.low_alert and self._now() - req["at_ms"] >= FRESH_MS)
+                if any(guards.values()):
+                    self.emit("speech_drop", dict(turn=req["turn"], epoch=req["epoch"], **guards))
+                    self.emit("discard", "stale speech")
+                    return
             self._decision(kind, turn.utterance, req)
             if kind == "say":
                 if self.conversation:
@@ -1948,12 +2131,16 @@ class VoiceHost(Host):
                 self._hint("unverified_task")
                 return
             live = candidates(self.role, self.field, self.pending, self.events, current.lock_lost,
-                              text="" if kind == "cancel" or stand_down(current.final["text"])
+                              text="" if kind == "cancel" or (not current.placement and stand_down(current.final["text"]))
                               or intent.get("plan", {}).get("mode") == "cease"
-                              else current.final["text"])
+                              else current.final["text"], name=self.companion_name)
             plan = select(intent, req["view"]["actions"], live, bound_slot=self.targets[0]["slot"])
             if plan is None:
                 self._hint("unsupported")
+                return
+            from .voice_formation import permits
+            if not permits(current.placement, plan, self.field, self.targets):
+                self._hint("position_reference")
                 return
             await self._apply(plan, current, req, self.field["context"], self.observed, ack=ack)
             return
@@ -2043,6 +2230,10 @@ class VoiceHost(Host):
             return False
         if order.cancel_key:
             return self.field["abilities"]["cancel"] and order.cancel_key in self.pending
+        if u.placement:
+            from .voice_formation import permits
+            if not permits(u.placement, item, self.field, self.targets):
+                return False
         if item.get("plan", {}).get("mode") == "cease":
             return can_cease(self.field, self.targets)
         allowed = choices(self.role, self.field, self.pending, explicit=True,
@@ -2124,7 +2315,8 @@ class VoiceHost(Host):
 
     async def _send(self, intent, context, observed=None):
         # A new start may arrive while an earlier group awaits its first receipt.
-        if (self._closed or self.paused or not self._sending
+        # Never replay a partly dispatched batch after a tentative interruption.
+        if (self._closed or self.paused or self._free_pending or not self._sending
                 or self._sending[:2] != (self.epoch, self._last_input)
                 or self.role is not self._bound_role):
             self.emit("discard", "interrupted")
@@ -2235,6 +2427,8 @@ class VoiceHost(Host):
 
     async def _terminal(self, request, rows):
         if not request.detached and request.number > self._local_floor:
+            if (request.tactic or {}).get("plan", {}).get("mode") == "scout" and rows:
+                self._scout_log("ended", rows[0]["code"], request_id=request.receipt["request_id"])
             self._tactics.outcome(request, rows, self._now(), self.field, self.targets)
         if (request.number in self._quiet_requests or
                 self._issuing and request.receipt["revision"] == 1

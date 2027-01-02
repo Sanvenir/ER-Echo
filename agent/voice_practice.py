@@ -26,8 +26,8 @@ class Practice:
                          snapshot_seq=self.frame, sample_ms=int(perf_counter()*1000)),
             cursor=0, perception="shared", control="ready", grants=[actor], contacts=[],
             player=player, party=[dict(player, target=actor, name="队友", task_id=None,
-                                       distance_m=2, spells=[])],
-            abilities=dict(cancel=True, recall=True, position=True, gesture_ids=[23],
+                                       distance_m=2, spells=[], exclusive=True, combat_order="free")],
+            abilities=dict(cancel=True, recall=True, position=True, formation=True, gesture_ids=[23],
                            focus=False, cast=False, set_rule=False)))
 
 
@@ -52,7 +52,8 @@ def describe(data):
     plan = data["plan"]
     if not plan:
         return slots + " " + {"recall": "归队", "gesture": "招手"}.get(data["action"], "动作")
-    mode = {"once": "移动", "follow": "跟随", "hold": "驻守"}[plan["mode"]]
+    mode = {"once": "移动", "follow": "跟随", "hold": "驻守", "formation": "保持阵位", "scout": "向前探路",
+            "disband": "解除阵位", "cease": "停手", "retreat": "撤退", "resume": "恢复战斗"}[plan["mode"]]
     parts = [slots, mode]
     for axis, pos, neg in (("forward_m", "前", "后"), ("right_m", "右", "左")):
         n = plan[axis]
